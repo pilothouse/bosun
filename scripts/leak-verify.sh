@@ -48,10 +48,16 @@ trap cleanup EXIT INT TERM
 
 fail() { echo "✗ $*" >&2; exit 1; }
 
-# Live `GhosttySurfaceView` instances. The class column may be module-qualified in some builds.
-live_surfaces() {
-  heap "$APP_PID" 2>/dev/null | awk '$4 ~ /(^|\.)GhosttySurfaceView$/ { n += $1 } END { print n + 0 }'
+# Live instances of one Swift class. The class column may be module-qualified in some builds.
+live_instances() {
+  heap "$APP_PID" 2>/dev/null | awk -v cls="$1" '$4 == cls || $4 ~ ("\\." cls "$") { n += $1 } END { print n + 0 }'
 }
+
+# The surfaces (what must be freed) and the dock's sessions. A closed tab's `TerminalSession` is
+# dropped from the dock and holds no cycle, so its count proves ⌘W really closed the tabs — without
+# it, "⌘W did nothing" and "the surfaces leaked" look identical.
+live_surfaces() { live_instances GhosttySurfaceView; }
+live_sessions() { live_instances TerminalSession; }
 
 # Child processes of the app: one `login` (→ shell) per live surface.
 child_shells() {
@@ -85,9 +91,10 @@ osascript -e 'tell application "System Events" to set frontmost of (first proces
 sleep 2   # let the seed tab's shell start
 
 BASE_SURFACES=$(live_surfaces)
+BASE_SESSIONS=$(live_sessions)
 BASE_SHELLS=$(child_shells)
 [ "$BASE_SURFACES" -ge 1 ] || fail "no live GhosttySurfaceView found — is heap allowed on this binary?"
-echo "baseline: $BASE_SURFACES surface(s), $BASE_SHELLS shell(s)"
+echo "baseline: $BASE_SURFACES surface(s), $BASE_SESSIONS session(s), $BASE_SHELLS shell(s)"
 
 # ── open N tabs ───────────────────────────────────────────────────────────────────────────────────
 for _ in $(seq 1 "$TABS"); do command_key t; sleep 0.8; done
@@ -103,9 +110,13 @@ for _ in $(seq 1 "$TABS"); do command_key w; sleep 0.8; done
 sleep 2   # deferred close (DispatchQueue.main.async) + autorelease drain
 
 AFTER_SURFACES=$(live_surfaces)
+AFTER_SESSIONS=$(live_sessions)
 AFTER_SHELLS=$(child_shells)
-echo "after closing: $AFTER_SURFACES surface(s), $AFTER_SHELLS shell(s)"
+echo "after closing: $AFTER_SURFACES surface(s), $AFTER_SESSIONS session(s), $AFTER_SHELLS shell(s)"
 
+[ "$AFTER_SESSIONS" -le "$BASE_SESSIONS" ] \
+  || fail "⌘W closed only $((BASE_SESSIONS + TABS - AFTER_SESSIONS)) of $TABS tabs — a driving failure, not a leak"
+echo "✓ the dock closed all $TABS tabs"
 [ "$AFTER_SURFACES" -le "$BASE_SURFACES" ] \
   || fail "LEAK: $((AFTER_SURFACES - BASE_SURFACES)) closed surface(s) still alive (GPU memory + pty never freed)"
 [ "$AFTER_SHELLS" -le "$BASE_SHELLS" ] \
