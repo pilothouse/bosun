@@ -52,7 +52,9 @@ final class MissionBarView: FlippedView {
             pill.toolTip = "⌃⌘\((MissionView.allCases.firstIndex(of: view) ?? 0) + 1)"
         }
         for button in presetButtons {
-            button.onClick = { [weak self] in self?.onPreset?(button.preset) }
+            // Capture the preset value, not `button`: the closure is stored on that button.
+            let preset = button.preset
+            button.onClick = { [weak self] in self?.onPreset?(preset) }
         }
         for (pill, filter) in zip(filterPills, MissionFilter.allCases) {
             pill.onClick = { [weak self] in self?.onFilter?(filter) }
