@@ -450,10 +450,14 @@ final class TerminalContainerView: FlippedView {
         surface.onNewTab = { [weak self] in
             DispatchQueue.main.async { self?.openLocalTab() }
         }
-        surface.onCloseTab = { [weak self] in
+        surface.onCloseTab = { [weak self, weak surface] in
             // ghostty's close-tab keybind (⌘W) acts on the focused *pane*: close it, and only when
-            // it's the tab's last pane does the tab itself close (#68).
-            DispatchQueue.main.async { self?.requestClosePane(id: id, processAlive: surface.needsConfirmQuit) }
+            // it's the tab's last pane does the tab itself close (#68). `surface` must stay weak: this
+            // closure is stored on that same surface, so a strong capture is a retain cycle that keeps
+            // every closed pane's libghostty surface (Metal renderer, IOSurfaces, pty) alive forever.
+            DispatchQueue.main.async {
+                self?.requestClosePane(id: id, processAlive: surface?.needsConfirmQuit ?? false)
+            }
         }
         surface.onGotoTab = { [weak self] jump in
             DispatchQueue.main.async { self?.gotoTab(jump) }
