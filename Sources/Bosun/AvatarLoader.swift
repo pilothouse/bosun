@@ -35,7 +35,9 @@ final class AvatarLoader {
          disk: DiskImageCache = DiskImageCache(directory: DiskImageCache.defaultDirectory())) {
         self.session = session
         self.disk = disk
-        cache.countLimit = 200   // bound memory; an evicted image just reloads from disk (one flash)
+        // Bound memory: entries are decoded at ≤128 px (`decode`), so 200 of them stay under ~13 MB.
+        // An evicted image just reloads from disk (one flash).
+        cache.countLimit = 200
         Task { await disk.trim() }   // reclaim any over-budget files left by a prior run, at launch
     }
 
@@ -64,18 +66,29 @@ final class AvatarLoader {
     }
 
     /// Off the main actor: resolve the image from disk first, then the network. `DiskImageCache.data`
-    /// and `URLSession.data` both suspend without blocking the UI, and `NSImage(data:)` decodes in
-    /// this async context. On a network hit the raw bytes are written to disk so the next launch
+    /// and `URLSession.data` both suspend without blocking the UI, and `decode` downsamples in this
+    /// async context. On a network hit the raw bytes are written to disk so the next launch
     /// reads them without a fetch. We only *construct* the image here — assigning it to a layer
     /// happens back on `@MainActor` in the caller. A corrupt disk file simply fails to decode and
     /// falls through to the network (then the caller's monogram), so it degrades gracefully.
     nonisolated private static func resolve(_ url: URL, disk: DiskImageCache,
                                             session: URLSession) async -> NSImage? {
-        if let data = await disk.data(for: url), let image = NSImage(data: data) { return image }
+        if let data = await disk.data(for: url), let image = decode(data) { return image }
         guard let (data, response) = try? await session.data(from: url) else { return nil }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return nil }
-        guard let image = NSImage(data: data) else { return nil }
+        guard let image = decode(data) else { return nil }
         await disk.store(data, for: url)
         return image
+    }
+
+    /// The largest avatar is drawn at 26 pt (a comment), at most 200% UI zoom, on a 2× display: 104 px.
+    /// Settings' fixed 44 pt avatar is 88 px. Decoding to 128 px covers both with no visible loss, so
+    /// a cached image costs ≤64 KB instead of ~0.8 MB for GitHub's ~460 px original.
+    nonisolated private static let maxPixelSize = 128
+
+    /// Decode at display size (see `AvatarDownsampler`), so the 200-entry cache stays a few MB.
+    nonisolated private static func decode(_ data: Data) -> NSImage? {
+        guard let bitmap = AvatarDownsampler.image(from: data, maxPixelSize: maxPixelSize) else { return nil }
+        return NSImage(cgImage: bitmap, size: NSSize(width: bitmap.width, height: bitmap.height))
     }
 }
