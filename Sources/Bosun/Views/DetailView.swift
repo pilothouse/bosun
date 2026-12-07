@@ -8,7 +8,12 @@ final class DetailView: FlippedView {
     private let linkDelegate = MarkdownLinkDelegate()
     // Memoized Markdown renders so `rebuild()` (run on every `layout()` pass) doesn't re-parse.
     // The parsed blocks are width-independent; only the cheap per-build height measurement uses width.
+    // `blocksCache` holds the renders the previous rebuild used; `blocksUsed` collects this rebuild's,
+    // and replaces the cache when the rebuild ends. Keeping only what's on screen bounds the cache to
+    // the open item — keyed by body text + font size, it would otherwise gain an entry for every item,
+    // edit, comment and zoom step seen in the app's lifetime.
     private var blocksCache: [String: [MarkdownBlock]] = [:]
+    private var blocksUsed: [String: [MarkdownBlock]] = [:]
     private var mdThemeKey = ""
     /// The item id the scroll offset belongs to. `rebuild()` replaces the document view (which would
     /// reset scrolling to the top); we restore the prior offset while this stays the same item — so a
@@ -321,15 +326,18 @@ final class DetailView: FlippedView {
     }
 
     private func cachedBlocks(_ text: String, baseFont: NSFont) -> [MarkdownBlock] {
-        if store.theme.key != mdThemeKey { blocksCache.removeAll(); mdThemeKey = store.theme.key }
+        if store.theme.key != mdThemeKey {
+            blocksCache.removeAll(); blocksUsed.removeAll(); mdThemeKey = store.theme.key
+        }
         let key = "\(baseFont.pointSize)\u{1}\(text)"
-        if let hit = blocksCache[key] { return hit }
-        let rendered = renderMarkdownBlocks(text, theme: store.theme, baseFont: baseFont)
-        blocksCache[key] = rendered
+        let rendered = blocksUsed[key] ?? blocksCache[key]
+            ?? renderMarkdownBlocks(text, theme: store.theme, baseFont: baseFont)
+        blocksUsed[key] = rendered
         return rendered
     }
 
     private func rebuild() {
+        defer { blocksCache = blocksUsed; blocksUsed = [:] }   // keep only this rebuild's renders
         let t = store.theme
         layer?.backgroundColor = t.win.cgColor
         let avail = bounds.width
