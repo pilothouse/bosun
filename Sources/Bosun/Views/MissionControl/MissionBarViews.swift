@@ -32,7 +32,14 @@ final class MissionBarView: FlippedView {
     var onOptions: ((NSView) -> Void)?
 
     private let viewPills = MissionView.allCases.map { _ in MissionPill() }
-    private let presetButtons = MissionLayoutPreset.allCases.map { MissionPresetButton(preset: $0) }
+    /// The dense presets (#107) share one button with a menu, so the bar still fits the minimum
+    /// window width with the pager showing.
+    static let densePresets: [MissionLayoutPreset] = [.fourByThree, .fiveByThree, .fourByFour, .fourByFive]
+    private let presetButtons = MissionLayoutPreset.allCases
+        .filter { !MissionBarView.densePresets.contains($0) }
+        .map { MissionPresetButton(preset: $0) }
+    /// Shows the dense preset in use (or the one Auto picked), else 4×3; a click opens the dense menu.
+    private let denseButton = MissionPresetButton(preset: .fourByThree, showsMenu: true)
     private let filterPills = MissionFilter.allCases.map { _ in MissionPill() }
     private let repoChip = MissionPill()
     private let previousPage = MissionPill()
@@ -56,6 +63,7 @@ final class MissionBarView: FlippedView {
             let preset = button.preset
             button.onClick = { [weak self] in self?.onPreset?(preset) }
         }
+        denseButton.onClick = { [weak self] in self?.showDenseMenu() }
         for (pill, filter) in zip(filterPills, MissionFilter.allCases) {
             pill.onClick = { [weak self] in self?.onFilter?(filter) }
         }
@@ -72,6 +80,7 @@ final class MissionBarView: FlippedView {
         optionsPill.toolTip = "Repo scope, grouping and tracker"
         (viewPills + filterPills).forEach(addSubview)
         presetButtons.forEach(addSubview)
+        addSubview(denseButton)
         [repoChip, previousPage, pageLabel, nextPage, optionsPill, line].forEach(addSubview)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -117,6 +126,7 @@ final class MissionBarView: FlippedView {
                 : "\(button.preset.title) — \(button.preset.shape.map { $0.columns * $0.rows } ?? 0) per page"
                     + (cramped ? " (cramped here: terminals under 64×16)" : "")
         }
+        updateDenseButton(next, theme: t)
         repoChip.isHidden = next.repoTitle == nil
         if let repo = next.repoTitle { set(repoChip, "\(repo)  ✕", true) }
         let paged = next.view == .grid && next.pageCount > 1
@@ -128,6 +138,40 @@ final class MissionBarView: FlippedView {
         pageLabel.textColor = t.txt2
         set(optionsPill, "options ▾", false)
         needsLayout = true
+    }
+
+    /// The dense button shows the dense preset that matters right now: the one picked, else the one
+    /// Auto resolved to, else 4×3 as a neutral icon.
+    private func updateDenseButton(_ next: State, theme t: Theme) {
+        let dense = Self.densePresets
+        let picked = dense.contains(next.preset)
+        let autoDense = next.preset == .auto && dense.contains(next.resolved)
+        denseButton.preset = picked ? next.preset : autoDense ? next.resolved : .fourByThree
+        denseButton.isHidden = next.view != .grid
+        denseButton.update(active: picked, resolved: autoDense,
+                           cramped: !picked && dense.allSatisfy(next.cramped.contains), theme: t)
+        denseButton.toolTip = "More tiles per page: " + dense.map(\.title).joined(separator: ", ")
+    }
+
+    /// The dense presets as a menu under their button; cramped ones say so, like the buttons' tooltips.
+    private func showDenseMenu() {
+        let menu = NSMenu()
+        for preset in Self.densePresets {
+            let count = preset.shape.map { $0.columns * $0.rows } ?? 0
+            let cramped = state?.cramped.contains(preset) == true ? "  (cramped here)" : ""
+            let item = NSMenuItem(title: "\(preset.title) — \(count) per page\(cramped)",
+                                  action: #selector(pickDensePreset(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = preset.rawValue
+            item.state = state?.preset == preset ? .on : .off
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: denseButton.bounds.maxY + z(4)), in: denseButton)
+    }
+
+    @objc private func pickDensePreset(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let preset = MissionLayoutPreset(rawValue: raw) else { return }
+        onPreset?(preset)
     }
 
     override func layout() {
@@ -143,6 +187,7 @@ final class MissionBarView: FlippedView {
         x += z(14)
         if state?.view == .grid {
             for button in presetButtons { place(button, width: button.preset == .auto ? z(40) : z(28)) }
+            place(denseButton, width: z(38))
             x += z(14)
         }
         for pill in filterPills { place(pill, width: widths[ObjectIdentifier(pill)] ?? z(50)) }
@@ -179,7 +224,10 @@ extension MissionLayoutPreset {
 /// A layout preset button that draws its grid shape (a 2×2 preset shows four small cells), so the
 /// icon *is* the layout you get. Auto shows the word. `resolved` outlines the shape Auto picked.
 final class MissionPresetButton: FlippedView {
-    let preset: MissionLayoutPreset
+    /// A `var` only for the dense-presets button, which shows whichever dense shape is relevant.
+    var preset: MissionLayoutPreset { didSet { if oldValue != preset { needsDisplay = true } } }
+    /// Draws a small "▾" after the icon: a click opens a menu instead of picking `preset` (#107).
+    let showsMenu: Bool
     var onClick: (() -> Void)?
     private var active = false
     private var resolved = false
@@ -189,8 +237,9 @@ final class MissionPresetButton: FlippedView {
     private var theme = Theme.operatorTheme
     private var tracking: NSTrackingArea?
 
-    init(preset: MissionLayoutPreset) {
+    init(preset: MissionLayoutPreset, showsMenu: Bool = false) {
         self.preset = preset
+        self.showsMenu = showsMenu
         super.init(frame: .zero)
         wantsLayer = true
     }
@@ -225,8 +274,16 @@ final class MissionPresetButton: FlippedView {
             text.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
             return
         }
-        let icon = NSRect(x: (bounds.width - z(16)) / 2, y: (bounds.height - z(12)) / 2, width: z(16), height: z(12))
-        let gap: CGFloat = 1.5
+        let chevron = showsMenu ? z(8) : 0
+        let icon = NSRect(x: (bounds.width - z(16) - chevron) / 2, y: (bounds.height - z(12)) / 2,
+                          width: z(16), height: z(12))
+        if showsMenu {
+            let mark = NSAttributedString(string: "▾", attributes: [.font: sys(8), .foregroundColor: ink])
+            let size = mark.size()
+            mark.draw(at: NSPoint(x: icon.maxX + z(2), y: (bounds.height - size.height) / 2))
+        }
+        // Five rows or columns don't fit a 16×12 icon with the usual gap; tighten it for dense shapes.
+        let gap: CGFloat = max(shape.columns, shape.rows) >= 4 ? 1 : 1.5
         let cellW = (icon.width - gap * CGFloat(shape.columns - 1)) / CGFloat(shape.columns)
         let cellH = (icon.height - gap * CGFloat(shape.rows - 1)) / CGFloat(shape.rows)
         ink.setFill()

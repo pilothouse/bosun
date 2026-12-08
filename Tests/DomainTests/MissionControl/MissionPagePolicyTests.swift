@@ -36,6 +36,15 @@ final class MissionPagePolicyTests: XCTestCase {
         XCTAssertEqual(shape(.auto, count: 13, width: 1100, height: 700).preset, .twoByTwo)
     }
 
+    func testAutoPicksADensePresetOnALargeDisplay() {
+        // 2200×1400: 4×3 (544×461) and 4×4 (544×344) are usable; 5×3 (433 wide) and 4×5 (274 tall) aren't.
+        XCTAssertEqual(shape(.auto, count: 12, width: 2200, height: 1400).preset, .fourByThree)
+        XCTAssertEqual(shape(.auto, count: 13, width: 2200, height: 1400).preset, .fourByFour)
+        XCTAssertEqual(shape(.auto, count: 16, width: 2200, height: 1400).preset, .fourByFour)
+        XCTAssertEqual(shape(.auto, count: 20, width: 2200, height: 1400).preset, .fourByFour,
+                       "with more sessions than fit, the largest usable dense shape")
+    }
+
     func testAutoPrefersSideBySideInAWideArea() {
         XCTAssertEqual(shape(.auto, count: 2, width: 1800, height: 700).preset, .two)
     }
@@ -103,7 +112,12 @@ final class MissionPagePolicyTests: XCTestCase {
         XCTAssertEqual(MissionPagePolicy.step(from: .twoByTwo, by: 1), .threeByTwo)
         XCTAssertEqual(MissionPagePolicy.step(from: .twoByTwo, by: -1), .two)
         XCTAssertEqual(MissionPagePolicy.step(from: .one, by: 1), .oneByTwo)
-        XCTAssertEqual(MissionPagePolicy.step(from: .threeByThree, by: 1), .threeByThree)
+        XCTAssertEqual(MissionPagePolicy.step(from: .threeByThree, by: 1), .fourByThree)
+        XCTAssertEqual(MissionPagePolicy.step(from: .fourByThree, by: 1), .fiveByThree)
+        XCTAssertEqual(MissionPagePolicy.step(from: .fiveByThree, by: 1), .fourByFour)
+        XCTAssertEqual(MissionPagePolicy.step(from: .fourByFour, by: 1), .fourByFive)
+        XCTAssertEqual(MissionPagePolicy.step(from: .fourByFive, by: 1), .fourByFive)
+        XCTAssertEqual(MissionPagePolicy.step(from: .fourByThree, by: -1), .threeByThree)
         XCTAssertEqual(MissionPagePolicy.step(from: .one, by: -1), .one)
     }
 }

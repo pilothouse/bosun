@@ -10,9 +10,11 @@ struct MissionTileMetrics: Equatable {
     let gap: Double
 
     static func forColumns(_ columns: Int) -> MissionTileMetrics {
-        columns >= 3
-            ? MissionTileMetrics(headerHeight: 22, nameFontSize: 10, cornerRadius: 7, gap: 6)
-            : MissionTileMetrics(headerHeight: 24, nameFontSize: 10.5, cornerRadius: 8, gap: 8)
+        switch columns {
+        case 4...: return MissionTileMetrics(headerHeight: 20, nameFontSize: 9.5, cornerRadius: 6, gap: 5)
+        case 3: return MissionTileMetrics(headerHeight: 22, nameFontSize: 10, cornerRadius: 7, gap: 6)
+        default: return MissionTileMetrics(headerHeight: 24, nameFontSize: 10.5, cornerRadius: 8, gap: 8)
+        }
     }
 }
 

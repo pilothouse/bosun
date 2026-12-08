@@ -7,7 +7,8 @@ final class MissionViewTests: XCTestCase {
 
     func testStorageKeysAreStable() {
         XCTAssertEqual(MissionView.allCases.map(\.rawValue), ["grid", "focus"])
-        XCTAssertEqual(MissionLayoutPreset.allCases.map(\.rawValue), ["auto", "1x1", "1x2", "2x1", "2x2", "3x2", "3x3"])
+        XCTAssertEqual(MissionLayoutPreset.allCases.map(\.rawValue), ["auto", "1x1", "1x2", "2x1", "2x2", "3x2", "3x3",
+                                                                "4x3", "5x3", "4x4", "4x5"])
         XCTAssertEqual(MissionTrackerStyle.allCases.map(\.rawValue), ["off", "list", "board"])
     }
 
@@ -23,6 +24,13 @@ final class MissionViewTests: XCTestCase {
         XCTAssertEqual(MissionLayoutPreset.stored("3x2"), .threeByTwo)
     }
 
+    func testDensePresetsAreColumnsByRows() {
+        XCTAssertEqual(MissionLayoutPreset.stored("4x3").shape.map { [$0.columns, $0.rows] }, [4, 3])
+        XCTAssertEqual(MissionLayoutPreset.stored("5x3").shape.map { [$0.columns, $0.rows] }, [5, 3])
+        XCTAssertEqual(MissionLayoutPreset.stored("4x4").shape.map { [$0.columns, $0.rows] }, [4, 4])
+        XCTAssertEqual(MissionLayoutPreset.stored("4x5").shape.map { [$0.columns, $0.rows] }, [4, 5])
+    }
+
     func testShortcutDigitsMapToViews() {
         XCTAssertEqual(MissionView.forShortcut(1), .grid)
         XCTAssertEqual(MissionView.forShortcut(2), .focus)
@@ -31,7 +39,7 @@ final class MissionViewTests: XCTestCase {
 
     func testFixedPresetsAreOrderedByTileCount() {
         let counts = MissionLayoutPreset.fixed.compactMap { $0.shape.map { $0.columns * $0.rows } }
-        XCTAssertEqual(counts, [1, 2, 2, 4, 6, 9])
+        XCTAssertEqual(counts, [1, 2, 2, 4, 6, 9, 12, 15, 16, 20])
         XCTAssertNil(MissionLayoutPreset.auto.shape)
     }
 

@@ -30,11 +30,17 @@ public enum MissionLayoutPreset: String, Sendable, Codable, CaseIterable {
     case twoByTwo = "2x2"
     case threeByTwo = "3x2"
     case threeByThree = "3x3"
+    /// Dense presets for large displays (#107). Auto picks them only where tiles stay usable.
+    case fourByThree = "4x3"
+    case fiveByThree = "5x3"
+    case fourByFour = "4x4"
+    case fourByFive = "4x5"
 
     public static let `default`: MissionLayoutPreset = .auto
 
     /// The fixed presets, fewest tiles first (1×2 stacked before 2×1 side by side).
-    public static let fixed: [MissionLayoutPreset] = [.one, .oneByTwo, .two, .twoByTwo, .threeByTwo, .threeByThree]
+    public static let fixed: [MissionLayoutPreset] = [.one, .oneByTwo, .two, .twoByTwo, .threeByTwo, .threeByThree,
+                                                      .fourByThree, .fiveByThree, .fourByFour, .fourByFive]
 
     public static func stored(_ raw: String?) -> MissionLayoutPreset {
         raw.flatMap(MissionLayoutPreset.init(rawValue:)) ?? .default
@@ -50,6 +56,10 @@ public enum MissionLayoutPreset: String, Sendable, Codable, CaseIterable {
         case .twoByTwo: return (2, 2)
         case .threeByTwo: return (3, 2)
         case .threeByThree: return (3, 3)
+        case .fourByThree: return (4, 3)
+        case .fiveByThree: return (5, 3)
+        case .fourByFour: return (4, 4)
+        case .fourByFive: return (4, 5)
         }
     }
 }
