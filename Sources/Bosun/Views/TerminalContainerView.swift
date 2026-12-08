@@ -197,10 +197,22 @@ final class TerminalContainerView: FlippedView {
     /// The focused pane of the active tab — the tile Mission Control rings as focused.
     var activePaneId: UUID? { focusedPaneId }
 
-    /// Close a pane from a Mission Control tile's ×: same path as the shell's ⌘W — confirms while a
-    /// process is still running, and closes the tab with its last pane.
-    func requestCloseLentPane(_ paneId: UUID) {
-        requestClosePane(id: paneId, processAlive: views[paneId]?.surfaceView?.needsConfirmQuit ?? false)
+    /// Close a pane from Mission Control: same path as the shell's ⌘W — confirms while a process is
+    /// still running, and closes the tab with its last pane. `alwaysConfirm` (Focus view's session list,
+    /// #110) asks even when nothing runs: its × sits right next to the card you click to switch.
+    func requestCloseLentPane(_ paneId: UUID, alwaysConfirm: Bool = false) {
+        let alive = views[paneId]?.surfaceView?.needsConfirmQuit ?? false
+        guard alwaysConfirm, let session = views[paneId] else {
+            requestClosePane(id: paneId, processAlive: alive)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Close \(session.title)?"
+        alert.informativeText = alive ? "A process is still running." : "The session ends and its tab closes."
+        alert.addButton(withTitle: "Close")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        closePane(id: paneId)
     }
 
     /// A Mission Control tile drop: move the tab holding `paneId` into the slot of the tab holding

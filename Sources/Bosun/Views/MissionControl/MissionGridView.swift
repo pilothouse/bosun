@@ -76,11 +76,14 @@ final class MissionEmptySlotView: FlippedView {
     override func mouseDown(with event: NSEvent) { onClick?() }
 }
 
-/// Focus mode's side list: one compact card per visible session that isn't the hero — status,
-/// title, linked item. A click makes that session the hero. Cards carry no live terminal, so
-/// switching the hero resizes one surface instead of reflowing every session.
+/// Focus mode's side list: one compact card per visible session — status, title, linked item, and a
+/// × to close it. The hero stays in the list at its position with a selected look, so the list always
+/// shows which session is open (#110). A click makes that session the hero. Cards carry no live
+/// terminal, so switching the hero resizes one surface instead of reflowing every session.
 final class MissionFocusCardsView: FlippedView {
     var onFocus: ((UUID) -> Void)?
+    /// The card's × (#110): close that session. The owner confirms first.
+    var onClose: ((UUID) -> Void)?
     private let list = MissionListView()
     private let head = label("", mono(8.5, .bold), .gray)
     private var signature: [String] = []
@@ -95,29 +98,36 @@ final class MissionFocusCardsView: FlippedView {
     convenience init() { self.init(frame: .zero) }
 
     func update(snap: MissionSnapshot, hero: UUID?, theme t: Theme) {
-        let others = snap.visible.filter { $0.id != hero?.uuidString }
-        let next = others.map { tile -> String in
+        let rows = MissionFocusList.rows(visible: snap.visible, hero: hero?.uuidString)
+        let next = rows.map { row -> String in
+            let tile = row.tile
             let id = UUID(uuidString: tile.id) ?? UUID()
             let color = snap.colors[id]?.rawValue ?? ""
-            return "\(tile.id)|\(tile.title)|\(tile.activity)|\(snap.links[id] ?? "")|\(color)"
+            return "\(tile.id)|\(tile.title)|\(tile.activity)|\(snap.links[id] ?? "")|\(color)|\(row.selected)"
         }
             + [t.key, "\(uiScale)", "\(bounds.size)", "\(snap.highlightActivity)"]
         guard next != signature else { return }
         signature = next
         layer?.backgroundColor = t.panel.cgColor
-        head.stringValue = "SESSIONS · \(others.count)"
+        head.stringValue = "SESSIONS · \(rows.count)"
         head.font = mono(8.5, .bold)
         head.textColor = t.txt4
         head.frame = NSRect(x: z(13), y: z(11), width: bounds.width - z(26), height: z(13))
         let top = z(30)
         list.frame = NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
         let cardH = z(46), gap = z(5)
-        list.reset(contentHeight: CGFloat(others.count) * (cardH + gap) + z(8))
-        for (i, tile) in others.enumerated() {
+        list.reset(contentHeight: CGFloat(rows.count) * (cardH + gap) + z(8))
+        for (i, row) in rows.enumerated() {
+            let tile = row.tile
             guard let id = UUID(uuidString: tile.id) else { continue }
-            let card = ClickRow(bg: t.card, radius: z(7))
-            card.hoverColor = t.hover
+            // The hero's card is "selected": accent tint and outline, like the tile focus ring (#110).
+            let card = ClickRow(bg: row.selected ? t.accentbg2 : t.card, radius: z(7))
+            card.hoverColor = row.selected ? t.accentbg2 : t.hover
             card.frame = NSRect(x: z(8), y: CGFloat(i) * (cardH + gap), width: bounds.width - z(16), height: cardH)
+            if row.selected {
+                card.layer?.borderWidth = 1.5
+                card.layer?.borderColor = t.accent.cgColor
+            }
             // A colored connection's card gets the rail's solid leading stripe (#102), clipped to the
             // card's rounded corners. The dot below keeps its status meaning.
             if let color = snap.colors[id] {
@@ -130,14 +140,32 @@ final class MissionFocusCardsView: FlippedView {
             let dot = Dot(color, z(6))
             dot.frame.origin = NSPoint(x: z(10), y: z(11))
             card.addSubview(dot)
+            // Close (×) at the trailing edge; it takes its own click, so it never also picks the card.
+            let closeSize = z(20)
+            let close = ClickRow(radius: z(4))
+            close.hoverColor = t.hover
+            close.toolTip = "Close session"
+            close.frame = NSRect(x: card.frame.width - z(6) - closeSize, y: (cardH - closeSize) / 2,
+                                 width: closeSize, height: closeSize)
+            let glyph = label("×", sys(13), row.selected ? t.txt2 : t.txt3, align: .center)
+            glyph.sizeToFit()
+            glyph.frame = NSRect(x: 0, y: (closeSize - glyph.frame.height) / 2, width: closeSize,
+                                 height: glyph.frame.height)
+            close.addSubview(glyph)
+            close.onClick = { [weak self] in self?.onClose?(id) }
+            card.addSubview(close)
+            let textW = close.frame.minX - z(4) - z(22)
             let name = label(tile.title, mono(10, .semibold), t.txt)
-            name.frame = NSRect(x: z(22), y: z(7), width: card.frame.width - z(30), height: z(15))
+            name.frame = NSRect(x: z(22), y: z(7), width: textW, height: z(15))
             card.addSubview(name)
+            // Meta text on the selected card steps up from txt4 to txt2: on the accent tint txt4 falls to
+            // ~2:1 and txt3 to 3.5:1 (nord); txt2 keeps ≥ 6:1 in every theme.
             let meta = label([state, snap.links[id].map { "→ \($0)" }].compactMap { $0 }.joined(separator: "   "),
-                             mono(9), t.txt4)
-            meta.frame = NSRect(x: z(22), y: z(25), width: card.frame.width - z(30), height: z(13))
+                             mono(9), row.selected ? t.txt2 : t.txt4)
+            meta.frame = NSRect(x: z(22), y: z(25), width: textW, height: z(13))
             card.addSubview(meta)
-            card.onClick = { [weak self] in self?.onFocus?(id) }
+            // The hero is already open: its card only shows where you are.
+            if !row.selected { card.onClick = { [weak self] in self?.onFocus?(id) } }
             list.doc.addSubview(card)
         }
     }

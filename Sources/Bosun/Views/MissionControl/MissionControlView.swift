@@ -92,6 +92,7 @@ final class MissionControlView: FlippedView {
         bar.onOptions = { [weak self] anchor in self?.showOptionsMenu(from: anchor) }
         banner.onFocus = { [weak self] id in self?.jump(to: id) }
         cards.onFocus = { [weak self] id in self?.focusTile(id) }
+        cards.onClose = { [weak self] id in self?.terminal.requestCloseLentPane(id, alwaysConfirm: true) }
         tracker.onSelect = { [weak self] item in self?.selectItem(item) }
         tracker.onAttach = { [weak self] in self?.attachFocusedSession() }
         tracker.onZoom = { [weak self] in self?.zoomToSelected() }
