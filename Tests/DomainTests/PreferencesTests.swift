@@ -177,6 +177,28 @@ final class PreferencesTests: XCTestCase {
         XCTAssertNil(decoded.selectedRepoKey)
     }
 
+    func testAutoReconnectDefaultsToOn() {
+        XCTAssertTrue(Preferences.default.autoReconnect, "reconnecting lost SSH sessions is opt-out (#109)")
+    }
+
+    func testAutoReconnectRoundTripsThroughCodable() throws {
+        let original = Preferences(autoReconnect: false)
+
+        let data = try JSONEncoder().encode(original)
+        let decoded = try JSONDecoder().decode(Preferences.self, from: data)
+
+        XCTAssertFalse(decoded.autoReconnect)
+        XCTAssertEqual(decoded, original)
+    }
+
+    func testDecodingPayloadWithoutAutoReconnectFallsBackToOn() throws {
+        let json = Data(#"{"themeKey":"carbon"}"#.utf8)
+
+        let decoded = try JSONDecoder().decode(Preferences.self, from: json)
+
+        XCTAssertTrue(decoded.autoReconnect)
+    }
+
     func testTerminalBellBadgeDefaultsToOn() {
         XCTAssertTrue(Preferences.default.terminalBellBadge,
                       "the background-tab activity badge is opt-out (#74)")

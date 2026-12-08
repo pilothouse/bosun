@@ -104,6 +104,10 @@ public struct Preferences: Sendable, Equatable, Codable {
     /// rings the bell or posts a desktop notification. `true` (opt-out) by default — the active tab
     /// never flags; see `TerminalBellPolicy` (#74).
     public var terminalBellBadge: Bool
+    /// Whether a connection (SSH) pane whose link drops stays in place and reconnects on its own
+    /// instead of ending on "Process exited" (#109). `true` (opt-out) by default — see
+    /// `ConnectionExitPolicy`.
+    public var autoReconnect: Bool
     /// Whether a console tab swaps its static status dot for an animated spinner while the surface
     /// reports it's busy — an in-flight OSC 9;4 progress report, stopped by completion or a finished
     /// shell command (see `TerminalBusyPolicy`). `false` (opt-in) by default: coverage is limited to
@@ -229,6 +233,7 @@ public struct Preferences: Sendable, Equatable, Codable {
         terminalLeading: Bool = false,
         uiZoomPercent: Int = 100,
         terminalBellBadge: Bool = true,
+        autoReconnect: Bool = true,
         terminalBusySpinner: Bool = false,
         terminalFocusRing: Bool = true,
         terminalDimUnfocused: Bool = true,
@@ -284,6 +289,7 @@ public struct Preferences: Sendable, Equatable, Codable {
         self.terminalLeading = terminalLeading
         self.uiZoomPercent = uiZoomPercent
         self.terminalBellBadge = terminalBellBadge
+        self.autoReconnect = autoReconnect
         self.terminalBusySpinner = terminalBusySpinner
         self.terminalFocusRing = terminalFocusRing
         self.terminalDimUnfocused = terminalDimUnfocused
@@ -351,6 +357,7 @@ public struct Preferences: Sendable, Equatable, Codable {
             terminalLeading: try container.decodeIfPresent(Bool.self, forKey: .terminalLeading) ?? fallback.terminalLeading,
             uiZoomPercent: try container.decodeIfPresent(Int.self, forKey: .uiZoomPercent) ?? fallback.uiZoomPercent,
             terminalBellBadge: try container.decodeIfPresent(Bool.self, forKey: .terminalBellBadge) ?? fallback.terminalBellBadge,
+            autoReconnect: try container.decodeIfPresent(Bool.self, forKey: .autoReconnect) ?? fallback.autoReconnect,
             terminalBusySpinner: try container.decodeIfPresent(Bool.self, forKey: .terminalBusySpinner) ?? fallback.terminalBusySpinner,
             terminalFocusRing: try container.decodeIfPresent(Bool.self, forKey: .terminalFocusRing) ?? fallback.terminalFocusRing,
             terminalDimUnfocused: try container.decodeIfPresent(Bool.self, forKey: .terminalDimUnfocused) ?? fallback.terminalDimUnfocused,
