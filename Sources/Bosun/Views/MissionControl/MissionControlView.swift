@@ -15,6 +15,8 @@ struct MissionSnapshot {
     let focusedTitle: String?
     /// "Highlight activity" (#103): tiles and cards show working / done / quiet emphasis.
     let highlightActivity: Bool
+    /// Highlight "needs you" (#112): waiting tiles and cards get an amber outline.
+    let highlightAttention: Bool
 
     var visibleIds: [UUID] { visible.compactMap { UUID(uuidString: $0.id) } }
 }
@@ -202,6 +204,8 @@ final class MissionControlView: FlippedView {
         menu.addItem(menuItem("Group by repo", #selector(toggleGroupByRepo), state: store.missionGroupByRepo))
         menu.addItem(menuItem("Highlight activity", #selector(toggleHighlightActivity),
                               state: store.missionHighlightActivity))
+        menu.addItem(menuItem("Highlight \u{201C}needs you\u{201D}", #selector(toggleHighlightAttention),
+                              state: store.missionHighlightAttention))
         menu.addItem(.separator())
         let trackerTitles: [(MissionTrackerStyle, String)] = [(.off, "Tracker off"), (.list, "Tracker as list"),
                                                              (.board, "Tracker as board")]
@@ -223,6 +227,7 @@ final class MissionControlView: FlippedView {
     @objc private func pickRepo(_ sender: NSMenuItem) { setRepo(sender.representedObject as? String) }
     @objc private func toggleGroupByRepo() { store.missionGroupByRepo.toggle() }
     @objc private func toggleHighlightActivity() { store.missionHighlightActivity.toggle() }
+    @objc private func toggleHighlightAttention() { store.missionHighlightAttention.toggle() }
     @objc private func pickTracker(_ sender: NSMenuItem) {
         store.missionTracker = MissionTrackerStyle.stored(sender.representedObject as? String)
     }
@@ -355,7 +360,8 @@ final class MissionControlView: FlippedView {
         let colors = Dictionary(panes.compactMap { pane in pane.tint.map { (pane.id, $0) } },
                                 uniquingKeysWith: { first, _ in first })
         return MissionSnapshot(panes: panes, tiles: domainTiles, links: links, colors: colors, items: items,
-                               visible: visible, focusedTitle: focusedTitle, highlightActivity: highlight)
+                               visible: visible, focusedTitle: focusedTitle, highlightActivity: highlight,
+                               highlightAttention: store.missionHighlightAttention)
     }
 
     // MARK: Tiles
@@ -418,7 +424,8 @@ final class MissionControlView: FlippedView {
                 color: snap.colors[id],
                 highlightActivity: snap.highlightActivity,
                 treatment: MissionHighlightPolicy.treatment(activity: domain.activity, focused: id == focusedPane,
-                                                            enabled: snap.highlightActivity),
+                                                            enabled: snap.highlightActivity,
+                                                            highlightAttention: snap.highlightAttention),
                 reconnecting: snap.panes.first { $0.id == id }?.isReconnecting ?? false),
                 geometry: metrics, theme: t)
             // Grouping decides the order while it's on, so a reorder drag would appear to do nothing.

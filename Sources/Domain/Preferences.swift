@@ -170,6 +170,8 @@ public struct Preferences: Sendable, Equatable, Codable {
     public var missionTracker: String?
     /// "Highlight activity" (#103): outline working/done tiles and dim quiet ones. Opt-in (`false`).
     public var missionHighlightActivity: Bool
+    /// Highlight "needs you" (#112): a waiting session's tile gets an amber outline of its own. Opt-in.
+    public var missionHighlightAttention: Bool
 
     /// The lowest opacity we let the window reach — below this the chrome is unusable.
     public static let minAlpha: Double = 0.3
@@ -256,7 +258,8 @@ public struct Preferences: Sendable, Equatable, Codable {
         missionLayout: String? = nil,
         missionGroupByRepo: Bool = false,
         missionTracker: String? = nil,
-        missionHighlightActivity: Bool = false
+        missionHighlightActivity: Bool = false,
+        missionHighlightAttention: Bool = false
     ) {
         self.themeKey = themeKey
         self.terminalHeight = terminalHeight
@@ -315,6 +318,7 @@ public struct Preferences: Sendable, Equatable, Codable {
         self.missionGroupByRepo = missionGroupByRepo
         self.missionTracker = missionTracker
         self.missionHighlightActivity = missionHighlightActivity
+        self.missionHighlightAttention = missionHighlightAttention
     }
 
     /// The starting state used on first launch and as the fallback for any missing/corrupt field.
@@ -380,7 +384,8 @@ public struct Preferences: Sendable, Equatable, Codable {
             missionLayout: try container.decodeIfPresent(String.self, forKey: .missionLayout) ?? fallback.missionLayout,
             missionGroupByRepo: try container.decodeIfPresent(Bool.self, forKey: .missionGroupByRepo) ?? fallback.missionGroupByRepo,
             missionTracker: try container.decodeIfPresent(String.self, forKey: .missionTracker) ?? fallback.missionTracker,
-            missionHighlightActivity: try container.decodeIfPresent(Bool.self, forKey: .missionHighlightActivity) ?? fallback.missionHighlightActivity
+            missionHighlightActivity: try container.decodeIfPresent(Bool.self, forKey: .missionHighlightActivity) ?? fallback.missionHighlightActivity,
+            missionHighlightAttention: try container.decodeIfPresent(Bool.self, forKey: .missionHighlightAttention) ?? fallback.missionHighlightAttention
         )
     }
 

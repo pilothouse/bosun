@@ -41,4 +41,34 @@ final class MissionHighlightPolicyTests: XCTestCase {
         // "Needs you" already has its amber dot and banner; the highlight doesn't restyle it.
         XCTAssertEqual(MissionHighlightPolicy.treatment(activity: .attention, focused: false, enabled: true), plain)
     }
+
+    // MARK: Highlight "needs you" (#112)
+
+    func testNeedsYouHighlightOutlinesAWaitingTileOnItsOwn() {
+        XCTAssertEqual(MissionHighlightPolicy.treatment(activity: .attention, focused: false, enabled: false,
+                                                       highlightAttention: true),
+                       MissionTileTreatment(border: .attention, dimmed: false))
+    }
+
+    func testNeedsYouHighlightWinsWithHighlightActivityOn() {
+        XCTAssertEqual(MissionHighlightPolicy.treatment(activity: .attention, focused: false, enabled: true,
+                                                       highlightAttention: true),
+                       MissionTileTreatment(border: .attention, dimmed: false))
+    }
+
+    func testNeedsYouHighlightLeavesOtherTilesAlone() {
+        for activity: MissionTileActivity in [.idle, .working, .done] {
+            for enabled in [true, false] {
+                XCTAssertEqual(MissionHighlightPolicy.treatment(activity: activity, focused: false, enabled: enabled,
+                                                               highlightAttention: true),
+                               MissionHighlightPolicy.treatment(activity: activity, focused: false, enabled: enabled),
+                               "\(activity) enabled=\(enabled)")
+            }
+        }
+    }
+
+    func testNeedsYouHighlightOffKeepsTheWaitingTilePlain() {
+        XCTAssertEqual(MissionHighlightPolicy.treatment(activity: .attention, focused: false, enabled: false,
+                                                       highlightAttention: false), plain)
+    }
 }

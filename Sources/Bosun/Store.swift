@@ -214,6 +214,8 @@ final class Store {
     var missionGroupByRepo = false { didSet { if oldValue != missionGroupByRepo { changed() } } }
     /// "Highlight activity" (#103): outline working/done tiles and dim quiet ones.
     var missionHighlightActivity = false { didSet { if oldValue != missionHighlightActivity { changed() } } }
+    /// Highlight "needs you" (#112): a waiting session's tile gets an amber outline. Opt-in, persisted.
+    var missionHighlightAttention = false { didSet { if oldValue != missionHighlightAttention { changed() } } }
     var missionTracker: Domain.MissionTrackerStyle = .default {
         didSet {
             guard oldValue != missionTracker else { return }
@@ -554,7 +556,8 @@ final class Store {
             missionLayout: missionLayout.rawValue,
             missionGroupByRepo: missionGroupByRepo,
             missionTracker: missionTracker.rawValue,
-            missionHighlightActivity: missionHighlightActivity)
+            missionHighlightActivity: missionHighlightActivity,
+            missionHighlightAttention: missionHighlightAttention)
         Task { await preferences.save(snapshot) }
     }
 
@@ -599,6 +602,7 @@ final class Store {
         missionGroupByRepo = p.missionGroupByRepo
         missionTracker = MissionTrackerStyle.stored(p.missionTracker)
         missionHighlightActivity = p.missionHighlightActivity
+        missionHighlightAttention = p.missionHighlightAttention
         terminalBellBadge = p.terminalBellBadge
         autoReconnect = p.autoReconnect
         terminalBusySpinner = p.terminalBusySpinner
