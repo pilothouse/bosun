@@ -17,6 +17,12 @@ public enum MissionView: String, Sendable, Codable, CaseIterable {
         guard digit >= 1, digit <= allCases.count else { return nil }
         return allCases[digit - 1]
     }
+
+    /// The view a double-click on a tile's header switches to (#106): a grid tile opens in focus, and
+    /// the focused tile goes back to the grid — one gesture both ways, like a title bar's zoom.
+    public var afterHeaderDoubleClick: MissionView {
+        self == .grid ? .focus : .grid
+    }
 }
 
 /// The grid shape the user picks — literally the columns × rows on screen, so what you pick is what
