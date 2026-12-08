@@ -35,13 +35,14 @@ TITLEBAR_HEIGHT=34   # BosunView sets the title bar to z(34); the default zoom i
 
 [ -x "$SRC_BIN" ] || { echo "✗ missing binary: $SRC_BIN — run: swift build --disable-sandbox" >&2; exit 1; }
 
-APP_PID=""
+CAF=""; APP_PID=""
 stop_app() {
   if [ -n "$APP_PID" ]; then kill "$APP_PID" 2>/dev/null || true; wait "$APP_PID" 2>/dev/null || true; fi
   APP_PID=""
 }
 cleanup() {
   stop_app
+  [ -n "$CAF" ] && kill "$CAF" 2>/dev/null || true
   rm -f "$BIN"
   defaults delete "$DOMAIN" >/dev/null 2>&1 || true
 }
@@ -101,6 +102,8 @@ check() {
   printf '%s\n' "$labels" | grep -qx '/' && fail "$1: the title bar still shows a breadcrumb: $labels"
   echo "✓ [$THEME] $1: title bar shows only '$labels'"
 }
+
+caffeinate -dis & CAF=$!                 # keep the display awake so Metal surfaces can be created
 
 for THEME in $THEMES; do
   stop_app
