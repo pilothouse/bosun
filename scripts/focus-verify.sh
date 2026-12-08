@@ -159,6 +159,9 @@ caffeinate -dis & CAF=$!                 # keep the display awake so Metal surfa
 
 for THEME in $THEMES; do
   stop_app
+  # A fresh file each time: copying over a binary that just ran keeps its inode, and macOS then kills
+  # the next launch for an invalid code signature.
+  rm -f "$BIN"
   cp "$SRC_BIN" "$BIN"
   # The tolerant Preferences decoder fills every other field with its default.
   PREFS='{"themeKey":"%s","workspaceLayout":"missionControl","missionMode":"grid","missionLayout":"2x2","missionTracker":"off"}'
