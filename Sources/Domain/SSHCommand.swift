@@ -25,9 +25,15 @@ public enum SSHCommand {
     /// `allow-passthrough` and installs the shim as a throwaway remote `ZDOTDIR`, so the remote
     /// shell emits OSC 9;4 (DCS-wrapped, via the shim) and tmux forwards it to ghostty. `busyShim`
     /// nil (the default) — or a non-tmux `custom` — leaves the command byte-for-byte unchanged.
+    ///
+    /// `keepAlive` (#109) adds `-o ServerAliveInterval=15 -o ServerAliveCountMax=3`, so a silently
+    /// dropped link ends `ssh` with exit code 255 about 45 s later instead of hanging — the signal the
+    /// app reconnects on. Off (the default) leaves the command byte-for-byte unchanged. A command-line
+    /// `-o` wins over the same key in `~/.ssh/config` (ssh keeps the first value it reads).
     public static func command(host: String, port: Int, user: String?,
-                               custom: String? = nil, busyShim: String? = nil) -> String {
+                               custom: String? = nil, busyShim: String? = nil, keepAlive: Bool = false) -> String {
         var parts = ["ssh"]
+        if keepAlive { parts.append("-o ServerAliveInterval=15 -o ServerAliveCountMax=3") }
         // `port` is an Int, so it cannot carry a metacharacter and needs no quoting.
         if port != 22 { parts.append("-p \(port)") }
         let trimmedUser = user?.trimmingCharacters(in: .whitespaces) ?? ""
@@ -36,6 +42,16 @@ public enum SSHCommand {
         guard let raw = custom?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return line }
         line += " -t \(singleQuoted(remoteCommand(custom: raw, busyShim: busyShim)))"
         return line
+    }
+
+    /// `command` wrapped so `ssh`'s exit status survives (#109): ghostty runs every command under
+    /// `login(1)`, which exits 0 whatever its child returned, so the wrapper writes the status to the file
+    /// named by the environment variable `variable` (a plain identifier the app sets per pane) and
+    /// exits with it. `/usr/bin/env` runs `sh` as a plain shell: ghostty's `exec -l` would make `sh`
+    /// itself a login shell that reads the user's profile.
+    public static func reportingExitStatus(of command: String, toFileIn variable: String) -> String {
+        let script = "\(command); s=$?; printf %s \"$s\" > \"$\(variable)\"; exit \"$s\""
+        return "/usr/bin/env /bin/sh -c \(singleQuoted(script))"
     }
 
     /// Wrap a value so the shell passes it through as one literal argument. POSIX single quotes

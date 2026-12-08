@@ -20,6 +20,11 @@ final class GhosttySurfaceView: NSView {
     /// (the terminal dock) decides what closing means — it removes this surface's tab.
     var onChildExit: ((_ processAlive: Bool) -> Void)?
 
+    /// Invoked when a connection command (`waitsOnExit`) exits, with ssh's exit code and how long it ran
+    /// (#109). Returns `true` when the owner reconnects the pane in place, so ghostty skips its "Process
+    /// exited" screen. Runs inside the ghostty tick: decide synchronously, defer any view changes.
+    var onConnectionExit: ((_ exitCode: UInt32, _ runtimeMs: UInt64) -> Bool)?
+
     /// Invoked when the shell/OSC reports a new title; the dock uses it to label the tab.
     var onTitleChange: ((String) -> Void)?
 
@@ -124,6 +129,20 @@ final class GhosttySurfaceView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) unsupported") }
+
+    /// Drop every owner callback (#109). A dead connection surface stays on screen under the reconnect
+    /// overlay; a key press on it must not close the pane through `close_surface_cb`.
+    func detachCallbacks() {
+        onChildExit = nil
+        onConnectionExit = nil
+        onTitleChange = nil
+        onNewTab = nil
+        onCloseTab = nil
+        onGotoTab = nil
+        onBell = nil
+        onActivity = nil
+        onFocus = nil
+    }
 
     /// Push a rebuilt config (e.g. a new theme palette) to this live surface so its colors update
     /// in place, without recreating the surface (issue #9). Repaints on the next app tick.

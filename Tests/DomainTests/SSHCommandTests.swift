@@ -25,6 +25,24 @@ final class SSHCommandTests: XCTestCase {
                        "ssh -p 2222 'root@10.0.2.11'")
     }
 
+    func testKeepAliveAddsServerAliveOptionsBeforeTheDestination() {
+        XCTAssertEqual(SSHCommand.command(host: "10.0.2.11", port: 22, user: "ubuntu", keepAlive: true),
+                       "ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=3 'ubuntu@10.0.2.11'")
+    }
+
+    func testKeepAliveKeepsPortAndCustomCommand() {
+        XCTAssertEqual(SSHCommand.command(host: "host", port: 2222, user: "u", custom: "tmux new -A -s dev",
+                                          keepAlive: true),
+                       "ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -p 2222 'u@host' -t 'tmux new -A -s dev'")
+    }
+
+    func testReportingExitStatusWrapsTheCommandInAShellThatSavesSshsStatus() {
+        // ghostty runs commands under login(1), which exits 0 whatever ssh returned (#109), so the
+        // status goes to a file named by an env var instead. `env` keeps `sh` from being a login shell.
+        XCTAssertEqual(SSHCommand.reportingExitStatus(of: "ssh 'u@host'", toFileIn: "BOSUN_EXIT_STATUS_FILE"),
+                       #"/usr/bin/env /bin/sh -c 'ssh '\''u@host'\''; s=$?; printf %s "$s" > "$BOSUN_EXIT_STATUS_FILE"; exit "$s"'"#)
+    }
+
     func testCustomCommandIsFoldedInWithPty() {
         XCTAssertEqual(SSHCommand.command(host: "host", port: 22, user: "u", custom: "tmux new -n dev"),
                        "ssh 'u@host' -t 'tmux new -n dev'")
