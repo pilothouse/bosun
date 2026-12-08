@@ -82,7 +82,11 @@ final class GhosttyApp {
                     // the key press then closes it via close_surface_cb. A plain shell auto-closes
                     // its tab here (its `exit` is intentional); the process is already gone, so no
                     // close confirmation is needed.
-                    if view.waitsOnExit { return false }
+                    // A lost connection (#109) reconnects in place instead: no exit screen.
+                    if view.waitsOnExit {
+                        let exited = action.action.child_exited
+                        return view.onConnectionExit?(exited.exit_code, exited.timetime_ms) ?? false
+                    }
                     view.onChildExit?(false)
                     return true
                 case GHOSTTY_ACTION_NEW_TAB:
@@ -184,9 +188,16 @@ final class GhosttyApp {
             optionAsAlt: t.optionAsAlt,
             desktopNotifications: t.desktopNotifications,
             systemBell: t.systemBell)
+        // Every surface waits after its command (#109). A connection surface sets `wait_after_command`
+        // in its own surface config, but any later config push — a theme/zoom/option change, or a
+        // colored connection's tinted config (#102) — replaced it with this one, where it was off, so
+        // ghostty closed the surface itself when ssh ended: the tab vanished instead of showing the exit
+        // or reconnecting. The SHOW_CHILD_EXITED handler in this file decides the outcome for every
+        // surface (a local shell's pane is closed there explicitly), so waiting is always right.
+        let text = overrides + "\nwait-after-command = true\n"
         let confURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("bosun-workbench.ghostty.conf")
-        if (try? overrides.write(to: confURL, atomically: true, encoding: .utf8)) != nil {
+        if (try? text.write(to: confURL, atomically: true, encoding: .utf8)) != nil {
             confURL.path.withCString { ghostty_config_load_file(cfg, $0) }
         }
         ghostty_config_finalize(cfg)

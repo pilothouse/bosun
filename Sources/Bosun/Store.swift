@@ -228,6 +228,10 @@ final class Store {
     /// Global, persisted; the dock reads it in `bellRang` via `TerminalBellPolicy`. On by default.
     var terminalBellBadge = true { didSet { if oldValue != terminalBellBadge { changed() } } }
 
+    /// Whether a connection pane whose link drops reconnects in place instead of ending (#109). Global,
+    /// persisted; the dock reads it through `ConnectionExitPolicy`. On by default.
+    var autoReconnect = true { didSet { if oldValue != autoReconnect { changed() } } }
+
     /// Whether a busy console tab swaps its status dot for a spinner (#93). Global, persisted; the
     /// dock gates the swap on it in `tabView` after `TerminalBusyPolicy` flips the session's `isBusy`.
     /// Off by default — opt-in, since only tools that emit an explicit progress signal drive it.
@@ -527,6 +531,7 @@ final class Store {
             terminalLeading: terminalLeading,
             uiZoomPercent: uiZoom.percent,
             terminalBellBadge: terminalBellBadge,
+            autoReconnect: autoReconnect,
             terminalBusySpinner: terminalBusySpinner,
             terminalFocusRing: terminalFocusRing,
             terminalDimUnfocused: terminalDimUnfocused,
@@ -595,6 +600,7 @@ final class Store {
         missionTracker = MissionTrackerStyle.stored(p.missionTracker)
         missionHighlightActivity = p.missionHighlightActivity
         terminalBellBadge = p.terminalBellBadge
+        autoReconnect = p.autoReconnect
         terminalBusySpinner = p.terminalBusySpinner
         terminalFocusRing = p.terminalFocusRing
         terminalDimUnfocused = p.terminalDimUnfocused

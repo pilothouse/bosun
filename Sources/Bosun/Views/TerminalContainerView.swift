@@ -10,7 +10,9 @@ enum TabOrigin: Equatable {
 
 /// One terminal tab: a live libghostty surface (or the unavailable placeholder) plus its label.
 final class TerminalSession {
-    let id = UUID()
+    /// Stable for the pane's life — including across a reconnect (#109), which swaps in a new session
+    /// object with the same id so its tab, Mission Control tile and saved state stay put.
+    let id: UUID
     let view: NSView
     var title: String
     var dot: NSColor
@@ -50,7 +52,15 @@ final class TerminalSession {
     /// connection. `syncConnectionTints` compares against it so it only re-pushes on a real change.
     var tint: ConnectionColor?
 
-    init(view: NSView, title: String, dot: NSColor, origin: TabOrigin, lockTitle: Bool = false) {
+    /// The connection dropped and the pane is waiting for, or running, a reconnect attempt (#109).
+    /// Ephemeral, not persisted.
+    var isReconnecting = false
+    /// Where this connection pane's wrapper saves ssh's exit status (#109); nil for a local pane or
+    /// with reconnecting off.
+    var exitStatusFile: URL?
+
+    init(id: UUID = UUID(), view: NSView, title: String, dot: NSColor, origin: TabOrigin, lockTitle: Bool = false) {
+        self.id = id
         self.view = view
         self.title = title
         self.dot = dot
@@ -121,6 +131,12 @@ final class TerminalContainerView: FlippedView {
     /// True while `restoreTabs` rebuilds the dock, so the focus/relayout it does mid-rebuild doesn't
     /// persist a half-built snapshot — restore re-persists once at the end.
     private var isRestoring = false
+
+    /// Connection panes whose link dropped, waiting for or running a reconnect attempt (#109).
+    private var reconnects: [UUID: ReconnectState] = [:]
+    /// Network reachability: a lost connection reconnects at once when the network comes back, and a
+    /// fast failure while offline counts as "still offline", not as a bad host (`ConnectionExitPolicy`).
+    private let network = NetworkWatch()
 
     /// Inline-rename state (#30). Lives on the container, not the tab row, because the strip is
     /// rebuilt on every `layout()` — the row that received the first click no longer exists by the
@@ -228,6 +244,8 @@ final class TerminalContainerView: FlippedView {
         focusRing.wantsLayer = true
         focusRing.layer?.backgroundColor = NSColor.clear.cgColor
         focusRing.isHidden = true
+
+        network.onRestored = { [weak self] in self?.retryWaitingPanesNow() }
 
         // Seed the dock with one session. When libghostty is down, that's the error placeholder.
         // Persisted tabs (if any) replace this seed once connections load, via `restoreTabs`.
@@ -382,7 +400,9 @@ final class TerminalContainerView: FlippedView {
 
     /// Build a (wired) session for a connection without inserting it — shared by `openConnection`
     /// and the relaunch restore. Tags the session with the connection id so it can be re-resolved.
-    private func makeConnectionSession(_ conn: Domain.Connection) -> TerminalSession? {
+    /// `id` is the pane's id: new for a new tab, the existing one when a reconnect (#109) replaces a
+    /// dead session in place.
+    private func makeConnectionSession(_ conn: Domain.Connection, id: UUID = UUID()) -> TerminalSession? {
         guard let app = ghostty.app else { return nil }
         let command: String?
         let workingDirectory: String?
@@ -390,10 +410,23 @@ final class TerminalContainerView: FlippedView {
         // (ZDOTDIR). SSH can't carry env to the remote shell, so a tmux tab gets the hook a different
         // way: the shim is shipped inside the `ssh` command itself (see `SSHCommand.command`, #96).
         var env: [(String, String)] = []
+        var exitStatusFile: URL?
         switch conn.kind {
         case let .ssh(host, port, user):
-            command = SSHCommand.command(host: host, port: port, user: user, custom: conn.customCommand,
-                                         busyShim: BusyShellIntegration.remoteShim(enabled: store.terminalBusySpinner))
+            let ssh = SSHCommand.command(host: host, port: port, user: user, custom: conn.customCommand,
+                                         busyShim: BusyShellIntegration.remoteShim(enabled: store.terminalBusySpinner),
+                                         keepAlive: store.autoReconnect)
+            if store.autoReconnect {
+                // ghostty runs commands under login(1), which hides ssh's exit status; the wrapper
+                // writes it to a per-pane file instead (#109).
+                let file = Self.exitStatusFile(forPane: id)
+                try? FileManager.default.removeItem(at: file)
+                env.append((Self.exitStatusVariable, file.path))
+                command = SSHCommand.reportingExitStatus(of: ssh, toFileIn: Self.exitStatusVariable)
+                exitStatusFile = file
+            } else {
+                command = ssh
+            }
             workingDirectory = nil
         case let .localFolder(path):
             command = nil
@@ -402,14 +435,30 @@ final class TerminalContainerView: FlippedView {
         }
         let surface = GhosttySurfaceView(app: app, command: command,
                                          workingDirectory: workingDirectory, env: env)
-        let session = wire(TerminalSession(view: surface, title: store.tabTitle(for: conn), dot: Status.green,
+        let session = wire(TerminalSession(id: id, view: surface, title: store.tabTitle(for: conn), dot: Status.green,
                                            origin: .connection(conn.id.uuidString), lockTitle: true),
                            surface: surface)
         // A new surface starts on the app config (libghostty clones it); a colored connection's
         // surface gets its tinted background right away (#102).
         session.tint = conn.color
+        session.exitStatusFile = exitStatusFile
         pushTintedConfigs(to: [session])
         return session
+    }
+
+    /// The environment variable naming the file a connection pane's wrapper writes ssh's status to.
+    private static let exitStatusVariable = "BOSUN_EXIT_STATUS_FILE"
+
+    private static func exitStatusFile(forPane id: UUID) -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("bosun-exit-\(id.uuidString)")
+    }
+
+    /// ssh's exit status as the wrapper saved it, or nil when there is none (the wrapper itself was
+    /// killed). Reading consumes the file, so a later exit never sees a stale status.
+    private static func takeExitStatus(_ file: URL) -> UInt32? {
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let text = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+        return UInt32(text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// Jump to another tab (native ⌘1…9 / next / previous / last).
@@ -443,6 +492,11 @@ final class TerminalContainerView: FlippedView {
         let id = session.id
         surface.onChildExit = { [weak self] processAlive in
             DispatchQueue.main.async { self?.requestClosePane(id: id, processAlive: processAlive) }
+        }
+        if surface.waitsOnExit {
+            surface.onConnectionExit = { [weak self] exitCode, runtimeMs in
+                self?.connectionExited(id: id, exitCode: exitCode, runtimeMs: runtimeMs) ?? false
+            }
         }
         surface.onTitleChange = { [weak self] title in
             self?.updateTitle(id: id, title)
@@ -611,6 +665,112 @@ final class TerminalContainerView: FlippedView {
         tabs.open(tabId)
     }
 
+    // MARK: Reconnect in place (#109)
+
+    /// A connection pane's `ssh` exited. Called inside the ghostty tick, so it only decides — through
+    /// `ConnectionExitPolicy` — and defers the work. `true` means "reconnecting": ghostty skips its
+    /// "Process exited" screen. `false` keeps today's behavior, and also ends a reconnect whose attempt
+    /// exited normally (the user typed `exit` right after reconnecting).
+    private func connectionExited(id: UUID, exitCode reported: UInt32, runtimeMs: UInt64) -> Bool {
+        guard let session = views[id] else { return false }
+        // ghostty's own code is login(1)'s (always 0); the wrapper's file has ssh's real status.
+        let exitCode = session.exitStatusFile.flatMap(Self.takeExitStatus) ?? reported
+        let retrying = reconnects[id] != nil
+        let outcome = ConnectionExitPolicy.outcome(exitCode: exitCode, runtimeMs: runtimeMs,
+                                                   autoReconnect: store.autoReconnect,
+                                                   retrying: retrying, networkUp: network.isUp)
+        Log.ghostty.notice("connection exit code=\(exitCode) runtimeMs=\(runtimeMs) retrying=\(retrying) network=\(self.network.isUp) → \(String(describing: outcome))")
+        guard outcome == .reconnect else {
+            if retrying { DispatchQueue.main.async { [weak self] in self?.endReconnect(id) } }
+            return false
+        }
+        // From here the dead surface must never close the pane (ghostty's close callback, a key press).
+        session.surfaceView?.onChildExit = nil
+        DispatchQueue.main.async { [weak self] in self?.connectionLost(id: id) }
+        return true
+    }
+
+    /// Keep the pane where it is, show the overlay over its last screen, and schedule the next attempt.
+    private func connectionLost(id: UUID) {
+        guard let session = views[id], let surface = session.surfaceView else { return }
+        surface.detachCallbacks()   // the dead surface stays visible; a key press there must not close the pane
+        session.busyDebounce?.cancel()
+        session.busyTimeout?.cancel()
+        session.busy = .idle
+        session.busyShown = false
+        session.isDone = false
+        session.isReconnecting = true
+        session.dot = Status.yellow
+        let state = reconnects[id] ?? ReconnectState()
+        reconnects[id] = state
+        state.settle?.cancel()
+        state.settle = nil
+        state.pending?.cancel()
+        let delay = ReconnectBackoff.delay(attempt: state.attempt)
+        state.overlay.onRetry = { [weak self] in self?.attemptReconnect(id: id) }
+        state.overlay.onClose = { [weak self] in self?.closePane(id: id) }
+        state.overlay.show(on: surface, name: session.title,
+                           phase: .waiting(attempt: state.attempt + 1, retryAt: Date().addingTimeInterval(delay)),
+                           theme: store.theme)
+        let work = DispatchWorkItem { [weak self] in self?.attemptReconnect(id: id) }
+        state.pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        needsLayout = true
+        onSessionsChanged?()
+    }
+
+    /// Start a fresh `ssh` for the pane and swap it in under the same pane id: same tab, same Mission
+    /// Control tile and slot, same saved state. A connection deleted meanwhile just closes the pane.
+    private func attemptReconnect(id: UUID) {
+        guard let state = reconnects[id], let old = views[id], case let .connection(connId) = old.origin else { return }
+        state.pending?.cancel()
+        state.pending = nil
+        guard let conn = store.domainConnections.first(where: { $0.id.uuidString == connId }),
+              let fresh = makeConnectionSession(conn, id: id), let surface = fresh.surfaceView else {
+            Log.ghostty.notice("reconnect: connection \(connId, privacy: .public) is gone; closing the pane")
+            closePane(id: id)
+            return
+        }
+        state.attempt += 1
+        fresh.title = old.title
+        fresh.isReconnecting = true
+        fresh.dot = Status.yellow
+        let wasFocused = focusedPaneId == id
+        old.view.removeFromSuperview()   // the last strong ref after `views[id]` → the dead surface is freed
+        views[id] = fresh
+        state.overlay.show(on: surface, name: fresh.title, phase: .connecting, theme: store.theme)
+        refresh()
+        // The dock installs the new surface in layout; Mission Control re-hosts it in its tile and puts
+        // keyboard focus back on the active pane itself (`ensureKeyboardFocus`).
+        if wasFocused, !lendingSurfaces { focusPane(id) }
+        // An attempt that stays up this long has connected (or is asking for a password): done.
+        let settle = DispatchWorkItem { [weak self] in self?.endReconnect(id) }
+        state.settle = settle
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.reconnectSettleDelay, execute: settle)
+    }
+
+    /// How long a reconnect attempt must stay up before the overlay goes away.
+    private static let reconnectSettleDelay: TimeInterval = 3
+
+    /// The network is back: every pane waiting out its backoff tries now.
+    private func retryWaitingPanesNow() {
+        for (id, state) in reconnects where state.pending != nil { attemptReconnect(id: id) }
+    }
+
+    /// Stop reconnecting a pane — it reconnected, exited normally, or is closing.
+    private func endReconnect(_ id: UUID) {
+        guard let state = reconnects.removeValue(forKey: id) else { return }
+        state.pending?.cancel()
+        state.settle?.cancel()
+        state.overlay.dismiss()
+        if let session = views[id] {
+            session.isReconnecting = false
+            session.dot = Status.green
+        }
+        needsLayout = true
+        onSessionsChanged?()
+    }
+
     // MARK: Persistence (reopen tabs on relaunch)
 
     /// Save the open tabs (order + which is active) so they reopen next launch. Called after every
@@ -683,7 +843,7 @@ final class TerminalContainerView: FlippedView {
                 let session: TerminalSession?
                 switch state.kind {
                 case .local: session = makeLocalSession()
-                case .connection(let id): session = connById[id].flatMap(makeConnectionSession)
+                case .connection(let id): session = connById[id].flatMap { makeConnectionSession($0) }
                 }
                 guard let session else { return nil }   // connection was deleted
                 if !state.title.isEmpty { session.title = state.title }
@@ -780,6 +940,8 @@ final class TerminalContainerView: FlippedView {
     }
 
     private func freePane(_ paneId: UUID) {
+        endReconnect(paneId)
+        if let file = views[paneId]?.exitStatusFile { try? FileManager.default.removeItem(at: file) }
         views[paneId]?.view.removeFromSuperview()   // drops the last strong ref → deinit frees the surface
         views[paneId] = nil
         paneToTab[paneId] = nil
@@ -1419,4 +1581,13 @@ extension TerminalContainerView: NSTextFieldDelegate {
         guard editingTabId != nil, (obj.object as? NSTextField) === editField else { return }
         commitRename()
     }
+}
+
+/// One pane's reconnect bookkeeping (#109): how many attempts ran, the scheduled next one, the timer
+/// that ends a successful attempt, and the overlay shown over the pane.
+private final class ReconnectState {
+    var attempt = 0
+    var pending: DispatchWorkItem?
+    var settle: DispatchWorkItem?
+    let overlay = ReconnectOverlayView()
 }

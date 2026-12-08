@@ -347,6 +347,7 @@ final class TerminalPane: SettingsPane, NSComboBoxDelegate {
     private let folderTabBox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let focusRingBox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let dimBox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let reconnectBox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
 
     /// ghostty `cursor-style` keywords, parallel to the popup's titles.
     private let cursorStyles = ["block", "bar", "underline"]
@@ -387,6 +388,17 @@ final class TerminalPane: SettingsPane, NSComboBoxDelegate {
         configure(folderTabBox, "Show folder name in console tabs", #selector(toggleFolderTab))
         configure(focusRingBox, "Highlight the focused pane with a green border", #selector(toggleFocusRing))
         configure(dimBox, "Dim the unfocused panes (like Ghostty)", #selector(toggleDim))
+        configure(reconnectBox, "Reconnect SSH sessions when the connection drops", #selector(toggleReconnect))
+
+        // What reconnecting can and can't bring back (#109): the pane always survives, the remote shell
+        // only when the connection's command reattaches to a session.
+        let reconnectNote = NSTextField(wrappingLabelWithString:
+            "The tab stays in place and retries until the host answers. A command like "
+            + "`tmux new -A -s dev` lands back in the same remote session; a plain shell starts fresh.")
+        reconnectNote.font = .systemFont(ofSize: 11)
+        reconnectNote.textColor = .secondaryLabelColor
+        reconnectNote.translatesAutoresizingMaskIntoConstraints = false
+        reconnectNote.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
 
         let tabsNote = NSTextField(labelWithString: "Open terminal tabs are restored automatically on relaunch.")
         tabsNote.font = .systemFont(ofSize: 11)
@@ -419,7 +431,7 @@ final class TerminalPane: SettingsPane, NSComboBoxDelegate {
          sectionLabel("Cursor"), cursorPopup, blinkBox,
          sectionLabel("Window Padding"), padXRow, padYRow, optionBox,
          sectionLabel("Notifications"), notifyBox, bellBox,
-         sectionLabel("Console Tabs"), busyBox, busyNote, folderTabBox, tabsNote,
+         sectionLabel("Console Tabs"), busyBox, busyNote, folderTabBox, tabsNote, reconnectBox, reconnectNote,
          sectionLabel("Split Panes"), focusRingBox, dimBox, splitNote]
             .forEach { stack.addArrangedSubview($0) }
         // A touch more air before each section heading than between a heading and its controls.
@@ -429,7 +441,9 @@ final class TerminalPane: SettingsPane, NSComboBoxDelegate {
         stack.setCustomSpacing(18, after: bellBox)
         stack.setCustomSpacing(2, after: busyBox)
         stack.setCustomSpacing(10, after: busyNote)
-        stack.setCustomSpacing(18, after: tabsNote)
+        stack.setCustomSpacing(10, after: tabsNote)
+        stack.setCustomSpacing(2, after: reconnectBox)
+        stack.setCustomSpacing(18, after: reconnectNote)
         stack.setCustomSpacing(2, after: dimBox)
         refresh()
     }
@@ -495,6 +509,7 @@ final class TerminalPane: SettingsPane, NSComboBoxDelegate {
         folderTabBox.state = store.terminalShowFolderInTab ? .on : .off
         focusRingBox.state = store.terminalFocusRing ? .on : .off
         dimBox.state = store.terminalDimUnfocused ? .on : .off
+        reconnectBox.state = store.autoReconnect ? .on : .off
     }
 
     // Font family: live-apply on both list selection and typed end-of-edit. Programmatic
@@ -539,6 +554,7 @@ final class TerminalPane: SettingsPane, NSComboBoxDelegate {
     // The focus-pane border is likewise an App-layer flag, not a ghostty config (#68).
     @objc private func toggleFocusRing(_ sender: NSButton) { store.terminalFocusRing = sender.state == .on }
     @objc private func toggleDim(_ sender: NSButton) { store.terminalDimUnfocused = sender.state == .on }
+    @objc private func toggleReconnect(_ sender: NSButton) { store.autoReconnect = sender.state == .on }
 }
 
 // MARK: - Account

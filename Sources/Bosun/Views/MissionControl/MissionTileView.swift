@@ -45,6 +45,9 @@ final class MissionTileView: FlippedView {
         let highlightActivity: Bool
         /// The activity outline and body dim from `MissionHighlightPolicy` (#103).
         let treatment: MissionTileTreatment
+        /// The session's connection dropped and it is reconnecting (#109): a faded spinner replaces the
+        /// status dot; the overlay inside the terminal says the rest.
+        var reconnecting = false
     }
 
     /// Everything the tile's look depends on; compared to skip redundant repaints.
@@ -211,9 +214,10 @@ final class MissionTileView: FlippedView {
         let nameFont = mono(style.geometry.nameFontSize, .semibold)
         var x = z(8)
         let dotSize = z(6)
-        switch content.activity {
+        switch content.reconnecting ? .working : content.activity {
         case .working:
             let spinner = makeSpinner(size: z(10))
+            spinner.alphaValue = content.reconnecting ? 0.45 : 1
             spinner.frame.origin = NSPoint(x: x - z(2), y: (h - z(10)) / 2)
             header.addSubview(spinner)
         case .done:
