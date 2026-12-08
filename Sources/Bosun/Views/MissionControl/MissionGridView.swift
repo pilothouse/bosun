@@ -108,7 +108,7 @@ final class MissionFocusCardsView: FlippedView {
             let color = snap.colors[id]?.rawValue ?? ""
             return "\(tile.id)|\(tile.title)|\(tile.activity)|\(snap.links[id] ?? "")|\(color)|\(row.selected)"
         }
-            + [t.key, "\(uiScale)", "\(bounds.size)", "\(snap.highlightActivity)"]
+            + [t.key, "\(uiScale)", "\(bounds.size)", "\(snap.highlightActivity)", "\(snap.highlightAttention)"]
         guard next != signature else { return }
         signature = next
         layer?.backgroundColor = t.panel.cgColor
@@ -127,9 +127,14 @@ final class MissionFocusCardsView: FlippedView {
             let card = ClickRow(bg: row.selected ? t.accentbg2 : t.card, radius: z(7))
             card.hoverColor = row.selected ? t.accentbg2 : t.hover
             card.frame = NSRect(x: z(8), y: CGFloat(i) * (cardH + gap), width: bounds.width - z(16), height: cardH)
+            // The selected outline wins; a waiting session's card gets the amber outline under
+            // Highlight "needs you" (#112).
             if row.selected {
                 card.layer?.borderWidth = 1.5
                 card.layer?.borderColor = t.accent.cgColor
+            } else if snap.highlightAttention, tile.activity == .attention {
+                card.layer?.borderWidth = 1.5
+                card.layer?.borderColor = Status.yellow.cgColor
             }
             // A colored connection's card gets the rail's solid leading stripe (#102), clipped to the
             // card's rounded corners. The dot below keeps its status meaning.

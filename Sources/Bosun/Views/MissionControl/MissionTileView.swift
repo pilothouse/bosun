@@ -98,6 +98,7 @@ final class MissionTileView: FlippedView {
     /// The color the working-pulse animation runs with; nil while no pulse runs. Lets a repaint that
     /// changes nothing else (a Claude title tick) keep the pulse going instead of restarting it.
     private var pulseColor: NSColor?
+    private var pulsePeriod: CFTimeInterval = 0
     private static let pulseKey = "activityPulse"
 
     init(sessionId: UUID) {
@@ -154,8 +155,9 @@ final class MissionTileView: FlippedView {
         needsLayout = true
     }
 
-    /// Outline precedence: drop target, then the activity outline (#103), then the connection color
-    /// (#102), then the plain card border. The focus ring is a separate overlay and draws on top.
+    /// Outline precedence: drop target, then "needs you" (#112), then the activity outline (#103), then
+    /// the connection color (#102), then the plain card border. The focus ring is a separate overlay and
+    /// draws on top.
     private func applyBorder() {
         guard let content = style?.content else { return }
         if isDropTarget {
@@ -163,6 +165,10 @@ final class MissionTileView: FlippedView {
             return
         }
         switch content.treatment.border {
+        case .attention:
+            // Faster than the working pulse, so "waiting for you" and "busy" read differently. The
+            // tile clips its layer, so this is an inside outline, not an outer glow.
+            setBorder(width: 2.5, color: Status.yellow, pulsing: true, period: 0.6)
         case .working:
             setBorder(width: 2, color: theme.accent, pulsing: true)
         case .done:
@@ -174,7 +180,7 @@ final class MissionTileView: FlippedView {
     }
 
     /// Set the outline, starting or stopping the slow working pulse. Reduce Motion keeps it static.
-    private func setBorder(width: CGFloat, color: NSColor, pulsing: Bool) {
+    private func setBorder(width: CGFloat, color: NSColor, pulsing: Bool, period: CFTimeInterval = 0.9) {
         guard let layer else { return }
         layer.borderWidth = width
         layer.borderColor = color.cgColor
@@ -184,16 +190,17 @@ final class MissionTileView: FlippedView {
             pulseColor = nil
             return
         }
-        guard pulseColor != color || layer.animation(forKey: Self.pulseKey) == nil else { return }
+        guard pulseColor != color || pulsePeriod != period || layer.animation(forKey: Self.pulseKey) == nil else { return }
         let animation = CABasicAnimation(keyPath: "borderColor")
         animation.fromValue = color.cgColor
         animation.toValue = color.withAlphaComponent(0.45).cgColor   // never fades out: the outline stays readable
-        animation.duration = 0.9
+        animation.duration = period
         animation.autoreverses = true
         animation.repeatCount = .infinity
         animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         layer.add(animation, forKey: Self.pulseKey)
         pulseColor = color
+        pulsePeriod = period
     }
 
     override func layout() {
@@ -218,6 +225,12 @@ final class MissionTileView: FlippedView {
         // hover fill still shows through; the tracker-link highlight wins over it.
         if !content.highlighted, let tint = t.connectionTint(content.color, on: .tileHeader) {
             let wash = BoxView(bg: tint)
+            wash.frame = NSRect(x: 0, y: 0, width: bounds.width, height: h)
+            header.addSubview(wash)
+        }
+        // A waiting tile under Highlight "needs you" (#112) also gets a faint amber header.
+        if content.treatment.border == .attention {
+            let wash = BoxView(bg: Status.yellow.withAlphaComponent(0.16))
             wash.frame = NSRect(x: 0, y: 0, width: bounds.width, height: h)
             header.addSubview(wash)
         }

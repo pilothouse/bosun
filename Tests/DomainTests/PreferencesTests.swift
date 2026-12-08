@@ -199,6 +199,26 @@ final class PreferencesTests: XCTestCase {
         XCTAssertTrue(decoded.autoReconnect)
     }
 
+    func testMissionHighlightAttentionDefaultsToOff() {
+        XCTAssertFalse(Preferences.default.missionHighlightAttention, "the needs-you tile highlight is opt-in (#112)")
+    }
+
+    func testMissionHighlightAttentionRoundTripsThroughCodable() throws {
+        let original = Preferences(missionHighlightAttention: true)
+
+        let data = try JSONEncoder().encode(original)
+        let decoded = try JSONDecoder().decode(Preferences.self, from: data)
+
+        XCTAssertTrue(decoded.missionHighlightAttention)
+        XCTAssertEqual(decoded, original)
+    }
+
+    func testDecodingPayloadWithoutMissionHighlightAttentionFallsBackToOff() throws {
+        let json = Data(#"{"themeKey":"carbon"}"#.utf8)
+
+        XCTAssertFalse(try JSONDecoder().decode(Preferences.self, from: json).missionHighlightAttention)
+    }
+
     func testTerminalBellBadgeDefaultsToOn() {
         XCTAssertTrue(Preferences.default.terminalBellBadge,
                       "the background-tab activity badge is opt-out (#74)")
