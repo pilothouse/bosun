@@ -61,6 +61,11 @@ final class MissionControlView: FlippedView {
     /// Spring-loaded page flip while a drag hovers a pager arrow: the pending flip and its direction.
     private var springFlip: DispatchWorkItem?
     private var springDirection: Int?
+    /// The page chip the dragged tile is over (#111), and its pending flip to that page.
+    private var dropPage: Int?
+    private var chipFlip: DispatchWorkItem?
+    /// The empty slot the dragged tile is over (#111): a drop there moves it to the end.
+    private weak var dropSlot: MissionEmptySlotView?
 
     private let bar = MissionBarView()
     private let banner = MissionAttentionBanner()
@@ -468,6 +473,7 @@ final class MissionControlView: FlippedView {
         tile.onDragBegin = { [weak self] event in self?.beginDrag(id, event) }
         tile.onDragMove = { [weak self] event in self?.moveDrag(id, event) }
         tile.onDragEnd = { [weak self] in self?.endDrag(id) }
+        tile.menuProvider = { [weak self] in self?.tileMenu(id) }
         grid.addSubview(tile)
         tiles[id] = tile
         return tile
@@ -494,14 +500,31 @@ final class MissionControlView: FlippedView {
         drag = (id, NSPoint(x: point.x - tile.frame.minX, y: point.y - tile.frame.minY))
         tile.layer?.zPosition = 10
         tile.layer?.opacity = 0.85
+        // With more than one page, the bar offers numbered page chips as drop targets (#111).
+        if pageCount > 1 { bar.showDropPages(pageCount, current: currentPage) }
     }
+
+    private var pageCount: Int { MissionPagePolicy.pageCount(count: visibleOrder.count, perPage: perPage) }
 
     /// Follow the cursor and outline the tile it's over.
     private func moveDrag(_ id: UUID, _ event: NSEvent) {
         guard let drag, drag.pane == id, let tile = tiles[id] else { return }
         let point = grid.convert(event.locationInWindow, from: nil)
         tile.setFrameOrigin(NSPoint(x: point.x - drag.grab.x, y: point.y - drag.grab.y))
-        armSpringFlip(bar.pageArrow(at: bar.convert(event.locationInWindow, from: nil)))
+        let barPoint = bar.convert(event.locationInWindow, from: nil)
+        armSpringFlip(bar.pageArrow(at: barPoint))
+        let chip = bar.dropPage(at: barPoint)
+        if chip != dropPage {
+            dropPage = chip
+            bar.highlightDropPage(chip)
+            armChipFlip(chip)
+        }
+        let slot = emptySlots.first { !$0.isHidden && $0.frame.contains(point) }
+        if slot !== dropSlot {
+            dropSlot?.isDropTarget = false
+            slot?.isDropTarget = true
+            dropSlot = slot
+        }
         let target = visibleOrder.first { other in
             other != id && (tiles[other].map { !$0.isHidden && $0.frame.contains(point) } ?? false)
         }
@@ -530,6 +553,58 @@ final class MissionControlView: FlippedView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
     }
 
+    /// Hovering a page chip mid-drag flips to that page after 0.4 s, so the tile can also be dropped on
+    /// a tile there (#111). Leaving the chip cancels it.
+    private func armChipFlip(_ page: Int?) {
+        chipFlip?.cancel()
+        chipFlip = nil
+        guard let page, page != currentPage else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.drag != nil, self.dropPage == page else { return }
+            self.flipPageKeepingDrag(page - self.currentPage)
+            self.bar.showDropPages(self.pageCount, current: self.currentPage)
+            self.bar.highlightDropPage(page)
+        }
+        chipFlip = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    /// Move a tile to page `page` (#111) and follow it there.
+    private func moveTile(_ id: UUID, toPage page: Int) {
+        terminal.moveTab(ofPane: id, toPage: page, visiblePanes: visibleOrder, perPage: perPage)
+        DispatchQueue.main.async { [weak self] in self?.focusTile(id) }
+    }
+
+    /// A tile header's right-click menu (#111): "Move to page ▸" with every page but its own. Only in
+    /// Grid with 2+ pages, and not while grouping by repo decides the order.
+    private func tileMenu(_ id: UUID) -> NSMenu? {
+        guard store.missionView == .grid, !store.missionGroupByRepo, pageCount > 1,
+              let index = visibleOrder.firstIndex(of: id) else { return nil }
+        let own = MissionPagePolicy.page(ofIndex: index, perPage: perPage)
+        let pages = NSMenu(title: "Move to page")
+        for page in 0..<pageCount {
+            let item = NSMenuItem(title: "Page \(page + 1)", action: page == own ? nil : #selector(pickMovePage(_:)),
+                                  keyEquivalent: "")
+            item.target = self
+            item.representedObject = [id.uuidString, String(page)]
+            item.isEnabled = page != own
+            pages.addItem(item)
+        }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        pages.autoenablesItems = false
+        let move = NSMenuItem(title: "Move to page", action: nil, keyEquivalent: "")
+        move.submenu = pages
+        menu.addItem(move)
+        return menu
+    }
+
+    @objc private func pickMovePage(_ sender: NSMenuItem) {
+        guard let parts = sender.representedObject as? [String], parts.count == 2,
+              let id = UUID(uuidString: parts[0]), let page = Int(parts[1]) else { return }
+        moveTile(id, toPage: page)
+    }
+
     /// Flip the page during a drag: focus the new page's first tile that isn't the one being carried.
     private func flipPageKeepingDrag(_ delta: Int) {
         let target = MissionPagePolicy.clampPage(currentPage + delta, count: visibleOrder.count, perPage: perPage)
@@ -555,7 +630,20 @@ final class MissionControlView: FlippedView {
         let target = dropTarget
         dropTarget = nil
         drag = nil
-        if let target {
+        // Page chips and empty slots (#111) win over a tile under the cursor: the cursor is on them.
+        let chip = dropPage
+        let toEmptySlot = dropSlot != nil
+        chipFlip?.cancel()
+        chipFlip = nil
+        dropPage = nil
+        dropSlot?.isDropTarget = false
+        dropSlot = nil
+        bar.showDropPages(nil, current: 0)
+        if let chip {
+            moveTile(id, toPage: chip)
+        } else if toEmptySlot {
+            moveTile(id, toPage: pageCount - 1)   // empty slots only exist on the last page
+        } else if let target {
             terminal.moveTab(ofPane: id, toSlotOfPane: target)
             // Follow the tile: focus it so the page shown is the one it landed on.
             DispatchQueue.main.async { [weak self] in self?.focusTile(id) }
