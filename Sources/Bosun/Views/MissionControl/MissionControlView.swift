@@ -146,6 +146,14 @@ final class MissionControlView: FlippedView {
         needsLayout = true
     }
 
+    /// A tile header's double-click (#106): a grid tile opens in Focus as the hero, and the hero goes
+    /// back to the grid. Focus picks its hero from keyboard focus, and the grid shows the page holding
+    /// it, so focusing the tile first is all either direction needs.
+    private func switchViewFromHeader(_ paneId: UUID) {
+        focusTile(paneId)
+        store.missionView = store.missionView.afterHeaderDoubleClick
+    }
+
     /// Jump to a session from the attention banner — widening the filter/scope first if it hides it.
     private func jump(to paneId: UUID) {
         if !visibleOrder.contains(paneId) {
@@ -284,8 +292,9 @@ final class MissionControlView: FlippedView {
                                         repoTitle: repoKey,
                                         themeKey: t.key, scale: uiScale), theme: t)
         status.update(position: positionText(snap, page: page, pageCount: pageCount, hero: hero),
-                      hints: view == .grid ? "⌃⌘←→ tile   ⌃⌘↑↓ page   ⌃⌘= − tiles   ⌃⌘T tracker   ⌃⌘M classic"
-                                           : "⌃⌘←→ session   ⌃⌘1 grid   ⌃⌘T tracker   ⌃⌘M classic",
+                      hints: view == .grid
+                          ? "⌃⌘←→ tile   ⌃⌘↑↓ page   ⌃⌘= − tiles   double-click header focus   ⌃⌘T tracker   ⌃⌘M classic"
+                          : "⌃⌘←→ session   ⌃⌘1 / double-click header grid   ⌃⌘T tracker   ⌃⌘M classic",
                       theme: t)
         ensureKeyboardFocus()
     }
@@ -452,6 +461,7 @@ final class MissionControlView: FlippedView {
     private func makeTile(_ id: UUID) -> MissionTileView {
         let tile = MissionTileView(sessionId: id)
         tile.onFocus = { [weak self] in self?.focusTile(id) }
+        tile.onDoubleClick = { [weak self] in self?.switchViewFromHeader(id) }
         tile.onClose = { [weak self] in self?.terminal.requestCloseLentPane(id) }
         tile.onDragBegin = { [weak self] event in self?.beginDrag(id, event) }
         tile.onDragMove = { [weak self] event in self?.moveDrag(id, event) }

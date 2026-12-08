@@ -29,6 +29,14 @@ final class MissionViewTests: XCTestCase {
         XCTAssertNil(MissionView.forShortcut(3))
     }
 
+    func testHeaderDoubleClickOpensFocusFromGrid() {
+        XCTAssertEqual(MissionView.grid.afterHeaderDoubleClick, .focus)
+    }
+
+    func testHeaderDoubleClickReturnsToGridFromFocus() {
+        XCTAssertEqual(MissionView.focus.afterHeaderDoubleClick, .grid)
+    }
+
     func testFixedPresetsAreOrderedByTileCount() {
         let counts = MissionLayoutPreset.fixed.compactMap { $0.shape.map { $0.columns * $0.rows } }
         XCTAssertEqual(counts, [1, 2, 2, 4, 6, 9])

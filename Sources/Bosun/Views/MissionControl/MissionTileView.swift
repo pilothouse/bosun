@@ -58,6 +58,8 @@ final class MissionTileView: FlippedView {
     let sessionId: UUID
     /// Fired by a click on the header — clicks in the body go straight to the terminal surface.
     var onFocus: (() -> Void)?
+    /// Fired by a double-click on the header (#106): switch between Grid and Focus on this tile.
+    var onDoubleClick: (() -> Void)?
     /// Fired by the header's × (close this session).
     var onClose: (() -> Void)?
     /// A header drag (reorder): begins past a small threshold, then reports each mouse event, then ends.
@@ -103,6 +105,7 @@ final class MissionTileView: FlippedView {
         addSubview(header)
         addSubview(ring)
         header.onClick = { [weak self] in self?.onFocus?() }
+        header.onDoubleClick = { [weak self] in self?.onDoubleClick?() }
         header.onDragBegin = { [weak self] event in self?.onDragBegin?(event) }
         header.onDragMove = { [weak self] event in self?.onDragMove?(event) }
         header.onDragEnd = { [weak self] in self?.onDragEnd?() }
@@ -275,11 +278,14 @@ final class MissionTileView: FlippedView {
     }
 }
 
-/// A tile's header: hover highlight, a click to focus the tile, and a drag to reorder it. The drag
-/// runs its own tracking loop (like `DragHandle`) so the gesture survives Mission Control relaying out
-/// mid-drag; a press that never moves past the threshold is a plain click.
+/// A tile's header: hover highlight, a click to focus the tile, a double-click to switch views, and a
+/// drag to reorder it. The drag runs its own tracking loop (like `DragHandle`) so the gesture survives
+/// Mission Control relaying out mid-drag; a press that never moves past the threshold is a plain click.
 final class MissionTileHeader: FlippedView {
     var onClick: (() -> Void)?
+    /// The second press of a double-click (#106). Its first press already fired `onClick`, so the tile
+    /// has keyboard focus by the time this runs.
+    var onDoubleClick: (() -> Void)?
     var onDragBegin: ((NSEvent) -> Void)?
     var onDragMove: ((NSEvent) -> Void)?
     var onDragEnd: (() -> Void)?
@@ -332,6 +338,8 @@ final class MissionTileHeader: FlippedView {
         if dragging {
             NSCursor.pop()
             onDragEnd?()
+        } else if event.clickCount == 2, let onDoubleClick {
+            onDoubleClick()
         } else {
             onClick?()
         }
