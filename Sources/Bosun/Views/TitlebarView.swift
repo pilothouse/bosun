@@ -85,29 +85,16 @@ final class TitlebarView: FlippedView {
         addSubview(toggle)
         x += z(40)
 
-        // First segment: the active console tab — the terminal you're in (#73) — so switching or
+        // The active console tab — the terminal you're in (#73) — so switching or
         // renaming a console is visible in the always-on chrome (`NSWindow.title` tracks the same value
         // for Mission Control). Falls back to the selected connection's name until a console title
         // exists (briefly, at launch).
         let primary = store.activeConsoleTitle.isEmpty ? store.selectedConnTabTitle : store.activeConsoleTitle
+        // Only the console title: the selected repo / org scope is already the repo panel's heading,
+        // so repeating it here was noise (#108).
         let name = label(primary, sys(12.5, .semibold), t.txt)
         name.frame = NSRect(x: x, y: textY, width: fitW(name), height: z(16))
         addSubview(name)
-        x += name.frame.width + z(7)
-
-        // Scope breadcrumb: the selected repo's `owner/name`, or the org name in the aggregate org
-        // view. Bound to the live selection, shown only once something is picked.
-        let repoTitle = store.scopeTitle
-        if !repoTitle.isEmpty {
-            let slash = label("/", sys(12.5), t.txt4)
-            slash.frame = NSRect(x: x, y: textY, width: z(8), height: z(16))
-            addSubview(slash)
-            x += z(13)
-
-            let repo = label(repoTitle, sys(12.5), t.txt3)
-            repo.frame = NSRect(x: x, y: textY, width: fitW(repo), height: z(16))
-            addSubview(repo)
-        }
 
         // Right group, anchored to the right edge so it tracks window resizes. One icon-stride (40pt)
         // apart, left→right: refresh-all, split-orientation, swap-sides, organizations-panel toggle.
