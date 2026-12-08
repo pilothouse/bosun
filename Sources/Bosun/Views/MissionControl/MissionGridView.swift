@@ -36,6 +36,9 @@ final class MissionEmptySlotView: FlippedView {
     /// mostly-empty page doesn't repeat the same call to action.
     var showsLabel = true { didSet { text.isHidden = !showsLabel } }
 
+    /// Outlines the slot as the place a dragged tile would land (#111).
+    var isDropTarget = false { didSet { if oldValue != isDropTarget { needsDisplay = true } } }
+
     func apply(theme t: Theme) {
         guard t.key != themeKey else { return }
         themeKey = t.key
@@ -46,12 +49,12 @@ final class MissionEmptySlotView: FlippedView {
 
     override func draw(_ dirtyRect: NSRect) {
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: z(8), yRadius: z(8))
-        if hovering {
-            theme.hover.setFill()
+        if hovering || isDropTarget {
+            (isDropTarget ? theme.accentbg : theme.hover).setFill()
             path.fill()
         }
-        theme.line2.setStroke()
-        path.lineWidth = 1
+        (isDropTarget ? theme.accent : theme.line2).setStroke()
+        path.lineWidth = isDropTarget ? 2 : 1
         path.setLineDash([5, 4], count: 2, phase: 0)
         path.stroke()
     }

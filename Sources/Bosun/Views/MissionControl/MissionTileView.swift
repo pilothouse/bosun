@@ -64,6 +64,11 @@ final class MissionTileView: FlippedView {
     var onDragBegin: ((NSEvent) -> Void)?
     var onDragMove: ((NSEvent) -> Void)?
     var onDragEnd: (() -> Void)?
+    /// The header's right-click menu (#111: "Move to page"), built by the owner on demand; nil for none.
+    var menuProvider: (() -> NSMenu?)? {
+        get { header.menuProvider }
+        set { header.menuProvider = newValue }
+    }
     /// Whether the header can be dragged (off in focus mode, where there's only the hero).
     var dragEnabled: Bool {
         get { header.dragEnabled }
@@ -284,6 +289,7 @@ final class MissionTileHeader: FlippedView {
     var onDragMove: ((NSEvent) -> Void)?
     var onDragEnd: (() -> Void)?
     var dragEnabled = true { didSet { window?.invalidateCursorRects(for: self) } }
+    var menuProvider: (() -> NSMenu?)?
     var colors: (base: NSColor, hover: NSColor) = (.clear, .clear) {
         didSet { layer?.backgroundColor = colors.base.cgColor }
     }
@@ -308,6 +314,7 @@ final class MissionTileHeader: FlippedView {
         addTrackingArea(area)
         tracking = area
     }
+    override func menu(for event: NSEvent) -> NSMenu? { menuProvider?() }
     override func mouseEntered(with event: NSEvent) { layer?.backgroundColor = colors.hover.cgColor }
     override func mouseExited(with event: NSEvent) { layer?.backgroundColor = colors.base.cgColor }
 

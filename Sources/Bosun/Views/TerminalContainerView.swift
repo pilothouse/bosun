@@ -196,6 +196,18 @@ final class TerminalContainerView: FlippedView {
         commitTabReorder(from: move.from, to: move.to)
     }
 
+    /// Move the tab holding `paneId` so that pane lands on page `page` of Mission Control's grid (#111):
+    /// a drop on a page chip, an empty slot, or the header's "Move to page". `visiblePanes` is the grid's
+    /// display order. Same path and persistence as a strip drag.
+    func moveTab(ofPane paneId: UUID, toPage page: Int, visiblePanes: [UUID], perPage: Int) {
+        let visibleTabs = visiblePanes.compactMap { paneToTab[$0] }
+        guard visibleTabs.count == visiblePanes.count, let index = visiblePanes.firstIndex(of: paneId),
+              let move = MissionTileReorder.tabMoveToPage(tabOrder: tabs.ids, visibleTabs: visibleTabs,
+                                                          draggedIndex: index, page: page, perPage: perPage)
+        else { return }
+        commitTabReorder(from: move.from, to: move.to)
+    }
+
     /// Focus a pane from a Mission Control tile: make its tab the active one (so switching back to
     /// the classic layout lands on it), then make its surface first responder.
     func focusLentPane(_ paneId: UUID) {

@@ -43,6 +43,11 @@ final class MissionBarView: FlippedView {
     private var state: State?
     private var theme = Theme.operatorTheme
     private var widths: [ObjectIdentifier: CGFloat] = [:]
+    /// Numbered page chips that replace the page label while a tile is dragged (#111): drop on one to
+    /// move the tile to that page, or hover it to flip there. Pooled; nil `dropPages` hides them.
+    private var dropChips: [MissionPill] = []
+    private var dropPages: Int?
+    private var dropCurrent = 0
 
     init() {
         super.init(frame: .zero)
@@ -84,6 +89,41 @@ final class MissionBarView: FlippedView {
         return nil
     }
 
+    /// Show the page chips for a drag across `count` pages (current page `current`, 0-based), or hide
+    /// them with nil (#111).
+    func showDropPages(_ count: Int?, current: Int) {
+        dropPages = count
+        dropCurrent = current
+        while dropChips.count < (count ?? 0) {
+            let chip = MissionPill()
+            addSubview(chip)
+            dropChips.append(chip)
+        }
+        for (index, chip) in dropChips.enumerated() {
+            chip.isHidden = index >= (count ?? 0)
+            guard !chip.isHidden else { continue }
+            widths[ObjectIdentifier(chip)] = chip.update(title: "\(index + 1)", active: index == current, theme: theme)
+            chip.toolTip = "Drop here to move the tile to page \(index + 1)"
+        }
+        pageLabel.isHidden = count != nil || nextPage.isHidden
+        needsLayout = true
+    }
+
+    /// The page (0-based) whose chip is under `point` (this view's coordinates) during a drag, or nil.
+    func dropPage(at point: NSPoint) -> Int? {
+        guard dropPages != nil else { return nil }
+        return dropChips.indices.first { index in
+            !dropChips[index].isHidden && dropChips[index].frame.insetBy(dx: -z(2), dy: -z(6)).contains(point)
+        }
+    }
+
+    /// Highlight the chip a dragged tile is over (it flips to that page after a short delay).
+    func highlightDropPage(_ page: Int?) {
+        for (index, chip) in dropChips.enumerated() where !chip.isHidden {
+            chip.tint(index == page ? Status.yellow : index == dropCurrent ? theme.accent : theme.txt3)
+        }
+    }
+
     /// Highlight the arrow a dragged tile is hovering (it flips the page after a short delay).
     func highlightArrow(_ direction: Int?) {
         previousPage.tint(direction == -1 ? Status.yellow : theme.txt3)
@@ -121,6 +161,7 @@ final class MissionBarView: FlippedView {
         if let repo = next.repoTitle { set(repoChip, "\(repo)  ✕", true) }
         let paged = next.view == .grid && next.pageCount > 1
         [previousPage, pageLabel, nextPage].forEach { $0.isHidden = !paged }
+        if dropPages != nil { pageLabel.isHidden = true }   // the drag's page chips stand in for it (#111)
         set(previousPage, "‹", false)
         set(nextPage, "›", false)
         pageLabel.stringValue = "\(next.page + 1) / \(next.pageCount)"
@@ -154,7 +195,14 @@ final class MissionBarView: FlippedView {
             right -= gap
         }
         placeRight(optionsPill, width: widths[ObjectIdentifier(optionsPill)] ?? z(70), gap: z(12))
-        if !nextPage.isHidden {
+        if !nextPage.isHidden, let pages = dropPages {
+            // Mid-drag: ‹ 1 2 3 › — the chips are drop targets (#111).
+            placeRight(nextPage, width: z(24))
+            for chip in dropChips.prefix(pages).reversed() {
+                placeRight(chip, width: max(z(22), widths[ObjectIdentifier(chip)] ?? z(22)))
+            }
+            placeRight(previousPage, width: z(24), gap: z(12))
+        } else if !nextPage.isHidden {
             placeRight(nextPage, width: z(24))
             pageLabel.sizeToFit()
             let labelW = max(z(44), pageLabel.frame.width + z(8))
