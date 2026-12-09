@@ -96,7 +96,42 @@ final class ConnectionRailView: FlippedView {
     required init?(coder: NSCoder) { fatalError() }
 
     func apply() { needsLayout = true }
-    override func layout() { super.layout(); rebuild() }
+
+    /// Everything `rebuild()` draws from the store. The rail rebuilds only when one of these changed
+    /// or it invalidated itself (#124): it is relaid out on every store change — a selection in the
+    /// repo panel, a GitHub refresh — and none of those touch it. The search query stays out: typing
+    /// already re-lays the list in place (`repopulateList`), and a full rebuild would drop the field's
+    /// focus mid-type.
+    private struct Inputs: Equatable {
+        let themeKey: String
+        let scale: CGFloat
+        let size: NSSize
+        let connections: [Domain.Connection]
+        let folders: [Domain.Folder]
+        let collapsedFolderIds: Set<String>
+        let selectedConnId: String
+    }
+    private var gate = RebuildGate<Inputs>()
+
+    /// For a change to the rail's own state (a folder rename starting or ending), which `Inputs`
+    /// doesn't carry.
+    private func setNeedsRebuild() {
+        gate.invalidate()
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        // Never tear the rows down mid-drag — the gesture repositions the live views directly. Checked
+        // before the gate, so a pass skipped here isn't recorded as built: the drop's store update (or
+        // `repopulateList`) settles the rows afterwards.
+        if draggingId != nil { return }
+        let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, size: bounds.size,
+                            connections: store.domainConnections, folders: store.domainFolders,
+                            collapsedFolderIds: store.collapsedFolderIds, selectedConnId: store.selectedConnId)
+        guard gate.shouldRebuild(for: inputs) else { return }
+        rebuild()
+    }
 
     private func sectionHeader(_ title: String, accentStar: Bool, count: String?, width: CGFloat, t: Theme) -> NSView {
         let v = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: z(26)))
@@ -409,7 +444,7 @@ final class ConnectionRailView: FlippedView {
     /// state is set and a rebuild swaps the name label for an editor.
     private func beginFolderRename(_ id: String) {
         editingFolderId = id
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     /// Public entry so the App layer can drop a freshly-created folder straight into rename
@@ -422,14 +457,14 @@ final class ConnectionRailView: FlippedView {
         editingFolderId = nil
         folderEditField = nil
         onRenameFolder?(id, name.trimmingCharacters(in: .whitespacesAndNewlines))
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     private func cancelFolderRename() {
         guard editingFolderId != nil else { return }
         editingFolderId = nil
         folderEditField = nil
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     /// The inline editor swapped in for a folder header's name label. Mirrors
@@ -496,8 +531,6 @@ final class ConnectionRailView: FlippedView {
     }
 
     private func rebuild() {
-        // Never tear the rows down mid-drag — the gesture repositions the live views directly.
-        if draggingId != nil { return }
         // Reuse the existing scroll view across rebuilds so its autohiding scroller doesn't flash on
         // every selection (#78), and restore its offset so the list doesn't jump to the top. Keep it
         // out of the blanket teardown; the chrome around it is cheap to recreate.

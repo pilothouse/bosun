@@ -20,7 +20,39 @@ final class TitlebarView: FlippedView {
     required init?(coder: NSCoder) { fatalError() }
 
     func apply() { needsLayout = true }
-    override func layout() { super.layout(); rebuild() }
+
+    /// Everything `rebuild()` draws from. The bar rebuilds only when one of these changed (#124): it
+    /// is relaid out on every store change and every window layout pass, and almost none of them
+    /// touch it. Hover state lives in the `ClickRow`s themselves.
+    private struct Inputs: Equatable {
+        let themeKey: String
+        let scale: CGFloat
+        let size: NSSize
+        let title: String
+        let railCollapsed: Bool
+        let panelCollapsed: Bool
+        let refreshing: Bool
+        let splitAxis: SplitAxis
+        let terminalLeading: Bool
+    }
+    private var gate = RebuildGate<Inputs>()
+
+    override func layout() {
+        super.layout()
+        let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, size: bounds.size, title: consoleTitle,
+                            railCollapsed: store.railCollapsed, panelCollapsed: store.repoPanelCollapsed,
+                            refreshing: store.isRefreshing, splitAxis: store.splitAxis,
+                            terminalLeading: store.terminalLeading)
+        guard gate.shouldRebuild(for: inputs) else { return }
+        rebuild()
+    }
+
+    /// The active console tab — the terminal you're in (#73) — so switching or renaming a console is
+    /// visible in the always-on chrome (`NSWindow.title` tracks the same value for Mission Control).
+    /// Falls back to the selected connection's name until a console title exists (briefly, at launch).
+    private var consoleTitle: String {
+        store.activeConsoleTitle.isEmpty ? store.selectedConnTabTitle : store.activeConsoleTitle
+    }
 
     /// Standard titlebar behaviour on the empty background: drag to move the window, and
     /// double-click to zoom / minimise per the user's "Double-click a window's title bar to…"
@@ -85,14 +117,9 @@ final class TitlebarView: FlippedView {
         addSubview(toggle)
         x += z(40)
 
-        // The active console tab — the terminal you're in (#73) — so switching or
-        // renaming a console is visible in the always-on chrome (`NSWindow.title` tracks the same value
-        // for Mission Control). Falls back to the selected connection's name until a console title
-        // exists (briefly, at launch).
-        let primary = store.activeConsoleTitle.isEmpty ? store.selectedConnTabTitle : store.activeConsoleTitle
         // Only the console title: the selected repo / org scope is already the repo panel's heading,
         // so repeating it here was noise (#108).
-        let name = label(primary, sys(12.5, .semibold), t.txt)
+        let name = label(consoleTitle, sys(12.5, .semibold), t.txt)
         name.frame = NSRect(x: x, y: textY, width: fitW(name), height: z(16))
         addSubview(name)
 

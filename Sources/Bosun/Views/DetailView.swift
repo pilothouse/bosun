@@ -202,9 +202,41 @@ final class DetailView: FlippedView {
     required init?(coder: NSCoder) { fatalError() }
 
     func apply() { needsLayout = true }
+
+    /// Everything `rebuild()` draws from the store. The pane rebuilds — tearing down and re-laying its
+    /// Markdown — only when one of these changed or it invalidated itself (#124): it is relaid out on
+    /// every store change and every center-column layout pass, and most of them (a selection in the
+    /// rail, a console title, a refresh that fetched the same item) leave it as it is. The pane's own
+    /// state (drafts, pickers, in-flight merges/closes/edits) is not mirrored here: every change to it
+    /// goes through `setNeedsRebuild()`.
+    private struct Inputs: Equatable {
+        let themeKey: String
+        let scale: CGFloat
+        let size: NSSize
+        let item: Item?
+        let hasDetail: Bool
+        let isLoadingDetail: Bool
+        let viewer: CurrentUser?
+        let checksCollapsed: Bool
+        let filesCollapsed: Bool
+        let commentsCollapsed: Bool
+    }
+    private var gate = RebuildGate<Inputs>()
+
+    /// For a change to the pane's own state, which `Inputs` doesn't carry.
+    private func setNeedsRebuild() {
+        gate.invalidate()
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
         scroll.frame = bounds
+        let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, size: bounds.size, item: store.selectedItem,
+                            hasDetail: store.selectedItemDetail != nil, isLoadingDetail: store.isLoadingDetail,
+                            viewer: store.viewer, checksCollapsed: store.prChecksCollapsed,
+                            filesCollapsed: store.prFilesCollapsed, commentsCollapsed: store.prCommentsCollapsed)
+        guard gate.shouldRebuild(for: inputs) else { return }
         rebuild()
     }
 
@@ -867,7 +899,7 @@ final class DetailView: FlippedView {
                     let chip = editableChip("#\(n) \(duplicateParentTitle ?? "")", color: nil, t: t,
                                             onRemove: { [weak self] in
                         self?.duplicateParentNumber = nil; self?.duplicateParentTitle = nil
-                        self?.needsLayout = true
+                        self?.setNeedsRebuild()
                     })
                     chip.frame.origin = NSPoint(x: dupX, y: y + z(2)); doc.addSubview(chip)
                     y += z(30)
@@ -903,7 +935,7 @@ final class DetailView: FlippedView {
                                 self?.duplicateParentTitle = m.title
                                 self?.duplicateQuery = ""; self?.duplicateResults = []
                                 self?.duplicateMenuOpen = false
-                                self?.needsLayout = true
+                                self?.setNeedsRebuild()
                             })
                         }
                         closeDupOverlay = makeChecklistMenu(t: t, x: dupX, y: card.frame.maxY + z(4),
@@ -1094,14 +1126,14 @@ final class DetailView: FlippedView {
         editBodyDraft = it.body
         editError = nil; isSavingEdit = false
         editBodyContentH = 0
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     /// Leave the title/body editor without saving its drafts (label/assignee toggles already saved).
     private func cancelEdit() {
         isEditing = false
         editError = nil
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     /// Save the title/body edit (the labels/assignees save live on toggle). No-ops while a save is in
@@ -1116,16 +1148,16 @@ final class DetailView: FlippedView {
         var edit = GitHubItemEdit()
         if title != it.title { edit.title = title }
         if body != it.body { edit.body = body }
-        guard !edit.isEmpty else { isEditing = false; needsLayout = true; return }
+        guard !edit.isEmpty else { isEditing = false; setNeedsRebuild(); return }
         editError = nil
         isSavingEdit = true
-        needsLayout = true
+        setNeedsRebuild()
         onEditItem(edit) { [weak self] ok, message in
             guard let self else { return }
             self.isSavingEdit = false
             if ok { self.isEditing = false; self.editError = nil }
             else if let message { self.editError = message }   // keep the form open so the user can retry
-            self.needsLayout = true
+            self.setNeedsRebuild()
         }
     }
 
@@ -1141,7 +1173,7 @@ final class DetailView: FlippedView {
         if (labelMenuOpen || assigneeMenuOpen || reviewerMenuOpen) && labelChoices.isEmpty && assigneeChoices.isEmpty {
             loadEditChoices()
         }
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     /// Fetch the repo's label palette + assignable users for the pickers (idempotent — the controller
@@ -1153,7 +1185,7 @@ final class DetailView: FlippedView {
             guard let self, self.metaItemId == wantId else { return }
             self.labelChoices = labels
             self.assigneeChoices = assignees
-            self.needsLayout = true
+            self.setNeedsRebuild()
         }
     }
 
@@ -1169,7 +1201,7 @@ final class DetailView: FlippedView {
         if let button = closeDupButton, button.convert(button.bounds, to: nil).contains(pointInWindow) { return }
         labelMenuOpen = false; assigneeMenuOpen = false; reviewerMenuOpen = false
         duplicateMenuOpen = false
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     /// Add/remove a label and save the new set immediately (GitHub-sidebar style). The picker stays
@@ -1198,7 +1230,7 @@ final class DetailView: FlippedView {
         onManageReviewers(isPending ? .remove : .request, [login]) { [weak self] ok, message in
             guard let self else { return }
             if !ok, let message { self.editError = message }
-            self.needsLayout = true
+            self.setNeedsRebuild()
         }
     }
 
@@ -1210,14 +1242,14 @@ final class DetailView: FlippedView {
         if let applyLabels { editLabels = applyLabels }
         if let applyAssignees { editAssignees = applyAssignees }
         editError = nil
-        needsLayout = true
+        setNeedsRebuild()
         onEditItem(edit) { [weak self] ok, message in
             guard let self else { return }
             if !ok {
                 self.editLabels = priorLabels; self.editAssignees = priorAssignees
                 if let message { self.editError = message }
             }
-            self.needsLayout = true
+            self.setNeedsRebuild()
         }
     }
 
@@ -1666,13 +1698,13 @@ final class DetailView: FlippedView {
     }
 
     /// Toggle the method picker open/closed.
-    private func toggleMergeMenu() { mergeMenuOpen.toggle(); needsLayout = true }
+    private func toggleMergeMenu() { mergeMenuOpen.toggle(); setNeedsRebuild() }
 
     /// Pick a merge method, close the picker, and relayout (rebase hides the commit fields).
     private func selectMergeMethod(_ method: PRMergeMethod) {
         mergeMethod = method
         mergeMenuOpen = false
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     /// GitHub's default merge-commit title: "Merge pull request #N from owner/branch" (falling back
@@ -1702,14 +1734,14 @@ final class DetailView: FlippedView {
         mergeConfirming = true
         mergeMenuOpen = false
         mergeError = nil
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     /// Collapse the confirm form without merging.
     private func cancelMergeConfirm() {
         mergeConfirming = false
         mergeError = nil
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     /// Merge the open PR with the chosen method + edited commit text — the confirm form's action.
@@ -1723,7 +1755,7 @@ final class DetailView: FlippedView {
         mergeTitleDraft = title; mergeBodyDraft = body
         mergeError = nil
         isMerging = true
-        needsLayout = true
+        setNeedsRebuild()
         let request = PRMergeRequest(method: mergeMethod, commitTitle: title, commitMessage: body)
         onMergePullRequest(request) { [weak self] ok, message in
             guard let self else { return }
@@ -1734,7 +1766,7 @@ final class DetailView: FlippedView {
             } else if let message {
                 self.mergeError = message       // keep the form open so the user can retry
             }
-            self.needsLayout = true
+            self.setNeedsRebuild()
         }
     }
 
@@ -1743,18 +1775,18 @@ final class DetailView: FlippedView {
         guard !isClosing else { return }
         closeConfirming = true
         closeError = nil
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     /// Collapse the confirm form without closing.
     private func cancelCloseConfirm() {
         closeConfirming = false
         closeError = nil
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     /// Toggle whether closing also deletes the head branch.
-    private func toggleDeleteBranch() { deleteBranchChecked.toggle(); needsLayout = true }
+    private func toggleDeleteBranch() { deleteBranchChecked.toggle(); setNeedsRebuild() }
 
     /// Close the open PR (and, if the checkbox is on, delete its head branch) — the confirm form's
     /// action. No-ops while a close is in flight. Flips to the in-flight state and hands the choice to
@@ -1764,7 +1796,7 @@ final class DetailView: FlippedView {
         guard !isClosing, let onClosePullRequest else { return }
         closeError = nil
         isClosing = true
-        needsLayout = true
+        setNeedsRebuild()
         onClosePullRequest(deleteBranchChecked) { [weak self] ok, message in
             guard let self else { return }
             self.isClosing = false
@@ -1774,7 +1806,7 @@ final class DetailView: FlippedView {
             } else if let message {
                 self.closeError = message
             }
-            self.needsLayout = true
+            self.setNeedsRebuild()
         }
     }
 
@@ -1788,7 +1820,7 @@ final class DetailView: FlippedView {
         composerDraft = text
         composerError = nil
         isPosting = true
-        needsLayout = true
+        setNeedsRebuild()
         onSubmitComment(text) { [weak self] ok, message in
             guard let self else { return }
             self.isPosting = false
@@ -1798,7 +1830,7 @@ final class DetailView: FlippedView {
             } else if let message {
                 self.composerError = message   // keep the draft so the user can retry
             }
-            self.needsLayout = true
+            self.setNeedsRebuild()
         }
     }
 
@@ -1816,7 +1848,7 @@ final class DetailView: FlippedView {
             duplicateQuery = ""; duplicateResults = []; duplicateMenuOpen = false
             dupSearchWork?.cancel()
         }
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     /// Close the issue with the currently-selected reason (fired by the primary button). Threads the
@@ -1825,12 +1857,12 @@ final class DetailView: FlippedView {
     private func submitCurrentClose() {
         guard !isClosingIssue, let onCloseIssue else { return }
         if selectedCloseReason == .duplicate && duplicateParentNumber == nil { return }
-        isClosingIssue = true; closeIssueError = nil; needsLayout = true
+        isClosingIssue = true; closeIssueError = nil; setNeedsRebuild()
         onCloseIssue(selectedCloseReason, duplicateParentNumber) { [weak self] ok, message in
             guard let self else { return }
             self.isClosingIssue = false
             if !ok { self.closeIssueError = message }
-            self.needsLayout = true
+            self.setNeedsRebuild()
         }
     }
 
@@ -1864,11 +1896,11 @@ final class DetailView: FlippedView {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(url, forType: .string)
         justCopiedURL = true
-        needsLayout = true
+        setNeedsRebuild()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             guard let self, self.justCopiedURL else { return }
             self.justCopiedURL = false
-            self.needsLayout = true
+            self.setNeedsRebuild()
         }
     }
 }
@@ -1896,7 +1928,7 @@ extension DetailView: NSTextFieldDelegate {
                     guard let self, self.duplicateQuery == q else { return }
                     self.duplicateResults = results
                     self.duplicateMenuOpen = !q.trimmingCharacters(in: .whitespaces).isEmpty
-                    self.needsLayout = true
+                    self.setNeedsRebuild()
                 }
             }
             dupSearchWork = work
@@ -1916,12 +1948,12 @@ extension DetailView: NSTextViewDelegate {
         if tv === mergeBodyField {
             mergeBodyDraft = tv.string
             let newH = max(z(46), Self.textHeight(mergeBodyDraft, width: cw - z(20), font: sys(12.5)))
-            if abs(newH - mergeBodyContentH) > 0.5 { needsLayout = true }
+            if abs(newH - mergeBodyContentH) > 0.5 { setNeedsRebuild() }
         } else if tv === editBodyField {
             editBodyDraft = tv.string
             // Matches the edit-body field's measured width in `rebuild()`: (cw − z(20)) inner − z(8).
             let newH = max(z(140), Self.textHeight(editBodyDraft, width: cw - z(20) - z(8), font: sys(13.5)))
-            if abs(newH - editBodyContentH) > 0.5 { needsLayout = true }
+            if abs(newH - editBodyContentH) > 0.5 { setNeedsRebuild() }
         }
     }
 }
