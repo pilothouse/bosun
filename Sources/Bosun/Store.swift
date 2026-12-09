@@ -97,20 +97,20 @@ final class Store {
 
     var selectedConnId = "" { didSet { if oldValue != selectedConnId { changed() } } }
     var selectedItemId = "" { didSet { if oldValue != selectedItemId { changed() } } }
-    var expandedOrgs: Set<String> = [] { didSet { notify() } }
+    var expandedOrgs: Set<String> = [] { didSet { if oldValue != expandedOrgs { notify() } } }
     /// Item ids (issue/PR numbers as strings) whose subtree is collapsed in the grouped list. A
     /// session-only UI toggle — not persisted, and reset when the repo changes (a stale number
     /// would otherwise hide an unrelated item in the next repo). See `RepoPanelView` grouped render.
-    var collapsedItems: Set<String> = [] { didSet { notify() } }
+    var collapsedItems: Set<String> = [] { didSet { if oldValue != collapsedItems { notify() } } }
     /// The orgs the user follows in the panel, as an ordered list of `Org.id`s. `nil` means the
     /// list was never customized — show every org GitHub returns (see `visibleOrgs`). Persisted.
     var followedOrgs: [String]? { didSet { if oldValue != followedOrgs { visibleOrgsMemo = nil; changed() } } }
 
     /// Live GitHub data, fetched by `GitHubDataController` after sign-in and projected onto the
     /// presentation structs the views render. Empty until the first fetch lands (or after sign-out).
-    var orgs: [Org] = [] { didSet { visibleOrgsMemo = nil; notify() } }
-    var prs: [Item] = [] { didSet { notify() } }
-    var issues: [Item] = [] { didSet { notify() } }
+    var orgs: [Org] = [] { didSet { if oldValue != orgs { visibleOrgsMemo = nil; notify() } } }
+    var prs: [Item] = [] { didSet { if oldValue != prs { notify() } } }
+    var issues: [Item] = [] { didSet { if oldValue != issues { notify() } } }
     /// The currently-selected repo as `owner/name`, shown in the titlebar/header; nil before a
     /// repo is picked. Drives which `prs`/`issues` the panel lists. Persisted, so the selection is
     /// restored on relaunch (see `GitHubDataController.applyOrgGroups` and `RepoSelection`).
@@ -127,16 +127,16 @@ final class Store {
     var orgsScrollOffset: Double = 0
     /// The fully-hydrated item (body tasks, comments, PR checks) for the open detail pane. Lead
     /// list items render immediately; this upgrades them once the detail fetch completes.
-    var selectedItemDetail: Item? { didSet { notify() } }
+    var selectedItemDetail: Item? { didSet { if oldValue != selectedItemDetail { notify() } } }
     /// A user-facing message when a fetch fails (e.g. signed out, rate-limited); nil when healthy.
-    var dataError: String? { didSet { notify() } }
+    var dataError: String? { didSet { if oldValue != dataError { notify() } } }
     /// Why the device-flow sheet was opened, when sign-in was *forced* by an expired/revoked token
     /// (vs. a user-initiated sign-in, which leaves this nil and shows no subtitle). Set by the auth
     /// controller's recovery; the sheet renders it under the title. Not persisted.
-    var signInReason: String? { didSet { notify() } }
+    var signInReason: String? { didSet { if oldValue != signInReason { notify() } } }
     /// The authenticated viewer, set by `GitHubDataController.load()` and cleared on sign-out. Not
     /// persisted (recomputed from the token at launch, like `authState`). Drives the composer avatar.
-    var currentUser: Domain.GitHubUser? { didSet { notify() } }
+    var currentUser: Domain.GitHubUser? { didSet { if oldValue != currentUser { notify() } } }
     /// Transient first-load flags: a region shows a spinner while its fetch is in flight *and* its
     /// collection is still empty, so a refresh over existing data never flashes one. Not persisted.
     var isLoadingOrgs = false { didSet { if oldValue != isLoadingOrgs { notify() } } }
@@ -184,11 +184,11 @@ final class Store {
 
     /// Persisted connections (source of truth), loaded from the store at launch and mutated by
     /// the New-connection flow. The id of the connection the sheet is editing (nil = adding).
-    var domainConnections: [Domain.Connection] = [] { didSet { notify() } }
+    var domainConnections: [Domain.Connection] = [] { didSet { if oldValue != domainConnections { notify() } } }
     /// Persisted user folders (source of truth), loaded from the store at launch beside
     /// `domainConnections`. Their array order is their rail order; `Connection.folderId` ties a
     /// connection to one of these (#82).
-    var domainFolders: [Domain.Folder] = [] { didSet { notify() } }
+    var domainFolders: [Domain.Folder] = [] { didSet { if oldValue != domainFolders { notify() } } }
     var editingConnId: String?
     /// Folder ids (uuid strings) whose rail section is collapsed. Persisted (the `prChecksCollapsed`
     /// precedent) so the collapse survives relaunch; a toggle repaints the rail and saves. A stored
@@ -497,6 +497,9 @@ final class Store {
 
     private var observers: [() -> Void] = []
     func observe(_ f: @escaping () -> Void) { observers.append(f) }
+    /// Runs every observer. Each observed property calls this only when its value actually changed
+    /// (`if oldValue != …`): a notify relayouts the whole window, so a write that leaves a value as
+    /// it was — a refresh that fetched the same data — must not cost one (#123).
     private func notify() { observers.forEach { $0() } }
 
     /// A persisted field changed by the user: repaint and save. Suppressed during a restore.

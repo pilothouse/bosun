@@ -7,13 +7,13 @@ private let dim = Status.dim
 enum ConnKind { case ssh, folder }
 enum ItemKind { case issue, pr }
 
-struct Repo { let id, name: String; let open: Int; var owner = ""; var stars = 0; var isPrivate = false }
+struct Repo: Equatable { let id, name: String; let open: Int; var owner = ""; var stars = 0; var isPrivate = false }
 
 /// `color` is the deterministic placeholder tint; `avatarURL` (when present) is the real org icon
 /// the `AvatarView` async-loads over it.
-struct Org { let id, name: String; let color: NSColor; let avatarURL: URL?; let repos: [Repo] }
+struct Org: Equatable { let id, name: String; let color: NSColor; let avatarURL: URL?; let repos: [Repo] }
 
-struct Connection {
+struct Connection: Equatable {
     let id, name: String
     let kind: ConnKind
     let meta: String
@@ -50,7 +50,7 @@ extension ConnectionColor {
 /// `Domain.ConnectionSection`. Favorites is pinned, a `.folder` carries its id+name (for the
 /// header's rename/delete/collapse and as a drag drop target), and `.ungrouped` is the catch-all.
 /// Built by `Store.connectionSections`; the rail iterates these to lay out headers and rows (#82).
-struct ConnSection {
+struct ConnSection: Equatable {
     enum Kind: Equatable {
         case favorites
         case folder(id: String, name: String)
@@ -60,25 +60,25 @@ struct ConnSection {
     let connections: [Connection]
 }
 
-struct TaskItem { let label: String; let done: Bool }
-struct Check { let name, icon: String; let color: NSColor; let dur, statusText: String; var running = false; var url: String? }
+struct TaskItem: Equatable { let label: String; let done: Bool }
+struct Check: Equatable { let name, icon: String; let color: NSColor; let dur, statusText: String; var running = false; var url: String? }
 /// One changed file in a PR's `FILES CHANGED` section. `glyph`/`color` encode the change type
 /// (A/M/D/R/C); `add`/`del` are the per-file line counts. Built by `FileChange.init(domain:)`.
-struct FileChange { let path, glyph: String; let color: NSColor; let add, del: Int }
-struct Comment { let author, initials: String; let color: NSColor; let time, badge, body: String; let avatarURL: URL? }
+struct FileChange: Equatable { let path, glyph: String; let color: NSColor; let add, del: Int }
+struct Comment: Equatable { let author, initials: String; let color: NSColor; let time, badge, body: String; let avatarURL: URL? }
 
 /// The signed-in viewer, projected for the comment composer's avatar. `color`/`initials` are the
 /// placeholder the `AvatarView` shows until `avatarURL` (the viewer's real avatar) loads.
-struct CurrentUser { let initials: String; let color: NSColor; let avatarURL: URL? }
+struct CurrentUser: Equatable { let initials: String; let color: NSColor; let avatarURL: URL? }
 
 /// A person assigned to an item, projected for the detail pane's metadata section. Like `Comment`,
 /// `color`/`initials` are the `AvatarView` placeholder shown until `avatarURL` loads.
-struct Assignee { let login, initials: String; let color: NSColor; let avatarURL: URL? }
+struct Assignee: Equatable { let login, initials: String; let color: NSColor; let avatarURL: URL? }
 
 /// A PR reviewer, projected for the detail pane's REVIEWERS section (issue #70). `color`/`initials`
 /// are the `AvatarView` placeholder like `Assignee`; `state` carries the review verdict, which the
 /// view renders as a colored badge (and gates removal — only a `.pending` request is removable).
-struct Reviewer { let login, initials: String; let color: NSColor; let avatarURL: URL?; let state: GitHubReviewState }
+struct Reviewer: Equatable { let login, initials: String; let color: NSColor; let avatarURL: URL?; let state: GitHubReviewState }
 
 /// Whether a reviewer toggle requests a review or cancels a pending request (issue #70) — the two
 /// `…/requested_reviewers` writes. The detail pane hands this to the data controller.
@@ -91,7 +91,7 @@ struct LabelChoice { let name: String; let color: NSColor? }
 /// Presentation projection of a GitHub issue/PR. Built from `Domain.GitHubItem` by the mapper in
 /// `GitHubPresentation.swift` (colors, glyphs, and relative-time strings live there); the views
 /// render straight off these fields. `tasks`/`checks`/`comments` are populated by the detail fetch.
-struct Item {
+struct Item: Equatable {
     let id, num: String
     /// The item title. `var` so an in-place edit (issue #71) updates the list row and detail without a
     /// re-fetch; everything else reads it.
