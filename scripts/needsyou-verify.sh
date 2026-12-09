@@ -33,8 +33,9 @@ SRC_BIN="${BOSUN_APP_PATH:-$REPO/.build/debug/Bosun}"
 BIN="$REPO/.build/debug/BosunNeedsYouVerify"
 DOMAIN="BosunNeedsYouVerify"
 THEMES="${THEMES:-operator carbon nord light}"
-LEFTCLICK="$REPO/.build/leftclick"
-PIXELAVG="$REPO/.build/pixelavg"
+. "$REPO/scripts/lib/tools.sh"
+CLICKER="$(build_tool clicks)" || exit 1
+PIXELAVG="$(build_tool pixelavg)" || exit 1
 
 [ -x "$SRC_BIN" ] || { echo "✗ missing binary: $SRC_BIN — run: swift build --disable-sandbox" >&2; exit 1; }
 case "${SHELL:-}" in *zsh) ;; *) echo "✗ the busy hook needs a zsh \$SHELL (got '${SHELL:-}')" >&2; exit 1 ;; esac
@@ -59,59 +60,6 @@ fail() {
     && echo "  screenshot: .build/needsyou-verify-$THEME-fail.png" >&2
   exit 1
 }
-
-# ── helpers (compiled once, cached in .build/) ────────────────────────────────────────────────────
-if [ ! -x "$LEFTCLICK" ]; then
-  SRC="$(mktemp -t leftclick).swift"
-  cat > "$SRC" <<'SWIFT'
-import CoreGraphics
-import Foundation
-
-// Synthesise a left click at a screen point (top-left origin, matching AX `position`).
-let argv = CommandLine.arguments
-guard argv.count >= 3, let posX = Double(argv[1]), let posY = Double(argv[2]) else {
-    FileHandle.standardError.write(Data("usage: leftclick <x> <y>\n".utf8))
-    exit(2)
-}
-let point = CGPoint(x: posX, y: posY)
-func post(_ type: CGEventType) {
-    CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
-        .post(tap: .cghidEventTap)
-}
-post(.mouseMoved)
-usleep(200_000)
-post(.leftMouseDown)
-usleep(100_000)
-post(.leftMouseUp)
-SWIFT
-  swiftc -O "$SRC" -o "$LEFTCLICK" 2>/dev/null || { echo "✗ could not compile the click helper" >&2; exit 1; }
-  rm -f "$SRC"
-fi
-if [ ! -x "$PIXELAVG" ] || [ "${BASH_SOURCE[0]}" -nt "$PIXELAVG" ]; then
-  SRC="$(mktemp -t pixelavg).swift"
-  cat > "$SRC" <<'SWIFT'
-import AppKit
-
-// Average color of a PNG (a `screencapture -R` crop), printed as `rrggbb` in sRGB.
-let args = CommandLine.arguments
-guard args.count == 2, let image = NSImage(contentsOfFile: args[1]),
-      let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else {
-    FileHandle.standardError.write(Data("usage: pixelavg <png>\n".utf8))
-    exit(2)
-}
-var red = 0.0, green = 0.0, blue = 0.0, count = 0.0
-for y in 0..<rep.pixelsHigh {
-    for x in 0..<rep.pixelsWide {
-        guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-        red += c.redComponent; green += c.greenComponent; blue += c.blueComponent; count += 1
-    }
-}
-print(String(format: "%02x%02x%02x", Int((red / count * 255).rounded()),
-             Int((green / count * 255).rounded()), Int((blue / count * 255).rounded())))
-SWIFT
-  swiftc -O "$SRC" -o "$PIXELAVG" 2>/dev/null || { echo "✗ could not compile the pixel helper" >&2; exit 1; }
-  rm -f "$SRC"
-fi
 
 # sample <x,y,w,h> — the average color of a screen rect (top-left origin, points) as rrggbb.
 sample() {
@@ -156,7 +104,7 @@ texts() {
 tell application "System Events"
   tell (first process whose unix id is $APP_PID)
     set out to ""
-    repeat with t in (static texts of window 1)
+    repeat with t in (get properties of every static text of window 1)
       try
         set p to position of t
         set z to size of t
@@ -250,7 +198,7 @@ for THEME in $THEMES; do
 tell application "System Events"
   tell (first process whose unix id is $APP_PID)
     repeat with sa in (scroll areas of window 1)
-      repeat with t in (static texts of sa)
+      repeat with t in (get properties of every static text of sa)
         try
           if (value of t) is "needs you" then
             set p to position of t
@@ -283,9 +231,9 @@ OSA
   STATUS="$(texts | awk -F'|' '$1 ~ /^Sessions? /{print $2+$4/2, $3+$5/2}')"
   front
   # shellcheck disable=SC2086
-  "$LEFTCLICK" $STATUS || true; pause 0.5
+  "$CLICKER" 1 $STATUS || true; pause 0.5
   # shellcheck disable=SC2086
-  "$LEFTCLICK" $OPT; pause 0.8
+  "$CLICKER" 1 $OPT; pause 0.8
   for _ in 1 2 3 4; do key 'key code 125'; done
   key 'key code 36'; pause 1.0
   run_in_focused "sleep 3; tput bel"

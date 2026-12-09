@@ -27,9 +27,10 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$REPO/scripts/lib/tools.sh"
+CLICKER="$(build_tool clicks)" || exit 1
 BIN="${BOSUN_APP_PATH:-$REPO/.build/debug/Bosun}"
 OUT="${OUT:-$REPO/.build/duplicate-verify.png}"
-HELPER="$REPO/.build/rightclick"
 
 # shellcheck source=lib/ax.sh
 . "$REPO/scripts/lib/ax.sh"     # ax_texts / ax_center — see that file for the AX traps they dodge
@@ -49,35 +50,6 @@ cleanup() {
   pkill -x Bosun 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
-
-# ── build the right-click helper (cached; only input is this script) ──────────────────────────────
-if [ ! -x "$HELPER" ] || [ "${BASH_SOURCE[0]}" -nt "$HELPER" ]; then
-  SRC="$(mktemp -t rightclick).swift"
-  cat > "$SRC" <<'SWIFT'
-import CoreGraphics
-import Foundation
-
-// Synthesise a right-click at a screen point (top-left origin, matching AX `position`).
-let argv = CommandLine.arguments
-guard argv.count >= 3, let posX = Double(argv[1]), let posY = Double(argv[2]) else {
-    FileHandle.standardError.write(Data("usage: rightclick <x> <y>\n".utf8))
-    exit(2)
-}
-let point = CGPoint(x: posX, y: posY)
-func post(_ type: CGEventType, _ button: CGMouseButton) {
-    CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button)?
-        .post(tap: .cghidEventTap)
-}
-post(.mouseMoved, .left)          // let the row take hover/first-responder state first
-usleep(200_000)
-post(.rightMouseDown, .right)
-usleep(100_000)
-post(.rightMouseUp, .right)
-SWIFT
-  swiftc -O "$SRC" -o "$HELPER" 2>/dev/null || { echo "✗ could not compile the CGEvent helper" >&2; exit 1; }
-  rm -f "$SRC"
-  echo "✓ built right-click helper"
-fi
 
 caffeinate -dis & CAF=$!
 
@@ -123,7 +95,7 @@ if ax_texts "$APP_PID" | grep -qF "$COPY"; then
 fi
 
 # ── right-click it ────────────────────────────────────────────────────────────────────────────────
-"$HELPER" "$CX" "$CY" || { echo "SKIP: could not synthesise a right-click (grant Accessibility permission)" >&2; exit 2; }
+"$CLICKER" 1 "$CX" "$CY" right || { echo "SKIP: could not synthesise a right-click (grant Accessibility permission)" >&2; exit 2; }
 sleep 1
 
 # ── pick "Duplicate" from the open context menu ───────────────────────────────────────────────────

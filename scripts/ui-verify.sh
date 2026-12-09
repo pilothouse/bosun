@@ -75,10 +75,17 @@ echo "✓ no Keychain dialog (SecurityAgent absent)"
 # ── HARD content check: the seeded labels are rendered ────────────────────────────────────────────
 osascript -e 'tell application "System Events" to set frontmost of (first process whose unix id is '"$APP_PID"') to true' >/dev/null 2>&1 || true
 sleep 1
+# Poll until every seeded string is on screen (or ~15 s pass), not just until the first label shows:
+# the detail pane loads its issue asynchronously, and on a cold first launch right after a build the
+# rail was readable while the issue title wasn't yet — a false "never rendered".
+all_seeded_present() {
+  local s
+  for s in "${SEEDED[@]}"; do printf '%s' "$TEXTS" | grep -qiF "$s" || return 1; done
+}
 TEXTS=""
-for _ in $(seq 1 8); do
+for _ in $(seq 1 30); do
   TEXTS=$(ax_texts "$APP_PID")
-  [ -n "$TEXTS" ] && break
+  [ -n "$TEXTS" ] && all_seeded_present && break
   sleep 0.5
 done
 [ -n "$TEXTS" ] || { echo "✗ no labels readable from the accessibility tree at all" >&2; exit 1; }

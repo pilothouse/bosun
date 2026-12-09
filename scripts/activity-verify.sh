@@ -42,8 +42,9 @@ SRC_BIN="$REPO/.build/debug/Bosun"
 BIN="$REPO/.build/debug/BosunActivityVerify"
 DOMAIN="BosunActivityVerify"
 THEMES="${THEMES:-operator carbon nord light}"
-LEFTCLICK="$REPO/.build/leftclick"
-PIXELAVG="$REPO/.build/pixelavg"
+. "$REPO/scripts/lib/tools.sh"
+CLICKER="$(build_tool clicks)" || exit 1
+PIXELAVG="$(build_tool pixelavg)" || exit 1
 
 [ -x "$SRC_BIN" ] || { echo "✗ missing binary: $SRC_BIN — run: swift build --disable-sandbox" >&2; exit 1; }
 case "${SHELL:-}" in *zsh) ;; *) echo "✗ the busy hook needs a zsh \$SHELL (got '${SHELL:-}')" >&2; exit 1 ;; esac
@@ -68,38 +69,6 @@ fail() {
     && echo "  screenshot: .build/activity-verify-$THEME-fail.png" >&2
   exit 1
 }
-
-# ── helpers (compiled once, cached in .build/) ────────────────────────────────────────────────────
-if [ ! -x "$LEFTCLICK" ]; then
-  SRC="$(mktemp -t leftclick).swift"
-  cat > "$SRC" <<'SWIFT'
-import CoreGraphics
-import Foundation
-
-// Synthesise a left click at a screen point (top-left origin, matching AX `position`).
-let argv = CommandLine.arguments
-guard argv.count >= 3, let posX = Double(argv[1]), let posY = Double(argv[2]) else {
-    FileHandle.standardError.write(Data("usage: leftclick <x> <y>\n".utf8))
-    exit(2)
-}
-let point = CGPoint(x: posX, y: posY)
-func post(_ type: CGEventType) {
-    CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
-        .post(tap: .cghidEventTap)
-}
-post(.mouseMoved)
-usleep(200_000)
-post(.leftMouseDown)
-usleep(100_000)
-post(.leftMouseUp)
-SWIFT
-  swiftc -O "$SRC" -o "$LEFTCLICK" 2>/dev/null || { echo "✗ could not compile the click helper" >&2; exit 1; }
-  rm -f "$SRC"
-fi
-if [ ! -x "$PIXELAVG" ]; then
-  echo "✗ missing $PIXELAVG — run scripts/color-verify.sh once (it builds the shared pixel helper)" >&2
-  exit 1
-fi
 
 # sample <x,y,w,h> — the average color of a screen rect (top-left origin, points) as rrggbb.
 sample() {
@@ -144,7 +113,7 @@ texts() {
 tell application "System Events"
   tell (first process whose unix id is $APP_PID)
     set out to ""
-    repeat with t in (static texts of window 1)
+    repeat with t in (get properties of every static text of window 1)
       try
         set p to position of t
         set z to size of t
@@ -179,6 +148,9 @@ caffeinate -dis & CAF=$!
 
 for THEME in $THEMES; do
   stop_app
+  # A fresh file each time: copying over a binary that just ran keeps its inode, and macOS then kills
+  # the next launch for an invalid code signature.
+  rm -f "$BIN"
   cp "$SRC_BIN" "$BIN"
   # The tolerant Preferences decoder fills every other field with its default.
   PREFS='{"themeKey":"%s","workspaceLayout":"missionControl","missionLayout":"2x2","missionTracker":"off","missionHighlightActivity":true,"terminalBusySpinner":true}'
@@ -265,9 +237,9 @@ for THEME in $THEMES; do
   STATUS="$(texts | awk -F'|' '$1 ~ /^Sessions? /{print $2+$4/2, $3+$5/2}')"
   front
   # shellcheck disable=SC2086
-  "$LEFTCLICK" $STATUS || true; pause 0.5
+  "$CLICKER" 1 $STATUS || true; pause 0.5
   # shellcheck disable=SC2086
-  "$LEFTCLICK" $OPT; pause 0.8
+  "$CLICKER" 1 $OPT; pause 0.8
   key 'keystroke "hig"'; pause 0.4
   key "key code 36"; pause 1.0
   Q_TEXT="$(sample "$(textrect "$QX" "$QY")")"

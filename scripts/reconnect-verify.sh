@@ -44,7 +44,8 @@ SRC_BIN="${BOSUN_APP_PATH:-$REPO/.build/debug/Bosun}"
 BIN="$REPO/.build/debug/BosunReconnectVerify"
 DOMAIN="BosunReconnectVerify"
 THEMES="${THEMES:-operator carbon nord light}"
-CLICKER="$REPO/.build/clicks"
+. "$REPO/scripts/lib/tools.sh"
+CLICKER="$(build_tool clicks)" || exit 1
 WORK="$(mktemp -d -t reconnectverify)"
 STATE="$WORK/state"
 mkdir -p "$STATE" "$WORK/bin"
@@ -73,40 +74,6 @@ fail() {
   exit 1
 }
 
-# ── click helper (compiled once, cached in .build/) ───────────────────────────────────────────────
-# `clicks <n> <x> <y>`: n quick left clicks at a screen point (top-left origin, matching AX
-# `position`). Each press carries its click count in `mouseEventClickState`, which is what AppKit
-# turns into `NSEvent.clickCount` — a plain repeated click would arrive as two single clicks.
-if [ ! -x "$CLICKER" ]; then
-  SRC="$(mktemp -t clicks).swift"
-  cat > "$SRC" <<'SWIFT'
-import CoreGraphics
-import Foundation
-
-let argv = CommandLine.arguments
-guard argv.count >= 4, let count = Int(argv[1]), let posX = Double(argv[2]), let posY = Double(argv[3]) else {
-    FileHandle.standardError.write(Data("usage: clicks <n> <x> <y>\n".utf8))
-    exit(2)
-}
-let point = CGPoint(x: posX, y: posY)
-func post(_ type: CGEventType, clickState: Int64) {
-    let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
-    event?.setIntegerValueField(.mouseEventClickState, value: clickState)
-    event?.post(tap: .cghidEventTap)
-}
-CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?
-    .post(tap: .cghidEventTap)
-usleep(200_000)
-for click in 1...max(1, count) {
-    post(.leftMouseDown, clickState: Int64(click))
-    usleep(40_000)
-    post(.leftMouseUp, clickState: Int64(click))
-    usleep(60_000)
-}
-SWIFT
-  swiftc -O "$SRC" -o "$CLICKER" 2>/dev/null || { echo "✗ could not compile the click helper" >&2; exit 1; }
-  rm -f "$SRC"
-fi
 
 front() {
   osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $APP_PID) to true" >/dev/null 2>&1 || true
@@ -138,7 +105,7 @@ texts() {
 tell application "System Events"
   tell (first process whose unix id is $APP_PID)
     set out to ""
-    repeat with t in (static texts of window 1)
+    repeat with t in (get properties of every static text of window 1)
       try
         set p to position of t
         set z to size of t
@@ -185,7 +152,7 @@ tell application "System Events"
   tell (first process whose unix id is $APP_PID)
     set out to ""
     repeat with sa in (scroll areas of window 1)
-      repeat with t in (static texts of sa)
+      repeat with t in (get properties of every static text of sa)
         try
           set out to out & (value of t) & linefeed
         end try

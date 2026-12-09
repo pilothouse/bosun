@@ -36,8 +36,9 @@ SRC_BIN="$REPO/.build/debug/Bosun"
 BIN="$REPO/.build/debug/BosunColorVerify"
 DOMAIN="BosunColorVerify"
 THEMES="${THEMES:-operator carbon nord light}"
-RIGHTCLICK="$REPO/.build/rightclick"
-PIXELAVG="$REPO/.build/pixelavg"
+. "$REPO/scripts/lib/tools.sh"
+CLICKER="$(build_tool clicks)" || exit 1
+PIXELAVG="$(build_tool pixelavg)" || exit 1
 MOUSEMOVE="$REPO/.build/mousemove"
 
 # shellcheck source=lib/ax.sh
@@ -59,59 +60,6 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 pause() { python3 -c "import time; time.sleep($1)"; }
-
-# ── helpers (compiled once, cached in .build/) ────────────────────────────────────────────────────
-if [ ! -x "$RIGHTCLICK" ]; then
-  SRC="$(mktemp -t rightclick).swift"
-  cat > "$SRC" <<'SWIFT'
-import CoreGraphics
-import Foundation
-
-// Synthesise a right-click at a screen point (top-left origin, matching AX `position`).
-let argv = CommandLine.arguments
-guard argv.count >= 3, let posX = Double(argv[1]), let posY = Double(argv[2]) else {
-    FileHandle.standardError.write(Data("usage: rightclick <x> <y>\n".utf8))
-    exit(2)
-}
-let point = CGPoint(x: posX, y: posY)
-func post(_ type: CGEventType, _ button: CGMouseButton) {
-    CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button)?
-        .post(tap: .cghidEventTap)
-}
-post(.mouseMoved, .left)
-usleep(200_000)
-post(.rightMouseDown, .right)
-usleep(100_000)
-post(.rightMouseUp, .right)
-SWIFT
-  swiftc -O "$SRC" -o "$RIGHTCLICK" 2>/dev/null || { echo "✗ could not compile the right-click helper" >&2; exit 1; }
-  rm -f "$SRC"
-fi
-if [ ! -x "$PIXELAVG" ] || [ "${BASH_SOURCE[0]}" -nt "$PIXELAVG" ]; then
-  SRC="$(mktemp -t pixelavg).swift"
-  cat > "$SRC" <<'SWIFT'
-import AppKit
-
-// Average color of a PNG (a `screencapture -R` crop), printed as `rrggbb` in sRGB.
-let args = CommandLine.arguments
-guard args.count == 2, let image = NSImage(contentsOfFile: args[1]),
-      let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else {
-    FileHandle.standardError.write(Data("usage: pixelavg <png>\n".utf8))
-    exit(2)
-}
-var red = 0.0, green = 0.0, blue = 0.0, count = 0.0
-for y in 0..<rep.pixelsHigh {
-    for x in 0..<rep.pixelsWide {
-        guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-        red += c.redComponent; green += c.greenComponent; blue += c.blueComponent; count += 1
-    }
-}
-print(String(format: "%02x%02x%02x", Int((red / count * 255).rounded()),
-             Int((green / count * 255).rounded()), Int((blue / count * 255).rounded())))
-SWIFT
-  swiftc -O "$SRC" -o "$PIXELAVG" 2>/dev/null || { echo "✗ could not compile the pixel helper" >&2; exit 1; }
-  rm -f "$SRC"
-fi
 
 if [ ! -x "$MOUSEMOVE" ] || [ "${BASH_SOURCE[0]}" -nt "$MOUSEMOVE" ]; then
   SRC="$(mktemp -t mousemove).swift"
@@ -181,7 +129,7 @@ tell application "System Events"
       set q to position of sa
       set sx to item 1 of q
       if sx < bestX then
-        repeat with t in (static texts of sa)
+        repeat with t in (get properties of every static text of sa)
           try
             if (value of t) is "$1" then
               set p to position of t
@@ -214,7 +162,7 @@ menu_pick() {
   geom="$(row_geom "$1")"; shift
   cx="$(echo "$geom" | cut -d, -f2)"; cy="$(echo "$geom" | cut -d, -f3)"
   front
-  "$RIGHTCLICK" "$cx" "$cy" || { echo "SKIP: could not synthesise a right-click (grant Accessibility permission)" >&2; exit 2; }
+  "$CLICKER" 1 "$cx" "$cy" right || { echo "SKIP: could not synthesise a right-click (grant Accessibility permission)" >&2; exit 2; }
   pause 0.8
   for step in "$@"; do
     if [ "$step" = "→" ]; then key "key code 124"; else key "keystroke \"$step\""; fi
@@ -253,6 +201,9 @@ caffeinate -dis & CAF=$!
 
 for THEME in $THEMES; do
   stop_app
+  # A fresh file each time: copying over a binary that just ran keeps its inode, and macOS then kills
+  # the next launch for an invalid code signature.
+  rm -f "$BIN"
   cp "$SRC_BIN" "$BIN"
   # The tolerant Preferences decoder fills every other field with its default.
   defaults write "$DOMAIN" bosun.preferences -data "$(printf '{"themeKey":"%s"}' "$THEME" | xxd -p | tr -d '\n')"
@@ -278,7 +229,7 @@ for THEME in $THEMES; do
   # a throwaway right-click on a row, then Esc (which closes the menu if it did open).
   PRIME="$(row_geom "beacon")"
   [ -n "$PRIME" ] || { echo "✗ [$THEME] rail never appeared in the accessibility tree" >&2; exit 1; }
-  "$RIGHTCLICK" "$(echo "$PRIME" | cut -d, -f2)" "$(echo "$PRIME" | cut -d, -f3)" || true
+  "$CLICKER" 1 "$(echo "$PRIME" | cut -d, -f2)" "$(echo "$PRIME" | cut -d, -f3)" right || true
   pause 0.8
   key "key code 53"
   pause 0.4
