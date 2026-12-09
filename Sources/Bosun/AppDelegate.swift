@@ -324,31 +324,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         root.focusConnectionSearch()
     }
 
-    /// Sets the dock/app icon at runtime. A bare SwiftPM executable ships no `.app` bundle or
-    /// Info.plist to carry an `.icns`, so the icon — `Resources/AppIcon.png`, the bosun's-call
-    /// mark extracted from the design system (also kept as source in `Assets/AppIcon/bosun-pipe.svg`) — is
-    /// bundled as a package resource and applied to `NSApp` here.
+    /// Sets the dock/app icon at runtime — for a bare SwiftPM executable only. It ships no `.app`
+    /// bundle or Info.plist to carry an `.icns`, so the icon — `Resources/AppIcon.png`, the
+    /// bosun's-call mark extracted from the design system (also kept as source in
+    /// `Assets/AppIcon/bosun-pipe.svg`) — is bundled as a package resource and applied to `NSApp` here.
     ///
-    /// The design mark is full-bleed (the squircle fills the whole canvas), but macOS sizes dock
-    /// icons against a grid where the rounded-square body covers ~80% of the tile, leaving a
-    /// transparent margin. Drawn full-bleed it reads slightly larger than its neighbors, so we
-    /// inset it onto a transparent canvas to match the system footprint (824 of 1024 = Apple's
-    /// macOS app-icon grid).
+    /// A packaged `.app` skips this: `scripts/package-app.sh` builds `AppIcon.icns` with the same
+    /// grid inset, and the Dock and About panel read it from the bundle. Rendering a second copy at
+    /// launch cost ~64 MB and ~70 ms there (#121).
     private func applyDockIcon() {
+        guard Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") == nil else { return }
         guard let url = Self.bundledResourceURL("AppIcon", withExtension: "png"),
               let mark = NSImage(contentsOf: url) else {
             Log.app.notice("AppIcon.png missing from bundle resources")
             return
         }
-        let side: CGFloat = 1024
-        let bodyRatio: CGFloat = 824.0 / 1024.0          // Apple macOS app-icon grid
-        let inset = (side - side * bodyRatio) / 2
-        let icon = NSImage(size: NSSize(width: side, height: side))
-        icon.lockFocus()
+        NSApp.applicationIconImage = Self.gridInsetIcon(mark, pixels: 512)
+    }
+
+    /// The design mark is full-bleed (the squircle fills the whole canvas), but macOS sizes dock
+    /// icons against a grid where the rounded-square body covers ~80% of the tile, leaving a
+    /// transparent margin. Drawn full-bleed it reads slightly larger than its neighbors, so it is
+    /// inset onto a transparent canvas to match the system footprint (824 of 1024 = Apple's macOS
+    /// app-icon grid). `package-app.sh` applies the same inset to the `.icns`.
+    ///
+    /// Rendered once into an explicit `pixels`-square bitmap: 512 px covers the largest Dock tile
+    /// (256 pt magnified on a 2× display). `lockFocus` on a 1024 pt image allocated a 2048 px
+    /// backing on a 2× display, and AppKit kept more copies of it (#121).
+    private static func gridInsetIcon(_ mark: NSImage, pixels: Int) -> NSImage {
+        let side = CGFloat(pixels)
+        let inset = (side - side * 824.0 / 1024.0) / 2
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                         isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: rep) else { return mark }
+        rep.size = NSSize(width: side, height: side)   // 1 pt per pixel
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .high
         mark.draw(in: NSRect(x: inset, y: inset, width: side - inset * 2, height: side - inset * 2),
                   from: .zero, operation: .sourceOver, fraction: 1.0)
-        icon.unlockFocus()
-        NSApp.applicationIconImage = icon
+        NSGraphicsContext.restoreGraphicsState()
+        let icon = NSImage(size: rep.size)
+        icon.addRepresentation(rep)
+        return icon
     }
 
     /// Locate a file inside the SwiftPM resource bundle (`Bosun_Bosun.bundle`) without going through

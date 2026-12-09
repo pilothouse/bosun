@@ -10,7 +10,9 @@
 #     ├── Info.plist                 generated here (none exists in the source tree)
 #     ├── MacOS/Bosun                the executable
 #     └── Resources/
-#         ├── AppIcon.icns           generated from Sources/Bosun/Resources/AppIcon.png
+#         ├── AppIcon.icns           generated from Sources/Bosun/Resources/AppIcon.png, inset to the
+#                                    macOS icon grid. The Dock and About panel read it from here; the
+#                                    app renders its own icon only when run as a bare executable.
 #         └── Bosun_Bosun.bundle     SwiftPM resource bundle (carries AppIcon.png). It lives in
 #                                    Resources/ — the standard, code-signable spot, where codesign
 #                                    seals it as plain data. It has no Info.plist, so it is NOT a code
@@ -112,23 +114,31 @@ else
 fi
 
 # ---- 3. .icns from the 1024px AppIcon.png (sips downscales, iconutil packs the iconset) ----
+# The mark is full-bleed; macOS icons sit on a grid whose body is 824 of 1024 px, with a transparent
+# margin. Shrink the body to 824 px and pad it back to 1024 px (transparent) before downscaling, so
+# the bundle icon matches the grid. It used to be applied at runtime instead, which cost ~64 MB and
+# ~70 ms at every launch (#121); AppDelegate.gridInsetIcon keeps the same inset for a bare executable.
 if [ -f "$ICON_SRC" ]; then
   echo "==> generating AppIcon.icns"
-  ICONSET="$(mktemp -d)/AppIcon.iconset"
+  ICON_TMP="$(mktemp -d)"
+  ICONSET="$ICON_TMP/AppIcon.iconset"
+  INSET_SRC="$ICON_TMP/AppIcon-inset.png"
   mkdir -p "$ICONSET"
+  sips -z 824 824 "$ICON_SRC" --out "$ICON_TMP/AppIcon-body.png" >/dev/null
+  sips --padToHeightWidth 1024 1024 "$ICON_TMP/AppIcon-body.png" --out "$INSET_SRC" >/dev/null
   for s in 16 32 128 256 512; do
-    sips -z "$s" "$s"            "$ICON_SRC" --out "$ICONSET/icon_${s}x${s}.png"    >/dev/null
-    sips -z "$((s * 2))" "$((s * 2))" "$ICON_SRC" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+    sips -z "$s" "$s"            "$INSET_SRC" --out "$ICONSET/icon_${s}x${s}.png"    >/dev/null
+    sips -z "$((s * 2))" "$((s * 2))" "$INSET_SRC" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
   done
   iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
-  rm -rf "$ICONSET"
+  rm -rf "$ICON_TMP"
 else
   echo "   WARNING: $ICON_SRC missing — packaging without a Finder icon" >&2
 fi
 
 # ---- 4. Info.plist ----
-# The source tree has none (the dock icon is set at runtime via NSApp.applicationIconImage), so
-# the bundle's metadata is authored here. LSMinimumSystemVersion mirrors Package.swift's .macOS(.v13).
+# The source tree has none (a bare executable sets its dock icon at runtime instead), so the
+# bundle's metadata is authored here. LSMinimumSystemVersion mirrors Package.swift's .macOS(.v13).
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
