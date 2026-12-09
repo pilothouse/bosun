@@ -55,7 +55,7 @@ final class Store {
     var prCommentsCollapsed = false { didSet { if oldValue != prCommentsCollapsed { changed() } } }
     /// Whether the org panel hides repos with zero open issues+PRs. Global, persisted; a change
     /// re-filters every org's repos instantly via `visibleOrgs`. Off (show all) by default.
-    var skipEmptyRepos = false { didSet { if oldValue != skipEmptyRepos { changed() } } }
+    var skipEmptyRepos = false { didSet { if oldValue != skipEmptyRepos { visibleOrgsMemo = nil; changed() } } }
     /// Whether GitHub data refreshes itself in the background, one scoped fetch at a time (#97). Global,
     /// persisted; a change is observed by `GitHubRefreshScheduler`, which starts/stops the timer. Off
     /// (opt-in) by default.
@@ -74,12 +74,12 @@ final class Store {
     var sortAscending = false { didSet { if oldValue != sortAscending { changed() } } }
     /// How each org's repos are ordered in the panel (by name, or busiest-first by open issue+PR
     /// count). Global, persisted; a change re-sorts every org's repos instantly via `visibleOrgs`.
-    var repoOrdering: RepoOrderingMode = .byName { didSet { if oldValue != repoOrdering { changed() } } }
+    var repoOrdering: RepoOrderingMode = .byName { didSet { if oldValue != repoOrdering { visibleOrgsMemo = nil; changed() } } }
     /// How the org list itself is ordered (the manual drag order, by name, or by activity) and the
     /// direction. Independent of `repoOrdering`; global, persisted; a change re-orders the sidebar and
     /// the Manage sheet instantly via `visibleOrgs`. Default is manual — the user's drag order.
-    var orgOrdering: OrgOrderingMode = .default { didSet { if oldValue != orgOrdering { changed() } } }
-    var orgOrderAscending = true { didSet { if oldValue != orgOrderAscending { changed() } } }
+    var orgOrdering: OrgOrderingMode = .default { didSet { if oldValue != orgOrdering { visibleOrgsMemo = nil; changed() } } }
+    var orgOrderAscending = true { didSet { if oldValue != orgOrderAscending { visibleOrgsMemo = nil; changed() } } }
     /// The lifecycle states the PR and issue lists are filtered to (and fetched for). Default
     /// open-only — the cheap fast path. Persisted; a change re-filters the list instantly and
     /// triggers a re-fetch in the matching scope (see `GitHubDataController.reloadCurrentItems`).
@@ -104,11 +104,11 @@ final class Store {
     var collapsedItems: Set<String> = [] { didSet { notify() } }
     /// The orgs the user follows in the panel, as an ordered list of `Org.id`s. `nil` means the
     /// list was never customized — show every org GitHub returns (see `visibleOrgs`). Persisted.
-    var followedOrgs: [String]? { didSet { if oldValue != followedOrgs { changed() } } }
+    var followedOrgs: [String]? { didSet { if oldValue != followedOrgs { visibleOrgsMemo = nil; changed() } } }
 
     /// Live GitHub data, fetched by `GitHubDataController` after sign-in and projected onto the
     /// presentation structs the views render. Empty until the first fetch lands (or after sign-out).
-    var orgs: [Org] = [] { didSet { notify() } }
+    var orgs: [Org] = [] { didSet { visibleOrgsMemo = nil; notify() } }
     var prs: [Item] = [] { didSet { notify() } }
     var issues: [Item] = [] { didSet { notify() } }
     /// The currently-selected repo as `owner/name`, shown in the titlebar/header; nil before a
@@ -408,12 +408,19 @@ final class Store {
     /// Whether the active tab's list bounded its closed/merged history, for the panel's footer note.
     var listTruncated: Bool { tab == .prs ? prsTruncated : issuesTruncated }
 
+    /// `visibleOrgs`, computed once per change of its inputs: one repo panel rebuild reads it about
+    /// four times (directly and through `scopeTitle`, `allOrgRepos`, `selectedOrgRepoKeys`), and each
+    /// read re-filtered and re-sorted every org and repo (#122). Cleared by the `didSet` of `orgs`,
+    /// `followedOrgs`, `repoOrdering`, `skipEmptyRepos`, `orgOrdering` and `orgOrderAscending`.
+    private var visibleOrgsMemo: [Org]?
+
     /// The orgs shown in the panel, in the user's chosen order, each with its repos sorted by the
     /// chosen `repoOrdering`. Derived from the fetched `orgs` and the persisted `followedOrgs`
     /// choice via the pure `OrgFollowing` rule, so the panel and the manage sheet agree on what's
     /// visible — and so the repo sort applies wherever repos are read (the panel render and the
     /// auto-select in `GitHubDataController`), via this one accessor.
     var visibleOrgs: [Org] {
+        if let memo = visibleOrgsMemo { return memo }
         let order = OrgFollowing.visible(available: orgs.map(\.id), followed: followedOrgs)
         let byId = Dictionary(orgs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let mode = repoOrdering
@@ -426,8 +433,10 @@ final class Store {
         }
         // Then order the orgs themselves. `.manual` keeps the `OrgFollowing` order above; the sorted
         // modes use the org's total open issues+PRs for activity (hidden empty repos contribute 0).
-        return OrgOrdering.order(projected, by: orgOrdering, ascending: orgOrderAscending,
-                                 name: \.name, activity: { $0.repos.reduce(0) { $0 + $1.open } })
+        let ordered = OrgOrdering.order(projected, by: orgOrdering, ascending: orgOrderAscending,
+                                        name: \.name, activity: { $0.repos.reduce(0) { $0 + $1.open } })
+        visibleOrgsMemo = ordered
+        return ordered
     }
 
     /// `owner/name` of the selected repo for the titlebar breadcrumb and panel header.

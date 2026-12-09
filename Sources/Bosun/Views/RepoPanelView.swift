@@ -28,9 +28,10 @@ final class RepoPanelView: FlippedView {
     /// item hydrates its detail, which repaints the whole panel — without this the list would jump
     /// back to the top on every such repaint (and on every background refresh).
     private weak var listScroll: NSScrollView?
-    /// The orgs/repos scroll view, retained for the same reason as `listScroll`: selecting an
-    /// org/repo or a background refresh repaints the whole panel, which would otherwise snap this
-    /// list back to the top. Its offset is preserved across rebuilds.
+    /// The orgs/repos scroll view, kept across rebuilds like `listScroll`: selecting an org/repo or a
+    /// background refresh repaints the whole panel, which would otherwise snap this list back to the
+    /// top. Recreating it every rebuild also re-parented the whole orgs document, which made AppKit
+    /// walk every org and repo row twice and cost over half of each rebuild (#122).
     private weak var orgsScroll: NSScrollView?
     /// One-shot guard for the *cross-launch* orgs-scroll restore: the persisted offset is applied on
     /// the first rebuild that actually has orgs (so the content is tall enough to honor it), after
@@ -38,8 +39,7 @@ final class RepoPanelView: FlippedView {
     /// offset of 0 and the saved position would be lost.
     private var restoredOrgsScroll = false
     /// The bounds-change observer on the orgs clip view, so the user's scroll is mirrored into
-    /// `store.orgsScrollOffset` for persistence. Recreated each rebuild (the scroll view is), so the
-    /// previous one is torn down first to avoid stacking observers.
+    /// `store.orgsScrollOffset` for persistence. Registered once, when the scroll view is created.
     private var orgsScrollObserver: NSObjectProtocol?
     /// Identity of the list currently shown (repo/org + tab + grouping + sort + status filter). When it
     /// changes the list is a *different* list, so the row cache is cleared and the scroll resets to the
@@ -465,17 +465,40 @@ final class RepoPanelView: FlippedView {
 
     // MARK: layout
 
+    /// The orgs scroll view, built once (see `orgsScroll`). Mirrors the user's scroll into the store
+    /// for persistence — only after the cross-launch restore has run, so the empty/loading renders
+    /// can't clobber the saved offset. A plain store write (no repaint); the next `persist()` saves it.
+    private func makeOrgsScroll() -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.contentView.postsBoundsChangedNotifications = true
+        if let token = orgsScrollObserver { NotificationCenter.default.removeObserver(token) }
+        orgsScrollObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: scroll.contentView,
+            queue: .main) { [weak self, weak scroll] _ in
+            guard let self, let scroll, self.restoredOrgsScroll else { return }
+            self.store.orgsScrollOffset = Double(scroll.contentView.bounds.origin.y)
+        }
+        orgsScroll = scroll
+        return scroll
+    }
+
     private func rebuild() {
-        // Capture the orgs list's scroll position before tearing the panel down, so a plain repaint
-        // (e.g. opening an item, which hydrates its detail) can restore it instead of jumping to top.
-        // The PR/issue list keeps its place differently now — see the anchor logic in the list body,
+        // Capture the orgs list's scroll position before the rebuild, so it can be put back if the
+        // orgs document is swapped for a new one (which resets the clip view) or clamped if it shrank.
+        // The PR/issue list keeps its place differently — see the anchor logic in the list body,
         // where the persistent `listDoc` means the scroll is never zeroed in the first place.
         let priorOrgsOffset = orgsScroll?.contentView.bounds.origin
-        // Keep the persistent orgs splitter AND the list scroll view out of the teardown; everything
-        // else is rebuilt from scratch. Reusing the list scroll view (rather than recreating it every
-        // rebuild) is what lets an in-flight trackpad/momentum scroll survive a repaint — removing it
+        // Keep the persistent orgs splitter and both scroll views out of the teardown; everything
+        // else is rebuilt from scratch. Reusing the scroll views (rather than recreating them every
+        // rebuild) is what lets an in-flight trackpad/momentum scroll survive a repaint — removing one
         // from the hierarchy mid-scroll would halt the gesture (the aggregate-org scroll-stops bug).
-        subviews.forEach { if $0 !== orgsHandle && $0 !== self.listScroll { $0.removeFromSuperview() } }
+        let keptScrolls: [NSView?] = [self.listScroll, self.orgsScroll]
+        subviews.forEach { view in
+            if view !== orgsHandle && !keptScrolls.contains(where: { $0 === view }) { view.removeFromSuperview() }
+        }
         let t = store.theme
         layer?.backgroundColor = t.panel.cgColor
         let w = bounds.width
@@ -496,18 +519,17 @@ final class RepoPanelView: FlippedView {
         // expanding/collapsing an org never resizes the issues list below it. Before any orgs load,
         // hug the small sign-in/loading hint rather than showing a tall empty box.
         let orgsH: CGFloat = store.visibleOrgs.isEmpty ? min(orgsContentH, orgsCap) : orgsCap
-        let orgsScroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: w, height: orgsH))
-        orgsScroll.drawsBackground = false
-        orgsScroll.hasVerticalScroller = true
-        orgsScroll.autohidesScrollers = true
-        orgsScroll.documentView = cachedOrgsDoc
-        addSubview(orgsScroll)
-        self.orgsScroll = orgsScroll
-        if let token = orgsScrollObserver { NotificationCenter.default.removeObserver(token) }
+        let orgsScroll = self.orgsScroll ?? makeOrgsScroll()
+        orgsScroll.frame = NSRect(x: 0, y: 0, width: w, height: orgsH)
+        // Swap the document only when `ensureOrgsDoc` built a new one: re-attaching the same document
+        // walks its whole subtree for nothing.
+        if orgsScroll.documentView !== cachedOrgsDoc { orgsScroll.documentView = cachedOrgsDoc }
+        if orgsScroll.superview == nil { addSubview(orgsScroll) }
         // Restore the user's place. On the first populated render, apply the *persisted* offset
         // (cross-launch restore); thereafter keep the live offset across repaints (selecting an
-        // org/repo, a background refresh, expanding an org). Clamp to the new content in case the
-        // list shrank — e.g. an org collapsed — so we never land in empty space.
+        // org/repo, a background refresh, expanding an org) — a new document resets the clip view,
+        // so it is put back. Clamp to the new content in case the list shrank — e.g. an org
+        // collapsed — so we never land in empty space. Scroll only when that moves anything.
         let targetY: CGFloat
         if !restoredOrgsScroll, !store.orgs.isEmpty {
             targetY = CGFloat(store.orgsScrollOffset)
@@ -516,17 +538,10 @@ final class RepoPanelView: FlippedView {
             targetY = priorOrgsOffset?.y ?? 0
         }
         let maxOrgsY = max(0, (cachedOrgsDoc?.frame.height ?? 0) - orgsScroll.contentView.bounds.height)
-        orgsScroll.contentView.scroll(to: NSPoint(x: 0, y: min(max(0, targetY), maxOrgsY)))
-        orgsScroll.reflectScrolledClipView(orgsScroll.contentView)
-        // Mirror the user's scroll into the store for persistence — only after the cross-launch
-        // restore has run, so the empty/loading renders can't clobber the saved offset. A plain
-        // store write (no repaint); the next `persist()` saves it.
-        orgsScroll.contentView.postsBoundsChangedNotifications = true
-        orgsScrollObserver = NotificationCenter.default.addObserver(
-            forName: NSView.boundsDidChangeNotification, object: orgsScroll.contentView,
-            queue: .main) { [weak self, weak orgsScroll] _ in
-            guard let self, let orgsScroll, self.restoredOrgsScroll else { return }
-            self.store.orgsScrollOffset = Double(orgsScroll.contentView.bounds.origin.y)
+        let clampedY = min(max(0, targetY), maxOrgsY)
+        if orgsScroll.contentView.bounds.origin.y != clampedY {
+            orgsScroll.contentView.scroll(to: NSPoint(x: 0, y: clampedY))
+            orgsScroll.reflectScrolledClipView(orgsScroll.contentView)
         }
         let ob = BoxView(bg: t.line)
         ob.frame = NSRect(x: 0, y: orgsH, width: w, height: 1); addSubview(ob)
