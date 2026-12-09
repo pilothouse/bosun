@@ -209,10 +209,15 @@ final class DetailView: FlippedView {
     /// rail, a console title, a refresh that fetched the same item) leave it as it is. The pane's own
     /// state (drafts, pickers, in-flight merges/closes/edits) is not mirrored here: every change to it
     /// goes through `setNeedsRebuild()`.
+    ///
+    /// Only the **width** is an input: the document is laid out against it and its height comes from
+    /// the content, so a height change — dragging the detail/terminal splitter in a stacked split,
+    /// resizing the window vertically — only resizes the scroll view, which `layout()` does on every
+    /// pass (#125).
     private struct Inputs: Equatable {
         let themeKey: String
         let scale: CGFloat
-        let size: NSSize
+        let width: CGFloat
         let item: Item?
         let hasDetail: Bool
         let isLoadingDetail: Bool
@@ -232,7 +237,7 @@ final class DetailView: FlippedView {
     override func layout() {
         super.layout()
         scroll.frame = bounds
-        let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, size: bounds.size, item: store.selectedItem,
+        let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, width: bounds.width, item: store.selectedItem,
                             hasDetail: store.selectedItemDetail != nil, isLoadingDetail: store.isLoadingDetail,
                             viewer: store.viewer, checksCollapsed: store.prChecksCollapsed,
                             filesCollapsed: store.prFilesCollapsed, commentsCollapsed: store.prCommentsCollapsed)

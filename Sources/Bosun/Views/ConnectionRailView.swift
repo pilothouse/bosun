@@ -102,10 +102,14 @@ final class ConnectionRailView: FlippedView {
     /// repo panel, a GitHub refresh — and none of those touch it. The search query stays out: typing
     /// already re-lays the list in place (`repopulateList`), and a full rebuild would drop the field's
     /// focus mid-type.
+    ///
+    /// Only the **width** is an input: the rows are laid out against it, while the height only sizes
+    /// the border, the pinned footer and the list's viewport, which `fitToHeight()` re-fits without
+    /// rebuilding the rows (#125).
     private struct Inputs: Equatable {
         let themeKey: String
         let scale: CGFloat
-        let size: NSSize
+        let width: CGFloat
         let connections: [Domain.Connection]
         let folders: [Domain.Folder]
         let collapsedFolderIds: Set<String>
@@ -126,11 +130,32 @@ final class ConnectionRailView: FlippedView {
         // before the gate, so a pass skipped here isn't recorded as built: the drop's store update (or
         // `repopulateList`) settles the rows afterwards.
         if draggingId != nil { return }
-        let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, size: bounds.size,
+        let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, width: bounds.width,
                             connections: store.domainConnections, folders: store.domainFolders,
                             collapsedFolderIds: store.collapsedFolderIds, selectedConnId: store.selectedConnId)
-        guard gate.shouldRebuild(for: inputs) else { return }
-        rebuild()
+        if gate.shouldRebuild(for: inputs) { rebuild() } else { fitToHeight() }
+    }
+
+    /// The list's top edge, below the search header.
+    private var listTop: CGFloat { z(56) }
+    /// The pinned footer ("New folder" + "New connection"): two rows.
+    private var footerRowHeight: CGFloat { z(44) }
+    private var footerHeight: CGFloat { footerRowHeight * 2 }
+    /// The height-dependent views, kept from the last rebuild so `fitToHeight()` can move them.
+    private weak var rightBorder: NSView?
+    private weak var footerView: NSView?
+    /// The list document's content height (its rows), before it is stretched to fill the viewport.
+    private var listContentHeight: CGFloat = 0
+
+    /// Re-fits what depends on the rail's height — the right border, the pinned footer, the list's
+    /// viewport and its document's minimum height — without rebuilding the rows (#125).
+    private func fitToHeight() {
+        guard let scroll = listScroll else { return }
+        let h = bounds.height
+        rightBorder?.frame.size.height = h
+        footerView?.frame.origin.y = h - footerHeight
+        scroll.frame.size.height = h - listTop - footerHeight
+        listDoc?.frame.size.height = max(listContentHeight, scroll.frame.height)
     }
 
     private func sectionHeader(_ title: String, accentStar: Bool, count: String?, width: CGFloat, t: Theme) -> NSView {
@@ -546,6 +571,7 @@ final class ConnectionRailView: FlippedView {
         let border = BoxView(bg: t.line)
         border.frame = NSRect(x: w - z(1), y: 0, width: z(1), height: bounds.height)
         addSubview(border)
+        rightBorder = border
 
         // Search header: an editable field that filters the list live as the user types (⌘K
         // focuses it). Styled borderless like the detail composer so it blends into the card.
@@ -575,8 +601,8 @@ final class ConnectionRailView: FlippedView {
         addSubview(search)
 
         // Footer: two stacked action rows — "New folder" above "New connection" (#82).
-        let footerRowH: CGFloat = z(44)
-        let footerH = footerRowH * 2
+        let footerRowH = footerRowHeight
+        let footerH = footerHeight
         let footer = FlippedView(frame: NSRect(x: 0, y: bounds.height - footerH, width: w, height: footerH))
         let ftBorder = BoxView(bg: t.line)
         ftBorder.frame = NSRect(x: 0, y: 0, width: w, height: z(1)); footer.addSubview(ftBorder)
@@ -589,12 +615,13 @@ final class ConnectionRailView: FlippedView {
         }
         newConn.frame.origin.y = footerRowH; footer.addSubview(newConn)
         addSubview(footer)
+        footerView = footer
 
         // Scrollable list. Its document is built by `makeListDocument` so a keystroke can rebuild
         // just the document (keeping the sibling search field focused), not the whole rail. The
         // scroll view itself is reused across rebuilds (created once) so the autohiding scroller
         // doesn't flash on selection (#78); only its frame and document change.
-        let top: CGFloat = z(56)
+        let top = listTop
         let scroll = keptScroll ?? {
             let s = NSScrollView()
             s.drawsBackground = false
@@ -634,6 +661,7 @@ final class ConnectionRailView: FlippedView {
         if store.domainConnections.isEmpty, store.domainFolders.isEmpty {
             place(emptyHint("No connections yet. Press ⌘N to add an SSH remote or a local folder.",
                             width: w, t: t, tap: { [weak self] in self?.onAdd?() }))
+            listContentHeight = y
             doc.frame.size.height = max(y, minHeight)
             return doc
         }
@@ -713,6 +741,7 @@ final class ConnectionRailView: FlippedView {
             place(emptyHint("No connections match “\(shown)”.", width: w, t: t))
         }
 
+        listContentHeight = y
         doc.frame.size.height = max(y, minHeight)
         return doc
     }
