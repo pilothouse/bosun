@@ -112,7 +112,7 @@ final class RepoPanelView: FlippedView {
                 newCap, total: Double(self.bounds.height),
                 minTerminal: SplitLayout.minOrgsListHeight,
                 minDetail: Double(self.orgsBottomReserve)))
-            self.needsLayout = true
+            self.setNeedsRebuild()
         }
         // Persist the final cap once the drag ends, not on every frame (mirrors the terminal divider).
         orgsHandle.onEnd = { [weak self] in self?.store.persist() }
@@ -142,7 +142,64 @@ final class RepoPanelView: FlippedView {
     }
 
     func apply() { needsLayout = true }
-    override func layout() { super.layout(); rebuild() }
+
+    /// Everything `rebuild()` draws from the store. The panel rebuilds only when one of these changed
+    /// or it invalidated itself (#124): it is relaid out on every store change, and many of them —
+    /// the detail pane hydrating, a refresh that fetched the same data, a rail or console change —
+    /// leave it as it is. The list search query stays out: typing re-lays the list in place
+    /// (`controlTextDidChange` → `reconcileListDoc`), and a full rebuild reads its current value.
+    private struct Inputs: Equatable {
+        let themeKey: String
+        let scale: CGFloat
+        let size: NSSize
+        let orgs: [Org]
+        let prs: [Item]
+        let issues: [Item]
+        let tab: Store.Tab
+        let groupBy: Store.GroupBy
+        let sortField: ItemSortField
+        let sortAscending: Bool
+        let prStates: Set<GitHubItemState>
+        let issueStates: Set<GitHubItemState>
+        let selectedItemId: String
+        let selectedOrgId: String
+        let selectedRepoKey: String?
+        let expandedOrgs: Set<String>
+        let collapsedItems: Set<String>
+        let viewMenuOpen: Bool
+        let statusMenuOpen: Bool
+        let orgsListHeight: CGFloat
+        let isLoadingOrgs: Bool
+        let isLoadingItems: Bool
+        let prsTruncated: Bool
+        let issuesTruncated: Bool
+        let dataError: String?
+        let authState: Store.AuthState
+    }
+    private var gate = RebuildGate<Inputs>()
+
+    /// For a change to the panel's own state (the orgs splitter drag), which `Inputs` doesn't carry.
+    private func setNeedsRebuild() {
+        gate.invalidate()
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, size: bounds.size, orgs: store.visibleOrgs,
+                            prs: store.prs, issues: store.issues, tab: store.tab, groupBy: store.groupBy,
+                            sortField: store.sortField, sortAscending: store.sortAscending,
+                            prStates: store.prStates, issueStates: store.issueStates,
+                            selectedItemId: store.selectedItemId, selectedOrgId: store.selectedOrgId,
+                            selectedRepoKey: store.selectedRepoKey, expandedOrgs: store.expandedOrgs,
+                            collapsedItems: store.collapsedItems, viewMenuOpen: store.viewMenuOpen,
+                            statusMenuOpen: store.statusMenuOpen, orgsListHeight: store.orgsListHeight,
+                            isLoadingOrgs: store.isLoadingOrgs, isLoadingItems: store.isLoadingItems,
+                            prsTruncated: store.prsTruncated, issuesTruncated: store.issuesTruncated,
+                            dataError: store.dataError, authState: store.authState)
+        guard gate.shouldRebuild(for: inputs) else { return }
+        rebuild()
+    }
 
     // The panel itself takes keyboard focus (never a row) so arrow navigation survives `rebuild()`,
     // which recreates every subview on each selection change but never the panel object. When the
