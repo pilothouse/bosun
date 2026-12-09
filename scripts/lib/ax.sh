@@ -18,6 +18,13 @@
 # `AXButton`, so they can be located but not clicked through AX — use `ax_center` to get a point and
 # click it with a synthesised event. Contextual menus aren't in the tree at all; drive them with
 # NSMenu type-select. See Tests/UITests/README.md.
+#
+# A fourth matters to every loop over labels: iterate a SNAPSHOT, `repeat with t in (get properties
+# of every static text of …)`, never `repeat with t in (static texts of …)`. The latter makes `t` an
+# index reference that is re-resolved on every property read, so when a label appears or disappears
+# mid-loop, `position`, `size` and `value` can come from different labels. reconnect-verify.sh got
+# "Close" paired with the "Retry now" pill's position (the pill hides while an attempt runs) and
+# clicked Retry instead. The snapshot is one Apple event, so it is also much faster.
 
 # ax_texts <pid> — every rendered label in the main window, one per line.
 ax_texts() {
@@ -25,13 +32,13 @@ ax_texts() {
 tell application "System Events"
   tell (first process whose unix id is $1)
     set out to ""
-    repeat with t in (static texts of window 1)
+    repeat with t in (get properties of every static text of window 1)
       try
         set out to out & (value of t) & linefeed
       end try
     end repeat
     repeat with sa in (scroll areas of window 1)
-      repeat with t in (static texts of sa)
+      repeat with t in (get properties of every static text of sa)
         try
           set out to out & (value of t) & linefeed
         end try
@@ -50,7 +57,7 @@ ax_center() {
 tell application "System Events"
   tell (first process whose unix id is $1)
     repeat with sa in (scroll areas of window 1)
-      repeat with t in (static texts of sa)
+      repeat with t in (get properties of every static text of sa)
         try
           if (value of t) is "$2" then
             set p to position of t

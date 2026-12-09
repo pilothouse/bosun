@@ -77,7 +77,7 @@ tell application "System Events"
   tell (first process whose unix id is $APP_PID)
     set top to item 2 of (get position of window 1)
     set out to ""
-    repeat with t in (static texts of window 1)
+    repeat with t in (get properties of every static text of window 1)
       try
         set p to position of t
         set z to size of t

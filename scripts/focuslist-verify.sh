@@ -34,8 +34,9 @@ SRC_BIN="${BOSUN_APP_PATH:-$REPO/.build/debug/Bosun}"
 BIN="$REPO/.build/debug/BosunFocusListVerify"
 DOMAIN="BosunFocusListVerify"
 THEMES="${THEMES:-operator carbon nord light}"
-CLICKER="$REPO/.build/clicks"
-PIXELAVG="$REPO/.build/pixelavg"
+. "$REPO/scripts/lib/tools.sh"
+CLICKER="$(build_tool clicks)" || exit 1
+PIXELAVG="$(build_tool pixelavg)" || exit 1
 
 [ -x "$SRC_BIN" ] || { echo "✗ missing binary: $SRC_BIN — run: swift build --disable-sandbox" >&2; exit 1; }
 
@@ -60,41 +61,6 @@ fail() {
   exit 1
 }
 
-# ── click helper (compiled once, cached in .build/) ───────────────────────────────────────────────
-# `clicks <n> <x> <y>`: n quick left clicks at a screen point (top-left origin, matching AX
-# `position`). Each press carries its click count in `mouseEventClickState`, which is what AppKit
-# turns into `NSEvent.clickCount` — a plain repeated click would arrive as two single clicks.
-if [ ! -x "$CLICKER" ] || [ "${BASH_SOURCE[0]}" -nt "$CLICKER" ]; then
-  SRC="$(mktemp -t clicks).swift"
-  cat > "$SRC" <<'SWIFT'
-import CoreGraphics
-import Foundation
-
-let argv = CommandLine.arguments
-guard argv.count >= 4, let count = Int(argv[1]), let posX = Double(argv[2]), let posY = Double(argv[3]) else {
-    FileHandle.standardError.write(Data("usage: clicks <n> <x> <y>\n".utf8))
-    exit(2)
-}
-let point = CGPoint(x: posX, y: posY)
-func post(_ type: CGEventType, clickState: Int64) {
-    let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
-    event?.setIntegerValueField(.mouseEventClickState, value: clickState)
-    event?.post(tap: .cghidEventTap)
-}
-CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?
-    .post(tap: .cghidEventTap)
-usleep(200_000)
-// `clicks 0 <x> <y>` only moves the cursor (to park it off a hover effect).
-for click in stride(from: 1, through: count, by: 1) {
-    post(.leftMouseDown, clickState: Int64(click))
-    usleep(40_000)
-    post(.leftMouseUp, clickState: Int64(click))
-    usleep(60_000)
-}
-SWIFT
-  swiftc -O "$SRC" -o "$CLICKER" 2>/dev/null || { echo "✗ could not compile the click helper" >&2; exit 1; }
-  rm -f "$SRC"
-fi
 
 front() {
   osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $APP_PID) to true" >/dev/null 2>&1 || true
@@ -126,7 +92,7 @@ texts() {
 tell application "System Events"
   tell (first process whose unix id is $APP_PID)
     set out to ""
-    repeat with t in (static texts of window 1)
+    repeat with t in (get properties of every static text of window 1)
       try
         set p to position of t
         set z to size of t
@@ -143,32 +109,6 @@ OSA
 status() { texts | cut -d'|' -f1 | grep -E '^(Sessions? |Focus · session )' | head -1; }
 
 
-# ── pixel helper (compiled once, cached in .build/; same as color-verify.sh) ─────────────────────
-if [ ! -x "$PIXELAVG" ] || [ "${BASH_SOURCE[0]}" -nt "$PIXELAVG" ]; then
-  SRC="$(mktemp -t pixelavg).swift"
-  cat > "$SRC" <<'SWIFT'
-import AppKit
-
-// Average color of a PNG (a `screencapture -R` crop), printed as `rrggbb` in sRGB.
-let args = CommandLine.arguments
-guard args.count == 2, let image = NSImage(contentsOfFile: args[1]),
-      let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else {
-    FileHandle.standardError.write(Data("usage: pixelavg <png>\n".utf8))
-    exit(2)
-}
-var red = 0.0, green = 0.0, blue = 0.0, count = 0.0
-for y in 0..<rep.pixelsHigh {
-    for x in 0..<rep.pixelsWide {
-        guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-        red += c.redComponent; green += c.greenComponent; blue += c.blueComponent; count += 1
-    }
-}
-print(String(format: "%02x%02x%02x", Int((red / count * 255).rounded()),
-             Int((green / count * 255).rounded()), Int((blue / count * 255).rounded())))
-SWIFT
-  swiftc -O "$SRC" -o "$PIXELAVG" 2>/dev/null || { echo "✗ could not compile the pixel helper" >&2; exit 1; }
-  rm -f "$SRC"
-fi
 
 # sample <x,y,w,h> — the average color of a screen rect (top-left origin, points) as rrggbb.
 sample() {
@@ -194,7 +134,7 @@ tell application "System Events"
     end repeat
     set out to ""
     if best is not missing value then
-      repeat with t in (static texts of best)
+      repeat with t in (get properties of every static text of best)
         try
           set p to position of t
           set z to size of t
