@@ -203,6 +203,22 @@ public enum ManageReviewersError: Error, Sendable, Equatable {
     case empty
 }
 
+/// Read seam for a local git checkout: the branch and `origin` of the folder a terminal session is
+/// in. Deliberately non-throwing — a folder outside git, a detached HEAD, a missing origin, or git
+/// not being installed all mean "no branch to link" (nil). The concrete adapter (the `git` CLI) lives
+/// in Infrastructure and is wired in `CompositionRoot`.
+public protocol GitWorkspaceReader: Sendable {
+    func workspace(at directory: String) async -> GitWorkspace?
+}
+
+/// What GitHub knows about one branch of a repo, in one request: the repo's canonical name and
+/// default branch, the open PRs headed by `branch`, and whether each of `numbers` is an open
+/// issue/PR. Kept apart from `GitHubAPI` so that port's fakes stay untouched; the live
+/// `GitHubAPIClient` conforms to both. A repo the token can't see throws `GitHubAPIError.notFound`.
+public protocol GitHubBranchLookup: Sendable {
+    func lookUpBranch(owner: String, repo: String, branch: String, numbers: [Int]) async throws -> BranchLookup
+}
+
 /// Persistence seam for a local copy of the viewer's GitHub data, so the UI hydrates instantly on
 /// launch and a refresh applies a `GitHubDelta` instead of a full replace. Deliberately non-throwing
 /// and best-effort like `PreferencesStore`: a cache miss or corrupt file reads as empty and a failed
