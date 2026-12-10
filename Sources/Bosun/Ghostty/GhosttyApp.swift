@@ -116,6 +116,11 @@ final class GhosttyApp {
                     // Shell-integration (OSC 133) command end — the spinner's stop safety-net (#93).
                     view.commandFinished()
                     return true
+                case GHOSTTY_ACTION_PWD:
+                    // OSC 7 working directory, for the session's branch link. libghostty frees the
+                    // string when this callback returns, so copy it here.
+                    if let path = action.action.pwd.pwd { view.reportPwd(String(cString: path)) }
+                    return true
                 default:
                     // Unhandled: return false so libghostty keeps its own default behavior.
                     return false

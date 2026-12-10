@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Drives opt-in background refresh (#57 → #97). Retained for the app's lifetime; started/stopped
     /// by its own `sync()` off a `store.observe` hook as the toggle and auth state change.
     private var refreshScheduler: GitHubRefreshScheduler!
+    /// Links Mission Control tiles to their issue/PR by git branch. Nil outside `.normal` mode.
+    private var branchLinker: SessionBranchLinker?
     private var store: Store?
     let ghostty = GhosttyApp.shared
     /// In-app auto-update via Sparkle (#57). Created at launch so the menu and Settings can ask whether
@@ -53,8 +55,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                         editItem: githubServices.editItem,
                                         manageReviewers: githubServices.manageReviewers)
         self.dataController = data
+        let branchLinker = githubServices.branchLink.map { SessionBranchLinker(resolve: $0, store: store) }
+        self.branchLinker = branchLinker
         auth.onSignedIn = { [weak data] in data?.load() }
-        auth.onSignedOut = { [weak data] in data?.clear() }
+        auth.onSignedOut = { [weak data, weak branchLinker] in
+            data?.clear()
+            branchLinker?.signedOut()
+        }
         // A revoked/expired token (repeated 401s) signs out and reopens the device-flow sheet.
         data.onUnauthorized = { [weak auth] in auth?.handleSessionExpired() }
         // Background auto-refresh (#97): the scheduler starts/stops itself as the toggle and auth state
@@ -65,8 +72,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.refreshScheduler = scheduler
         store.observe { [weak scheduler] in scheduler?.sync() }
         let root = BosunView(store: store, ghostty: ghostty, connections: services,
-                                 auth: auth, data: data)
+                                 auth: auth, data: data, branchLinker: branchLinker)
         self.root = root
+        // Same idempotent pattern as the scheduler: re-checks every pane once when linking turns on
+        // (signed in and in Mission Control). Registered after BosunView so the dock is attached.
+        store.observe { [weak branchLinker] in branchLinker?.sync() }
 
         let win = DismissingWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1340, height: 880),

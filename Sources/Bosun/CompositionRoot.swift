@@ -47,6 +47,9 @@ struct GitHubAuthServices {
     let editItem: EditItemUseCase
     /// Request/remove a PR's reviewers (issue #70) — the fourth write. Shares `api`'s client.
     let manageReviewers: ManageReviewersUseCase
+    /// Link a terminal session to its issue/PR by git branch (Mission Control). Shares `api`'s client.
+    /// Nil outside `.normal` mode, so UI-test and perf runs never spawn git or call GitHub for it.
+    let branchLink: ResolveBranchLinkUseCase?
 }
 
 /// The one place allowed to choose concrete adapters and wire them into use cases.
@@ -113,24 +116,27 @@ enum CompositionRoot {
     static func makeGitHubAuthServices() -> GitHubAuthServices {
         switch appMode {
         case .normal:
-            // The shipping path: Keychain token + live client (one client serves reads and writes).
+            // The shipping path: Keychain token + live client (one client serves reads, writes, and
+            // branch lookups).
             let tokenStore = KeychainTokenStore()
-            return assembleAuthServices(tokenStore: tokenStore,
-                                        api: GitHubAPIClient(tokenStore: tokenStore),
-                                        cache: JSONFileGitHubCacheStore(url: JSONFileGitHubCacheStore.defaultURL()))
+            let client = GitHubAPIClient(tokenStore: tokenStore)
+            return assembleAuthServices(tokenStore: tokenStore, api: client,
+                                        cache: JSONFileGitHubCacheStore(url: JSONFileGitHubCacheStore.defaultURL()),
+                                        branchLink: ResolveBranchLinkUseCase(git: GitCLIReader(), gitHub: client))
         case .uiTest:
             // Fully offline: an in-memory token (Keychain never read), a stateful fake client shared by
             // reads and writes so mutations persist, and a cache pre-seeded from the same fixtures.
             let fake = FakeGitHubAPI()
             return assembleAuthServices(tokenStore: StaticTokenStore(token: offlineTestToken),
-                                        api: fake, cache: InMemoryGitHubCacheStore())
+                                        api: fake, cache: InMemoryGitHubCacheStore(), branchLink: nil)
         case .perfSeed:
             // Perf profiling loads the heavy on-disk cache and never fetches (see `loadFromCacheForPerf`).
             // The live client is present but unused; the in-memory token keeps it Keychain-safe too.
             let tokenStore = StaticTokenStore(token: offlineTestToken)
             return assembleAuthServices(tokenStore: tokenStore,
                                         api: GitHubAPIClient(tokenStore: tokenStore),
-                                        cache: JSONFileGitHubCacheStore(url: JSONFileGitHubCacheStore.defaultURL()))
+                                        cache: JSONFileGitHubCacheStore(url: JSONFileGitHubCacheStore.defaultURL()),
+                                        branchLink: nil)
         }
     }
 
@@ -138,7 +144,8 @@ enum CompositionRoot {
     /// shared by the read path *and* every write use case (one client, one token), so a `.uiTest`
     /// write mutates the same fake the reads project.
     private static func assembleAuthServices(tokenStore: GitHubTokenStore, api: GitHubAPI,
-                                             cache: GitHubCacheStore) -> GitHubAuthServices {
+                                             cache: GitHubCacheStore,
+                                             branchLink: ResolveBranchLinkUseCase?) -> GitHubAuthServices {
         let auth = GitHubDeviceAuthClient(clientId: githubClientID(), scope: oauthScopes)
         return GitHubAuthServices(
             tokenStore: tokenStore,
@@ -151,7 +158,8 @@ enum CompositionRoot {
             closePullRequest: ClosePullRequestUseCase(api: api),
             closeIssue: CloseIssueUseCase(api: api),
             editItem: EditItemUseCase(api: api),
-            manageReviewers: ManageReviewersUseCase(api: api)
+            manageReviewers: ManageReviewersUseCase(api: api),
+            branchLink: branchLink
         )
     }
 

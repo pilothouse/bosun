@@ -48,7 +48,10 @@ final class MissionTrackerView: FlippedView {
             ["#\(group.kind.rawValue)"] + group.entries.compactMap { itemsByKey[$0.key] }
                 .map { rowSignature($0, snap: snap, selectedKey: selectedKey) }
         }
-        next += [selectedKey ?? "", snap.focusedTitle ?? "", repoKey ?? "", t.key, "\(uiScale)", "\(bounds.size)"]
+        // Whether the card offers "unpin": the focused session is pinned to the selected item.
+        let pinned = selectedKey != nil && snap.focusedPin == selectedKey
+        next += [selectedKey ?? "", snap.focusedTitle ?? "", repoKey ?? "", t.key, "\(uiScale)", "\(bounds.size)",
+                 "pinned:\(pinned)"]
         next += selectedDetail.map { $0.checks.map { "\($0.name)|\($0.icon)|\($0.dur)" } } ?? []
         next += snap.panes.filter { snap.links[$0.id] == selectedKey }.map(\.title)
         guard next != signature else { return }
@@ -146,7 +149,8 @@ final class MissionTrackerView: FlippedView {
             y += z(16)
         }
         y += z(6)
-        let attach = missionActionButton("attach focused session", width: inner - z(86), primary: true, theme: t) { [weak self] in
+        let attachTitle = snap.focusedPin == item.missionKey ? "unpin focused session" : "attach focused session"
+        let attach = missionActionButton(attachTitle, width: inner - z(86), primary: true, theme: t) { [weak self] in
             self?.onAttach?()
         }
         attach.frame.origin = NSPoint(x: z(13), y: y)

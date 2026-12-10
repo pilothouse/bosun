@@ -44,6 +44,11 @@ final class GhosttySurfaceView: NSView {
     /// in `progressReport`/`commandFinished` so the dock stays free of C enums.
     var onActivity: ((TerminalBusySignal) -> Void)?
 
+    /// Invoked when the shell reports its working directory (OSC 7, sent by ghostty's shell
+    /// integration at startup, on every `cd`, and at every prompt); the dock uses it to find the
+    /// session's git branch. An absolute path; libghostty drops reports from non-local hosts.
+    var onPwd: ((String) -> Void)?
+
     /// Invoked when this surface becomes first responder — by a click or programmatically — so the
     /// dock can mark this pane the focused one in its tab (the focus ring + which pane a split/zoom
     /// targets + the window title). The single choke point for "this pane now has focus" (#68).
@@ -141,6 +146,7 @@ final class GhosttySurfaceView: NSView {
         onGotoTab = nil
         onBell = nil
         onActivity = nil
+        onPwd = nil
         onFocus = nil
     }
 
@@ -351,6 +357,12 @@ final class GhosttySurfaceView: NSView {
     /// COMMAND_FINISHED (OSC 133): a tracked shell command ended — the busy spinner's stop safety-net.
     func commandFinished() {
         onActivity?(.commandFinished)
+    }
+
+    /// PWD (OSC 7): the shell's working directory. Empty means unknown, so it's dropped.
+    func reportPwd(_ path: String) {
+        guard !path.isEmpty else { return }
+        onPwd?(path)
     }
 
     /// MOUSE_SHAPE: map the shapes we have native cursors for; everything else falls back to arrow.

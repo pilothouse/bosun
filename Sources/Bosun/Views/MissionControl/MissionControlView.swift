@@ -7,6 +7,10 @@ struct MissionSnapshot {
     let panes: [TerminalSession]
     let tiles: [MissionTile]
     let links: [UUID: String]
+    /// Why each linked pane is linked (pinned / branch / tab title), for the tile chip.
+    let linkReasons: [UUID: SessionLinkReason]
+    /// The item the focused session is pinned to, if any — the tracker card then offers "unpin".
+    let focusedPin: String?
     /// Each colored pane's connection color (#102); uncolored and local panes are absent.
     let colors: [UUID: ConnectionColor]
     let items: [Item]
@@ -41,7 +45,8 @@ final class MissionControlView: FlippedView {
     /// Session-only view state (not persisted).
     private var filter: MissionFilter = .all { didSet { needsLayout = true } }
     private var repoKey: String? { didSet { needsLayout = true } }
-    /// Links made with "attach focused session" (pane id → item key); they win over title auto-links.
+    /// Pins made with "attach focused session" (pane id → item key); they win over branch and title
+    /// links. Unpinning a pane lets it follow its branch again.
     private var manualLinks: [UUID: String] = [:]
     /// The tracker item selected here (item key `owner/name#n`).
     private var selectedItemKey: String?
@@ -232,9 +237,10 @@ final class MissionControlView: FlippedView {
         store.missionTracker = MissionTrackerStyle.stored(sender.representedObject as? String)
     }
 
+    /// Pin the focused session to the selected item, or unpin it when it's already pinned there.
     private func attachFocusedSession() {
         guard let pane = terminal.activePaneId, let key = selectedItemKey else { return }
-        manualLinks[pane] = key
+        manualLinks[pane] = manualLinks[pane] == key ? nil : key
         needsLayout = true
     }
 
@@ -341,10 +347,14 @@ final class MissionControlView: FlippedView {
         let items = store.visiblePRs + store.visibleIssues
         let refs = items.map { MissionItemRef(repo: $0.repo, number: $0.number) }
         var links: [UUID: String] = [:]
+        var reasons: [UUID: SessionLinkReason] = [:]
         let highlight = store.missionHighlightActivity
         let domainTiles = panes.map { pane -> MissionTile in
-            let link = SessionItemLink.resolve(manual: manualLinks[pane.id], title: pane.title, items: refs)
+            let resolved = SessionItemLink.resolve(manual: manualLinks[pane.id], branch: pane.branchLink,
+                                                   title: pane.title, items: refs)
+            let link = resolved?.key
             links[pane.id] = link
+            reasons[pane.id] = resolved?.reason
             // "Done" only exists while the highlight is on, so with it off every tile looks as before.
             return MissionTile(id: pane.id.uuidString, title: pane.title,
                                activity: MissionTilePolicy.activity(busy: pane.busy != .idle, bell: pane.hasBell,
@@ -359,7 +369,9 @@ final class MissionControlView: FlippedView {
         // A pane's `tint` is its connection's color, kept current by `syncConnectionTints`.
         let colors = Dictionary(panes.compactMap { pane in pane.tint.map { (pane.id, $0) } },
                                 uniquingKeysWith: { first, _ in first })
-        return MissionSnapshot(panes: panes, tiles: domainTiles, links: links, colors: colors, items: items,
+        return MissionSnapshot(panes: panes, tiles: domainTiles, links: links, linkReasons: reasons,
+                               focusedPin: terminal.activePaneId.flatMap { manualLinks[$0] },
+                               colors: colors, items: items,
                                visible: visible, focusedTitle: focusedTitle, highlightActivity: highlight,
                                highlightAttention: store.missionHighlightAttention)
     }
@@ -414,9 +426,11 @@ final class MissionControlView: FlippedView {
         for id in shown {
             guard let tile = tiles[id], let frame = frames[id], let domain = tilesById[id.uuidString] else { continue }
             let link = snap.links[id]
+            let reason = snap.linkReasons[id]
             tile.configure(MissionTileView.Content(
                 title: domain.title, activity: domain.activity,
-                linkLabel: link.map { "#" + ($0.split(separator: "#").last.map(String.init) ?? "") },
+                linkLabel: link.map { Self.linkLabel(key: $0, pinned: reason == .pinned) },
+                linkTooltip: reason.map(Self.linkTooltip),
                 repoLabel: store.missionGroupByRepo ? (domain.repoKey.map { $0.split(separator: "/").last.map(String.init) ?? $0 } ?? "unlinked") : nil,
                 highlighted: link != nil && link == selectedItemKey,
                 focused: id == focusedPane,
@@ -582,9 +596,46 @@ final class MissionControlView: FlippedView {
         DispatchQueue.main.async { [weak self] in self?.focusTile(id) }
     }
 
-    /// A tile header's right-click menu (#111): "Move to page ▸" with every page but its own. Only in
-    /// Grid with 2+ pages, and not while grouping by repo decides the order.
+    /// A tile header's right-click menu: "Unpin #N" when the session is pinned (it then follows its
+    /// branch again), and "Move to page ▸" (#111). Nil when neither applies.
     private func tileMenu(_ id: UUID) -> NSMenu? {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        if let key = manualLinks[id] {
+            let unpin = NSMenuItem(title: "Unpin " + Self.linkLabel(key: key, pinned: false),
+                                   action: #selector(unpinTile(_:)), keyEquivalent: "")
+            unpin.target = self
+            unpin.representedObject = id.uuidString
+            menu.addItem(unpin)
+        }
+        if let move = movePageItem(id) { menu.addItem(move) }
+        return menu.items.isEmpty ? nil : menu
+    }
+
+    @objc private func unpinTile(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let id = UUID(uuidString: raw) else { return }
+        manualLinks[id] = nil
+        needsLayout = true
+    }
+
+    /// `#108`, or `pin #108` when the user pinned the session to the item.
+    private static func linkLabel(key: String, pinned: Bool) -> String {
+        let number = "#" + (key.split(separator: "#").last.map(String.init) ?? "")
+        return pinned ? "pin " + number : number
+    }
+
+    /// Why a tile links to its item, shown on hover of its chip.
+    private static func linkTooltip(_ reason: SessionLinkReason) -> String {
+        switch reason {
+        case .pinned: return "pinned"
+        case .branch(let name): return "follows branch \(name)"
+        case .title: return "tab title"
+        }
+    }
+
+    /// "Move to page ▸" with every page but the tile's own. Only in Grid with 2+ pages, and not while
+    /// grouping by repo decides the order.
+    private func movePageItem(_ id: UUID) -> NSMenuItem? {
         guard store.missionView == .grid, !store.missionGroupByRepo, pageCount > 1,
               let index = visibleOrder.firstIndex(of: id) else { return nil }
         let own = MissionPagePolicy.page(ofIndex: index, perPage: perPage)
@@ -597,13 +648,10 @@ final class MissionControlView: FlippedView {
             item.isEnabled = page != own
             pages.addItem(item)
         }
-        let menu = NSMenu()
-        menu.autoenablesItems = false
         pages.autoenablesItems = false
         let move = NSMenuItem(title: "Move to page", action: nil, keyEquivalent: "")
         move.submenu = pages
-        menu.addItem(move)
-        return menu
+        return move
     }
 
     @objc private func pickMovePage(_ sender: NSMenuItem) {

@@ -59,6 +59,13 @@ final class TerminalSession {
     /// with reconnecting off.
     var exitStatusFile: URL?
 
+    /// The local shell's working directory as it last reported it (OSC 7); nil until it does, and
+    /// always nil for an SSH pane. Ephemeral, not persisted.
+    var cwd: String?
+    /// The issue/PR this pane's git branch links to (`SessionBranchLinker`), shown on its Mission
+    /// Control tile unless the user pinned another. Ephemeral, not persisted.
+    var branchLink: BranchLink?
+
     init(id: UUID = UUID(), view: NSView, title: String, dot: NSColor, origin: TabOrigin, lockTitle: Bool = false) {
         self.id = id
         self.view = view
@@ -176,6 +183,10 @@ final class TerminalContainerView: FlippedView {
     /// Fired when a pane opens or closes, or a pane's title / bell / busy state changes, so Mission
     /// Control can repaint its tiles. The dock's own strip repaints via `needsLayout` as before.
     var onSessionsChanged: (() -> Void)?
+    /// Fired when a local pane's shell reports its folder (every prompt, every `cd`) or its work goes
+    /// idle — the moments its git branch may have changed — so the branch linker re-checks that pane.
+    /// A Claude Code session never returns to a prompt, so going idle is its only such moment.
+    var onPaneSettled: ((UUID) -> Void)?
 
     /// While true, Mission Control has borrowed every pane surface into its tiles: `layout()` neither
     /// re-adds nor positions them. Turning it off hands them back — the next `layout()` re-adds each
@@ -546,10 +557,45 @@ final class TerminalContainerView: FlippedView {
         surface.onActivity = { [weak self] signal in
             DispatchQueue.main.async { self?.activityChanged(id: id, signal: signal) }
         }
+        // An SSH command's folder is on another host (ghostty already drops remote OSC 7 reports), so
+        // only local shells report one.
+        if !surface.waitsOnExit {
+            surface.onPwd = { [weak self] path in
+                self?.pwdReported(id: id, path: path)
+            }
+        }
         surface.onFocus = { [weak self] in
             self?.paneFocused(id: id)
         }
         return session
+    }
+
+    /// A local shell reported its folder. Recorded even when unchanged: it arrives at every prompt,
+    /// which is how a `git switch` in the same folder gets noticed.
+    private func pwdReported(id: UUID, path: String) {
+        guard let session = views[id] else { return }
+        session.cwd = path
+        onPaneSettled?(id)
+    }
+
+    /// The folder a pane's shell last reported, for the branch linker; nil for an SSH or closed pane.
+    func directory(ofPane id: UUID) -> String? {
+        views[id]?.cwd
+    }
+
+    /// Set a pane's branch link; Mission Control repaints only when it actually changed.
+    func setBranchLink(_ link: BranchLink?, forPane id: UUID) {
+        guard let session = views[id], session.branchLink != link else { return }
+        session.branchLink = link
+        onSessionsChanged?()
+    }
+
+    /// Drop every pane's branch link (sign-out).
+    func clearBranchLinks() {
+        let linked = views.values.filter { $0.branchLink != nil }
+        guard !linked.isEmpty else { return }
+        linked.forEach { $0.branchLink = nil }
+        onSessionsChanged?()
     }
 
     /// A surface rang the bell / posted a notification. Flag the tab only when it's in the
@@ -644,6 +690,7 @@ final class TerminalContainerView: FlippedView {
                                                  timedOut: timedOut)
         session.busy = new
         onSessionsChanged?()
+        if new == .idle { onPaneSettled?(id) }   // a turn ended — it may have switched branches
         session.busyDebounce?.cancel(); session.busyDebounce = nil
         session.busyShown = false
 

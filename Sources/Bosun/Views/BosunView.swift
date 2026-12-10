@@ -191,7 +191,7 @@ final class BosunView: NSView {
     override var isFlipped: Bool { true }
 
     init(store: Store, ghostty: GhosttyApp, connections: ConnectionServices,
-         auth: GitHubAuthController, data: GitHubDataController) {
+         auth: GitHubAuthController, data: GitHubDataController, branchLinker: SessionBranchLinker?) {
         self.store = store
         self.ghostty = ghostty
         self.connections = connections
@@ -266,6 +266,9 @@ final class BosunView: NSView {
             self?.missionControl.needsLayout = true   // the focus ring follows the active pane
         }
         center.terminal.onSessionsChanged = { [weak self] in self?.missionControl.needsLayout = true }
+        // Branch links (Mission Control): the linker re-checks a pane whenever it settles.
+        branchLinker?.terminals = center.terminal
+        center.terminal.onPaneSettled = { [weak branchLinker] id in branchLinker?.paneSettled(id) }
 
         store.observe { [weak self] in self?.onChange() }
         applyTheme()

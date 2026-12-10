@@ -32,6 +32,8 @@ final class MissionTileView: FlippedView {
         let title: String
         let activity: MissionTileActivity
         let linkLabel: String?
+        /// Why the session is linked ("follows branch …", "pinned", "tab title"), on hover of the chip.
+        let linkTooltip: String?
         /// The linked repo's name, shown when tiles are grouped by repo.
         let repoLabel: String?
         /// The tile's session is linked to the tracker's selected item.
@@ -289,6 +291,8 @@ final class MissionTileView: FlippedView {
             let l = label(link, font, t.accent, align: .center)
             l.sizeToFit()
             l.frame = NSRect(x: 0, y: (chipH - l.frame.height) / 2, width: w, height: l.frame.height)
+            chip.toolTip = content.linkTooltip
+            l.toolTip = content.linkTooltip
             chip.addSubview(l)
             header.addSubview(chip)
             trailing -= w + z(6)
