@@ -27,6 +27,33 @@ final class GitHubBranchLookupTests: XCTestCase {
             isOpenByNumber: [482: true, 7: false]))
     }
 
+    // The next two use a live github.com response, verbatim: asked for apple/swift-markdown, GitHub
+    // answered for the repo's new home, and nulled the alias for a number that doesn't exist.
+
+    func testTransferredRepoAnswersWithItsCurrentNameWithOwner() async throws {
+        StubURLProtocol.handler = { (self.ok($0), try fixture("branch-lookup-transferred")) }
+
+        let lookup = try await makeClient().lookUpBranch(owner: "apple", repo: "swift-markdown",
+                                                         branch: "fix/261-tables", numbers: [261, 99999])
+
+        XCTAssertEqual(lookup.repo, "swiftlang/swift-markdown",
+                       "item keys must use the repo GitHub returned, not the one the remote URL named")
+    }
+
+    func testMissingNumberKeepsTheRestOfTheAnswer() async throws {
+        // A null alias comes with a top-level `errors` entry; `data` is still the answer.
+        StubURLProtocol.handler = { (self.ok($0), try fixture("branch-lookup-transferred")) }
+
+        let lookup = try await makeClient().lookUpBranch(owner: "apple", repo: "swift-markdown",
+                                                         branch: "fix/261-tables", numbers: [261, 99999])
+
+        XCTAssertEqual(lookup, BranchLookup(
+            repo: "swiftlang/swift-markdown",
+            defaultBranch: "main",
+            headPullRequests: [BranchHeadPullRequest(number: 261, isCrossRepository: false)],
+            isOpenByNumber: [261: true]))
+    }
+
     func testSendsOneQueryWithBranchAndNumbersAsVariables() async throws {
         let captured = RequestBox()
         StubURLProtocol.handler = { request in

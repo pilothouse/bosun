@@ -81,6 +81,22 @@ final class ResolveBranchLinkUseCaseTests: XCTestCase {
         XCTAssertEqual(calls, [LookupCall(owner: "Acme", repo: "API", branch: "feat/avatars-108", numbers: [108])])
     }
 
+    func testTransferredRepoLinksUnderItsCurrentName() async {
+        // The checkout's origin still names the old owner; GitHub answers for the repo's new home.
+        let git = FakeGit(GitWorkspace(branch: "fix/261-tables",
+                                       originURL: "https://github.com/apple/swift-markdown.git"))
+        let gitHub = FakeLookup(BranchLookup(repo: "swiftlang/swift-markdown", defaultBranch: "main",
+                                             headPullRequests: [BranchHeadPullRequest(number: 261,
+                                                                                      isCrossRepository: false)],
+                                             isOpenByNumber: [261: true]))
+
+        let link = await makeUseCase(git: git, gitHub: gitHub, clock: Clock())(directory: "/src/swift-markdown")
+
+        XCTAssertEqual(link?.item.key, "swiftlang/swift-markdown#261")
+        let asked = await gitHub.calls.map { "\($0.owner)/\($0.repo)" }
+        XCTAssertEqual(asked, ["apple/swift-markdown"], "GitHub is asked with the remote's name; it resolves the move")
+    }
+
     func testNumberInBranchLinksTheOpenIssue() async {
         let resolve = makeUseCase(git: FakeGit(avatars), gitHub: FakeLookup(lookup(open: [108: true])), clock: Clock())
         let link = await resolve(directory: "/src/api")
