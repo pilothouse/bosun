@@ -6,11 +6,12 @@
 # For each theme it launches the app in UI-test mode (BOSUN_UI_TEST=1) into Mission Control (2×2 grid,
 # missionTracker "list" = the Owners sidebar), which loads the offline seed (`UITestOwnersFixtures`:
 # viewer deckhand), and checks through the accessibility tree and real pixels:
-#   1. the header and chips: "OWNERS", All 8 · Your move 2 · Ready 5 · Blocked 2 · Waiting 1, and the
-#      status bar's "· 5 ready · 2 blocked · 1 waiting";
-#   2. the pills: your move, blocked by #480, frees 1, waiting 4d, 1/3 done, blocked by #306;
-#   3. folds: #468 sits one fold (20pt) in under its blocker #480, #306 under its epic #305; a ghost
-#      row ("… sits under …") when the seed has a cross-repo fold (it doesn't yet: SKIP is printed);
+#   1. the header and chips: "OWNERS", All 9 · Your move 2 · Ready 5 · Blocked 3 · Waiting 1, and the
+#      status bar's "· 5 ready · 3 blocked · 1 waiting";
+#   2. the pills: your move, blocked by #480, blocked by #468, frees 1, waiting 4d, 1/3 done,
+#      blocked by #306;
+#   3. folds: #468 sits one fold (20pt) in under its blocker #480, #306 under its epic #305; atlas-web
+#      shows the ghost row "#91 sits under atlas-api#468" (#91 folds under #468 in atlas-api);
 #   4. the Blocked chip narrows the list to the blocked items, All brings the rest back; Esc then
 #      gives the keyboard back to the tiles;
 #   5. tile emphasis: a tab whose folder is harborworks/atlas-api#468 links to #468 (its tile shows the
@@ -241,20 +242,20 @@ for THEME in $THEMES; do
 
   # 1. Header, chips, status bar.
   has_text "OWNERS" || fail "no OWNERS heading"
-  for pair in "All:8" "Your move:2" "Ready:5" "Blocked:2" "Waiting:1"; do
+  for pair in "All:9" "Your move:2" "Ready:5" "Blocked:3" "Waiting:1"; do
     chip="${pair%%:*}"; want="${pair##*:}"
     got="$(chip_count "$chip")"
     [ "$got" = "$want" ] || fail "chip '$chip' should count $want, reads '$got'"
   done
-  case "$(status)" in *" · 5 ready · 2 blocked · 1 waiting") ;; *) fail "status bar should end with the Owners counts: '$(status)'" ;; esac
-  echo "✓ [$THEME] header, chips (All 8 · Your move 2 · Ready 5 · Blocked 2 · Waiting 1), status counts"
+  case "$(status)" in *" · 5 ready · 3 blocked · 1 waiting") ;; *) fail "status bar should end with the Owners counts: '$(status)'" ;; esac
+  echo "✓ [$THEME] header, chips (All 9 · Your move 2 · Ready 5 · Blocked 3 · Waiting 1), status counts"
 
   # 2. Pills.
-  for pill in "your move" "blocked by #480" "frees 1" "waiting 4d" "1/3 done" "blocked by #306"; do
+  for pill in "your move" "blocked by #480" "blocked by #468" "frees 1" "waiting 4d" "1/3 done" "blocked by #306"; do
     list_has "$pill" || fail "no '$pill' pill in the list"
   done
   screencapture -x -o -R"$WX,$WY,$WW,$WH" "$REPO/.build/owners-verify-$THEME-list.png"
-  echo "✓ [$THEME] pills: your move, blocked by #480, frees 1, waiting 4d, 1/3 done, blocked by #306"
+  echo "✓ [$THEME] pills: your move, blocked by #480 / #468 / #306, frees 1, waiting 4d, 1/3 done"
 
   # 3. Folds (one fold = 20pt in) and ghost rows.
   for pair in "#480:#468" "#305:#306"; do
@@ -264,19 +265,15 @@ for THEME in $THEMES; do
     d=$((cx - hx))
     [ "$d" -ge 17 ] && [ "$d" -le 23 ] || fail "$child should sit one fold (20pt) in under $host, offset is $d"
   done
-  GHOST="$(list_texts | cut -d'|' -f1 | grep -F ' sits under ' | head -1 || true)"
-  if [ -n "$GHOST" ]; then
-    echo "✓ [$THEME] folds: #468 under #480, #306 under #305; ghost row '$GHOST'"
-  else
-    echo "✓ [$THEME] folds: #468 under #480, #306 under #305"
-    echo "  SKIP [$THEME] ghost row: the seed has no cross-repo fold (add atlas-web#91 blocked by atlas-api#468)"
-  fi
+  list_has "#91 sits under atlas-api#468" || fail "atlas-web should show the ghost row '#91 sits under atlas-api#468'"
+  echo "✓ [$THEME] folds: #468 under #480, #306 under #305; ghost row '#91 sits under atlas-api#468'"
 
   # 4. The Blocked chip narrows the list; All brings it back.
   read -r BX BY <<<"$(center_of texts "Blocked")"
   click 1 "$BX" "$BY"
-  expect "the Blocked chip should leave #468 and #307 only" list_has "#307"
+  expect "the Blocked chip should leave #468, #91 and #307 only" list_has "#307"
   list_has "#468" || fail "Blocked: #468 missing"
+  list_has "#91" || fail "Blocked: #91 missing"
   list_has "#482" && fail "Blocked: #482 (your move) should be filtered out"
   read -r AX AY <<<"$(center_of texts "All")"
   click 1 "$AX" "$AY"

@@ -6,8 +6,8 @@ import Foundation
 //
 // Inert unless `CompositionRoot.appMode == .uiTest`. Feeds the Owners sidebar through the real
 // `LoadOwnersUseCase` with items that show every state: your move (red CI on your PR, a review
-// request), blocked with its blocker on the board, waiting and stale, an epic with sub-issues, and
-// plain ready work. Names, titles and the viewer (`UITestFixtures.login`) match the classic seed in
+// request), blocked with its blocker on the board (also from another repo, for a ghost row), waiting
+// and stale, an epic with sub-issues, and plain ready work. Names, titles and the viewer (`UITestFixtures.login`) match the classic seed in
 // `UITestSupport.swift`, so a tile and its card say the same thing.
 
 /// The seed items. Dates count back from the start of today (like `UITestFixtures`), so "waiting
@@ -40,6 +40,7 @@ enum UITestOwnersFixtures {
     private static let workerOOM = "Worker OOMs on dispatch runs over ~50k log lines"
     private static let quietMode = "Add a quiet mode to the CLI"
     private static let quietFlag = "Parse a --quiet flag"
+    private static let logTail = "Show the dispatch log tail on the run page"
 
     static let items: [OwnerItem] = [
         // Your move: your PR with red CI, which closes #468.
@@ -59,13 +60,19 @@ enum UITestOwnersFixtures {
         OwnerItem(nodeID: nodeID(atlasAPI, 468), repo: atlasAPI, number: 468, kind: .issue,
                   title: streamLogsIssue, url: url(atlasAPI, .issue, 468),
                   createdAt: hoursAgo(240), updatedAt: hoursAgo(20), author: viewer,
-                  blockedBy: [ref(atlasAPI, 480, workerOOM)],
+                  blockedBy: [ref(atlasAPI, 480, workerOOM)], blocking: [ref(atlasWeb, 91, logTail)],
                   closes: [ref(atlasAPI, 482, streamLogsPR)], matches: [.authoredIssues]),
         // Ready, and closing it frees #468.
         OwnerItem(nodeID: nodeID(atlasAPI, 480), repo: atlasAPI, number: 480, kind: .issue,
                   title: workerOOM, url: url(atlasAPI, .issue, 480),
                   createdAt: hoursAgo(72), updatedAt: hoursAgo(30), author: "ravi-n",
                   blocking: [ref(atlasAPI, 468, streamLogsIssue)], matches: [.assignedIssues]),
+        // Blocked from another repo: the run page waits on the log streaming in atlas-api#468, so it
+        // folds under #468 there and its own repo shows a ghost row ("#91 sits under atlas-api#468").
+        OwnerItem(nodeID: nodeID(atlasWeb, 91), repo: atlasWeb, number: 91, kind: .issue,
+                  title: logTail, url: url(atlasWeb, .issue, 91),
+                  createdAt: hoursAgo(50), updatedAt: hoursAgo(22), author: viewer,
+                  blockedBy: [ref(atlasAPI, 468, streamLogsIssue)], matches: [.authoredIssues]),
         // Waiting (stale): you replied last four days ago, after mira-q asked.
         OwnerItem(nodeID: nodeID(atlasWeb, 88), repo: atlasWeb, number: 88, kind: .issue,
                   title: "Billing page copy", url: url(atlasWeb, .issue, 88),
