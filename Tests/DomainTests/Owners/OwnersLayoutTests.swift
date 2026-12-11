@@ -39,6 +39,27 @@ final class OwnersLayoutTests: XCTestCase {
         XCTAssertEqual(layout["acme/web"], [.ghost(key: "acme/web#91", hostKey: "acme/api#468")])
     }
 
+    func testItemDrawnInItsOwnRepoThroughAnotherRepoGetsNoGhost() {
+        // G (repo a) blocks H (repo b) blocks X (repo a): the whole chain draws in a, under G.
+        let root = ownerItem("acme/a#1")
+        let middle = ownerItem("acme/b#2", blockedBy: [ref("acme/a#1")])
+        let leaf = ownerItem("acme/a#3", blockedBy: [ref("acme/b#2")])
+        let layout = rows([root, middle, leaf])
+        XCTAssertEqual(layout["acme/a"], [.item(key: "acme/a#1", depth: 0), .item(key: "acme/b#2", depth: 1),
+                                          .item(key: "acme/a#3", depth: 2)])
+        XCTAssertEqual(layout["acme/b"], [.ghost(key: "acme/b#2", hostKey: "acme/a#1")])
+    }
+
+    func testGhostNamesTheImmediateHostWhenTheFoldRootIsElsewhere() {
+        // Y (repo b) sits under H (repo b), which sits under G in repo a: Y draws in a, so b gets a ghost.
+        let root = ownerItem("acme/a#1")
+        let middle = ownerItem("acme/b#2", blockedBy: [ref("acme/a#1")])
+        let leaf = ownerItem("acme/b#4", blockedBy: [ref("acme/b#2")])
+        XCTAssertEqual(rows([root, middle, leaf])["acme/b"], [
+            .ghost(key: "acme/b#2", hostKey: "acme/a#1"), .ghost(key: "acme/b#4", hostKey: "acme/b#2")
+        ])
+    }
+
     func testBlockerOfAnotherOwnerDoesNotHostAFold() {
         let host = ownerItem("other/api#1")
         let blocked = ownerItem("acme/api#2", blockedBy: [ref("other/api#1")])
