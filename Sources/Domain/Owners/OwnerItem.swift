@@ -132,6 +132,11 @@ public struct OwnerItem: Sendable, Equatable {
 
     /// An issue with at least one sub-issue. It is tracked through its sub-issues, never on its own.
     public var isEpic: Bool { kind == .issue && (subIssues?.total ?? 0) > 0 }
+
+    /// This item as another item points at it. Open, as every item the "Mine" searches return is.
+    public var ref: OwnerItemRef {
+        OwnerItemRef(nodeID: nodeID, repo: repo, number: number, title: title, isOpen: true)
+    }
 }
 
 /// A terminal session linked to an Owners item, and whether it rang the bell for input.
