@@ -18,9 +18,14 @@
 #      "#468" chip and a "blocked by #480" pill). Selecting the #468 card outlines that tile in accent
 #      and dims the other one; selecting #480 instead marks it related (dashed);
 #   6. ↑ / ↓ move the selection between #480 and #468 (the detail's sentence follows);
-#   7. a click on the #468 tile's header selects its card.
-# Screenshots land in .build/owners-verify-<theme>-{list,selected,related}.png — read them to judge the
-# look next to the demo.
+#   7. a click on the #468 tile's header selects its card;
+#   8. blocker edits (Stage 5) through the panel: adding atlas-web#88 as a blocker of #480 works at once
+#      (Blocked 4 · Ready 4, #480 folds under #88 with a ghost row in atlas-api, one more "frees 1");
+#   9. adding #480 as a blocker of #88 is refused with the loop message and changes nothing;
+#  10. the × on #468's "#480" blocker removes it (Blocked 3 · Ready 5);
+#  11. a forced reload (titlebar ⟳) reads the edits back from the fake: both sides still show.
+# Screenshots land in .build/owners-verify-<theme>-{list,selected,related,edit,loop}.png — read them to
+# judge the look next to the demo.
 #
 # Pixel checks are RELATIVE (a tile before vs after, linked vs unlinked), never exact hex.
 #
@@ -185,8 +190,32 @@ status() { texts | cut -d'|' -f1 | grep -E '^(Sessions? |Focus · session )' | h
 center_of() { "$1" | awk -F'|' -v l="$2" '$1==l{print int($2+$4/2), int($3+$5/2); exit}'; }
 x_of() { list_texts | awk -F'|' -v l="$1" '$1==l{print $2; exit}'; }
 
+# last_center_of <label> — "x y" centre of the LAST list label exactly <label> (a detail's relation row
+# comes after the card with the same key).
+last_center_of() { list_texts | awk -F'|' -v l="$1" '$1==l{c=int($2+$4/2) " " int($3+$5/2)} END{if (c) print c}'; }
+# label_count <label> — how many list labels read exactly <label>.
+label_count() { list_texts | cut -d'|' -f1 | grep -cxF "$1" || true; }
+# close_on_row <y> — "x y" centre of the list's "×" on the row whose centre is <y> (a blocker's ×).
+close_on_row() {
+  list_texts | awk -F'|' -v y="$1" '$1=="×"{c=int($3+$5/2); d=c-y; if (d<0) d=-d; if (d<=6) {print int($2+$4/2), c; exit}}'
+}
+# add_blocker <type-select prefix> — pick the candidate in the selected item's popup, then "Add blocker".
+# The popup has no label; it fills the row left of the button, so aim 40pt left of the button.
+add_blocker() {
+  local bx by ax ay
+  read -r bx by <<<"$(list_texts | awk -F'|' '$1=="Add blocker"{print int($2), int($3+$5/2); exit}')"
+  [ -n "${bx:-}" ] || fail "no 'Add blocker' control in the selected item's detail"
+  click 1 "$((bx - 40))" "$by"
+  key "keystroke \"$1\""; pause 0.4
+  key 'key code 36'; pause 1.0
+  read -r ax ay <<<"$(center_of list_texts "Add blocker")"
+  click 1 "$ax" "$ay"
+}
+
 # chip_count <label> — the count label right after the chip's label (they are separate labels).
 chip_count() { texts | cut -d'|' -f1 | awk -v l="$1" 'found{print; exit} $0==l{found=1}'; }
+# chip_is <label> <n> — the chip counts n (a command, so `expect` re-reads it on every try).
+chip_is() { [ "$(chip_count "$1")" = "$2" ]; }
 
 # tiles — "minX headerMidY title" per tile (see lib/ax.sh: the title is the label right after "×").
 tiles() {
@@ -328,6 +357,57 @@ for THEME in $THEMES; do
   click 1 "$((HX + MC_TILE_TITLE_X + 24))" "$HY"
   expect "clicking the #468 tile should select its card ('Held by #480')" list_contains "Held by #480"
   echo "✓ [$THEME] a tile click selects its card"
+
+  # 8. Add atlas-web#88 as a blocker of #480: the panel shows it at once, then the fake confirms it.
+  FREES_BEFORE="$(label_count "frees 1")"
+  read -r CX CY <<<"$(center_of list_texts "#480")"
+  click 1 "$CX" "$CY"
+  expect "#480's detail should open ('Closing it frees 1 item')" list_contains "Closing it frees 1 item"
+  add_blocker "atlas-web#88"
+  expect "adding #88 should say '#480 is now blocked by atlas-web#88.'" list_has "#480 is now blocked by atlas-web#88."
+  expect "after the add, the Blocked chip should count 4, reads '$(chip_count Blocked)'" chip_is Blocked 4
+  [ "$(chip_count Ready)" = 4 ] || fail "after the add, the Ready chip should count 4, reads '$(chip_count Ready)'"
+  list_has "#480 sits under atlas-web#88" || fail "atlas-api should show the ghost row '#480 sits under atlas-web#88'"
+  list_has "blocked by #88" || fail "#480 (now under #88 in atlas-web) should read 'blocked by #88'"
+  FREES_AFTER="$(label_count "frees 1")"
+  [ "$FREES_AFTER" = "$((FREES_BEFORE + 1))" ] || fail "#88 should gain a 'frees 1' pill ($FREES_BEFORE → $FREES_AFTER)"
+  screencapture -x -o -R"$WX,$WY,$WW,$WH" "$REPO/.build/owners-verify-$THEME-edit.png"
+  echo "✓ [$THEME] add #88 → #480: Blocked 4 · Ready 4, ghost row, 'blocked by #88', frees $FREES_BEFORE → $FREES_AFTER"
+
+  # 9. #480 as a blocker of #88 would close a loop: refused, nothing changes.
+  read -r CX CY <<<"$(center_of list_texts "#88")"
+  click 1 "$CX" "$CY"
+  expect "#88's detail should open ('you replied last')" list_contains "you replied last"
+  add_blocker "atlas-api#480"
+  expect "the loop should be refused ('That would make a loop: atlas-api#480 already waits on #88.')" \
+    list_has "That would make a loop: atlas-api#480 already waits on #88."
+  [ "$(chip_count Blocked)" = 4 ] || fail "a refused edit should change nothing: Blocked reads '$(chip_count Blocked)'"
+  screencapture -x -o -R"$WX,$WY,$WW,$WH" "$REPO/.build/owners-verify-$THEME-loop.png"
+  echo "✓ [$THEME] #480 → #88 refused as a loop, nothing changed"
+
+  # 10. Remove #480 from #468 with the × on its "Blocked by" row (#468 now sits in atlas-web, so its keys
+  #     read "atlas-api#…").
+  read -r CX CY <<<"$(center_of list_texts "atlas-api#468")"
+  [ -n "${CX:-}" ] || fail "no atlas-api#468 card under #480"
+  click 1 "$CX" "$CY"
+  expect "#468's detail should open ('Held by')" list_contains "Held by"
+  read -r _ RY <<<"$(last_center_of "atlas-api#480")"
+  read -r XX XY <<<"$(close_on_row "${RY:-0}")"
+  [ -n "${XX:-}" ] || fail "no × on #468's '#480' blocker row"
+  click 1 "$XX" "$XY"
+  expect "removing should say '#480 no longer blocks #468.'" list_has "#480 no longer blocks #468."
+  expect "after the removal, the Blocked chip should count 3, reads '$(chip_count Blocked)'" chip_is Blocked 3
+  [ "$(chip_count Ready)" = 5 ] || fail "after the removal, the Ready chip should count 5, reads '$(chip_count Ready)'"
+  echo "✓ [$THEME] × removes #480 from #468: Blocked 3 · Ready 5"
+
+  # 11. A forced reload reads the edits back: #480 still under #88 (both sides), #468 free.
+  click 1 "$((WX + WW - TITLEBAR_REFRESH_FROM_RIGHT))" "$((WY + TITLEBAR_MID_Y))"
+  pause 2.0
+  [ "$(chip_count Blocked)" = 3 ] || fail "after ⟳, Blocked should still count 3, reads '$(chip_count Blocked)'"
+  [ "$(chip_count Ready)" = 5 ] || fail "after ⟳, Ready should still count 5, reads '$(chip_count Ready)'"
+  list_has "#480 sits under atlas-web#88" || fail "after ⟳, #480 should still sit under atlas-web#88"
+  list_has "blocked by #88" || fail "after ⟳, #480 should still read 'blocked by #88'"
+  echo "✓ [$THEME] forced reload keeps both sides of the edits"
 done
 
-echo "PASS: Owners sidebar (chips, pills, folds, filter, tile emphasis, ↑/↓, tile → card) in: $THEMES"
+echo "PASS: Owners sidebar (chips, pills, folds, filter, tile emphasis, ↑/↓, tile → card, blocker edits) in: $THEMES"

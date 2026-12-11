@@ -61,6 +61,11 @@ MC_BAR_DENSE_LEFT_OF_ALL=29
 MC_BAR_PAGE_CHIP_W=28
 MC_BAR_BUTTON_GAP=2
 
+# The title bar (TitlebarView, 34pt at 100 % zoom): the ⟳ refresh icon's centre sits this far left of
+# the window's right edge, on the bar's middle line. It has no label to find it by.
+TITLEBAR_REFRESH_FROM_RIGHT=145
+TITLEBAR_MID_Y=17
+
 # ax_texts <pid> — every rendered label in the main window, one per line.
 ax_texts() {
   osascript <<OSA 2>/dev/null || true
