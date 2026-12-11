@@ -53,6 +53,21 @@ struct GitHubAuthServices {
     /// Load the viewer's open issues/PRs for the Owners sidebar (Mission Control). Shares `api`'s
     /// client in `.normal`; reads the offline seed in `.uiTest`; nil in `.perfSeed`.
     let owners: LoadOwnersUseCase?
+    /// Add / remove "blocked by" from the Owners panel; patches `owners`' list after each write. Same
+    /// client (or fake) as `owners`; nil in `.perfSeed`.
+    let blockers: EditBlockersUseCase?
+}
+
+/// The Owners sidebar's use cases, built from one API so the blocker edits write through the same
+/// client (or fake) the loader reads, and patch that loader's list.
+struct OwnersServices {
+    let load: LoadOwnersUseCase
+    let blockers: EditBlockersUseCase
+
+    static func make<API: GitHubMineSearch & GitHubBlockerEditing>(_ api: API) -> OwnersServices {
+        let load = LoadOwnersUseCase(search: api)
+        return OwnersServices(load: load, blockers: EditBlockersUseCase(editing: api, search: api, owners: load))
+    }
 }
 
 /// The one place allowed to choose concrete adapters and wire them into use cases.
@@ -126,14 +141,15 @@ enum CompositionRoot {
             return assembleAuthServices(tokenStore: tokenStore, api: client,
                                         cache: JSONFileGitHubCacheStore(url: JSONFileGitHubCacheStore.defaultURL()),
                                         branchLink: ResolveBranchLinkUseCase(git: GitCLIReader(), gitHub: client),
-                                        owners: LoadOwnersUseCase(search: client))
+                                        owners: .make(client))
         case .uiTest:
             // Fully offline: an in-memory token (Keychain never read), a stateful fake client shared by
             // reads and writes so mutations persist, and a cache pre-seeded from the same fixtures.
             let fake = FakeGitHubAPI()
+            // One stateful Owners fake serves reads and blocker writes, so an edit shows on the next read.
             return assembleAuthServices(tokenStore: StaticTokenStore(token: offlineTestToken),
                                         api: fake, cache: InMemoryGitHubCacheStore(), branchLink: nil,
-                                        owners: LoadOwnersUseCase(search: FakeOwnersAPI()))
+                                        owners: .make(FakeOwnersAPI()))
         case .perfSeed:
             // Perf profiling loads the heavy on-disk cache and never fetches (see `loadFromCacheForPerf`).
             // The live client is present but unused; the in-memory token keeps it Keychain-safe too.
@@ -151,7 +167,7 @@ enum CompositionRoot {
     private static func assembleAuthServices(tokenStore: GitHubTokenStore, api: GitHubAPI,
                                              cache: GitHubCacheStore,
                                              branchLink: ResolveBranchLinkUseCase?,
-                                             owners: LoadOwnersUseCase?) -> GitHubAuthServices {
+                                             owners: OwnersServices?) -> GitHubAuthServices {
         let auth = GitHubDeviceAuthClient(clientId: githubClientID(), scope: oauthScopes)
         return GitHubAuthServices(
             tokenStore: tokenStore,
@@ -166,7 +182,8 @@ enum CompositionRoot {
             editItem: EditItemUseCase(api: api),
             manageReviewers: ManageReviewersUseCase(api: api),
             branchLink: branchLink,
-            owners: owners
+            owners: owners?.load,
+            blockers: owners?.blockers
         )
     }
 
