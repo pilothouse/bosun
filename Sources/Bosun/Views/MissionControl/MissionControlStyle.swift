@@ -141,15 +141,19 @@ final class RingSpinnerView: NSView {
     }
 
     /// (Re)start the turn whenever the view lands in a window; a removed layer drops its animation.
+    /// The turn is phase-locked to the clock: a tile header rebuilds on every title tick and makes a new
+    /// ring, which must pick up where the old one was rather than jump back to 0 (it would never turn).
     private func spin() {
         ring.removeAnimation(forKey: Self.spinKey)
         guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let period: CFTimeInterval = 1
         let turn = CABasicAnimation(keyPath: "transform.rotation.z")
         turn.fromValue = 0
         turn.toValue = -2 * CGFloat.pi
-        turn.duration = 1
+        turn.duration = period
         turn.repeatCount = .infinity
         turn.isRemovedOnCompletion = false
+        turn.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: period)
         ring.add(turn, forKey: Self.spinKey)
     }
 }
