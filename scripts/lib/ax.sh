@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 #
-# ax.sh — accessibility helpers shared by the GUI verification scripts
-# (scripts/ui-verify.sh, scripts/duplicate-verify.sh). Source it; don't execute it.
+# ax.sh — accessibility helpers and Mission Control geometry shared by the GUI verification scripts
+# (ui-verify.sh, duplicate-verify.sh, color-verify.sh and the Mission Control *-verify.sh scripts).
+# Source it; don't execute it.
 #
 # Bosun draws its UI over Metal, and two properties of the resulting accessibility tree are
 # non-obvious enough to be worth stating once, here, instead of rediscovering them per script:
@@ -25,6 +26,19 @@
 # mid-loop, `position`, `size` and `value` can come from different labels. reconnect-verify.sh got
 # "Close" paired with the "Retry now" pill's position (the pill hides while an attempt runs) and
 # clicked Retry instead. The snapshot is one Apple event, so it is also much faster.
+
+# ── Mission Control geometry ────────────────────────────────────────────────────────────────────────
+# Offsets in points at 100 % zoom, mirrored from the views. The scripts find a control through the
+# accessibility tree, then aim at a point a fixed distance from it; keeping those distances here, in one
+# place, keeps the scripts in step when a view's layout changes.
+
+# The bar (MissionBarView): the ▾ preset button's centre sits this far left of the "All N" filter pill's
+# left edge (12pt group gap + half of the 34pt button).
+MC_BAR_DENSE_LEFT_OF_ALL=29
+# While a tile is dragged, numbered page chips sit right before the "›" pill: this wide (one-digit
+# pages), with this gap between buttons.
+MC_BAR_PAGE_CHIP_W=28
+MC_BAR_BUTTON_GAP=2
 
 # ax_texts <pid> — every rendered label in the main window, one per line.
 ax_texts() {

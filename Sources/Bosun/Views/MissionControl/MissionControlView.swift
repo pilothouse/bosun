@@ -261,7 +261,7 @@ final class MissionControlView: FlippedView {
         layer?.backgroundColor = t.win.cgColor
         let snap = makeSnapshot()
         let view = store.missionView
-        let barH = z(36), statusH = z(24)
+        let barH = z(40), statusH = z(28), bannerH = z(32)
         bar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barH)
         status.frame = NSRect(x: 0, y: bounds.height - statusH, width: bounds.width, height: statusH)
         var area = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH - statusH))
@@ -269,10 +269,10 @@ final class MissionControlView: FlippedView {
         let attention = snap.tiles.filter { $0.activity == .attention }
         banner.isHidden = attention.isEmpty
         if !attention.isEmpty {
-            banner.frame = NSRect(x: area.minX, y: area.minY, width: area.width, height: z(30))
+            banner.frame = NSRect(x: area.minX, y: area.minY, width: area.width, height: bannerH)
             banner.update(tiles: attention, theme: t)
-            area.origin.y += z(30)
-            area.size.height -= z(30)
+            area.origin.y += bannerH
+            area.size.height -= bannerH
         }
         let trackerStyle = store.missionTracker
         tracker.isHidden = trackerStyle != .list
@@ -310,8 +310,8 @@ final class MissionControlView: FlippedView {
                                         themeKey: t.key, scale: uiScale), theme: t)
         status.update(position: positionText(snap, page: page, pageCount: pageCount, hero: hero),
                       hints: view == .grid
-                          ? "⌃⌘←→ tile   ⌃⌘↑↓ page   ⌃⌘= − tiles   double-click header focus   ⌃⌘T tracker   ⌃⌘M classic"
-                          : "⌃⌘←→ session   ⌃⌘1 / double-click header grid   ⌃⌘T tracker   ⌃⌘M classic",
+                          ? "⌃⌘←→ tile · ⌃⌘↑↓ page · ⌃⌘= − tiles · double-click header focus · ⌃⌘T tracker · ⌃⌘M classic"
+                          : "⌃⌘←→ session · ⌃⌘1 / double-click header grid · ⌃⌘T tracker · ⌃⌘M classic",
                       theme: t)
         ensureKeyboardFocus()
     }
