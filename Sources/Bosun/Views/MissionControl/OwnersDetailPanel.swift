@@ -88,7 +88,11 @@ final class OwnersDetailPanel: FlippedView {
         sessionsSection()
         if let blockedBy = spec.blockedBy { blockedBySection(blockedBy) }
         if let blocks = spec.blocks {
-            section("Blocks", count: blocks.count, rows: blocks, none: "It blocks nothing.")
+            heading("Blocks", count: spec.blocksCount)
+            if spec.blocksCount == 0 { note("It blocks nothing.") }
+            for row in blocks { place(relationRow(row, remove: nil), x: -z(4), gapAfter: z(2)) }
+            moreOnGitHub(spec.unlistedBlocked)
+            endSection()
         }
         if let sub = spec.subIssues { subIssuesSection(sub) }
         if let parent = spec.partOf { section("Part of", count: nil, rows: [parent], none: "") }
@@ -179,14 +183,17 @@ final class OwnersDetailPanel: FlippedView {
         endSection()
     }
 
+    /// The count is GitHub's (`blockerCount`); blockers it counts but didn't send show as "N more on
+    /// GitHub" under the rows.
     private func blockedBySection(_ rows: [OwnersRelationRowSpec]) {
-        heading("Blocked by", count: rows.count)
-        if rows.isEmpty { note("Nothing blocks it.") }
+        heading("Blocked by", count: spec.blockerCount)
+        if spec.blockerCount == 0 { note("Nothing blocks it.") }
         let target = spec.key
         let remove: ((String) -> Void)? = spec.canEditBlockers ? { [actions] blocker in
             actions.removeBlocker(blocker, target)
         } : nil
         for row in rows { place(relationRow(row, remove: remove), x: -z(4), gapAfter: z(2)) }
+        moreOnGitHub(spec.unlistedBlockers)
         if let form = spec.blockerForm {
             y += z(2)
             place(addBlockerRow(form), gapAfter: z(4))
@@ -244,6 +251,25 @@ final class OwnersDetailPanel: FlippedView {
         l.preferredMaxLayoutWidth = inner
         l.frame.size = NSSize(width: inner, height: ceil(l.fittingSize.height))
         place(l, gapAfter: z(4))
+    }
+
+    /// "N more on GitHub": items GitHub counts but didn't send; a click opens this item there.
+    private func moreOnGitHub(_ count: Int) {
+        guard count > 0 else { return }
+        let text = label("\(count) more on GitHub", sys(12), theme.txt4)
+        text.sizeToFit()
+        let row = ClickRow(radius: z(5))
+        row.frame = NSRect(x: 0, y: 0, width: fitW(text) + z(12), height: z(22))
+        text.frame = NSRect(x: z(6), y: ((row.frame.height - text.frame.height) / 2).rounded(), width: fitW(text),
+                            height: text.frame.height)
+        row.addSubview(text)
+        let key = spec.key
+        row.onClick = { [actions] in actions.openOnGitHub(key) }
+        let accent = theme.accent, quiet = theme.txt4
+        row.onHoverChange = { [weak text] hovering in text?.textColor = hovering ? accent : quiet }
+        row.cursor = .pointingHand
+        row.toolTip = "Open it on GitHub to see them all"
+        place(row, x: -z(6), gapAfter: z(2))
     }
 
     private func section(_ title: String, count: Int?, rows: [OwnersRelationRowSpec], none: String) {

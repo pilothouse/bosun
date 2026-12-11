@@ -68,7 +68,8 @@ public struct OwnersSubIssues: Sendable, Equatable {
 
 /// What the selected item's detail lists. An epic is tracked through its sub-issues, so it lists those
 /// and no blocker sections; any other item lists its open blockers and the open items it blocks (what
-/// closing it frees). Every item lists its epic and the items it's linked with — a pull request's
+/// closing it frees). Their counts are GitHub's open counts, which can exceed the loaded rows when
+/// GitHub cut a list short; the difference shows as "N more on GitHub". Every item lists its epic and the items it's linked with — a pull request's
 /// issues, an issue's pull requests. Blockers, blocked items and epics are issues (GitHub's
 /// dependencies and sub-issues are issue-only), which badges the ones that aren't on the board.
 public struct OwnersDetail: Sendable, Equatable {
@@ -76,6 +77,13 @@ public struct OwnersDetail: Sendable, Equatable {
     public let blockedBy: [OwnersRelatedItem]?
     /// Nil for an epic.
     public let blocks: [OwnersRelatedItem]?
+    /// Open blockers GitHub counts (`OwnersItemStatus.openBlockerCount`), and how many of them aren't
+    /// in `blockedBy`. Zero for an epic.
+    public let blockerCount: Int
+    public let unlistedBlockers: Int
+    /// Open items it blocks (`OwnersItemStatus.frees`), and how many of them aren't in `blocks`.
+    public let blocksCount: Int
+    public let unlistedBlocked: Int
     /// Epics only.
     public let subIssues: OwnersSubIssues?
     public let partOf: OwnersRelatedItem?
@@ -90,10 +98,14 @@ public struct OwnersDetail: Sendable, Equatable {
             let onBoard = board.subIssues(of: key).compactMap(board.item).map { OwnersRelatedItem.of($0, board: board) }
             let subIssues = OwnersSubIssues(done: summary.completed, total: summary.total, onBoard: onBoard,
                                             moreOnGitHub: board.openSubIssuesOffBoard(of: key))
-            return OwnersDetail(blockedBy: nil, blocks: nil, subIssues: subIssues, partOf: partOf, linked: linked)
+            return OwnersDetail(blockedBy: nil, blocks: nil, blockerCount: 0, unlistedBlockers: 0, blocksCount: 0,
+                                unlistedBlocked: 0, subIssues: subIssues, partOf: partOf, linked: linked)
         }
+        let blocks = item.openBlocking.map { OwnersRelatedItem.of($0, kind: .issue, board: board) }
         return OwnersDetail(blockedBy: status.openBlockers.map { OwnersRelatedItem.of($0, kind: .issue, board: board) },
-                            blocks: item.openBlocking.map { OwnersRelatedItem.of($0, kind: .issue, board: board) },
+                            blocks: blocks, blockerCount: status.openBlockerCount,
+                            unlistedBlockers: status.unlistedBlockers, blocksCount: status.frees,
+                            unlistedBlocked: max(0, status.frees - blocks.count),
                             subIssues: nil, partOf: partOf, linked: linked)
     }
 }

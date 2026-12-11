@@ -169,6 +169,11 @@ struct OwnersDetailSpec: Equatable {
     /// Nil for an epic (it is tracked through its sub-issues, not blockers).
     let blockedBy: [OwnersRelationRowSpec]?
     let blocks: [OwnersRelationRowSpec]?
+    /// GitHub's open counts for the two sections, and how many of each weren't loaded ("N more on GitHub").
+    let blockerCount: Int
+    let unlistedBlockers: Int
+    let blocksCount: Int
+    let unlistedBlocked: Int
     let subIssues: OwnersSubIssuesSpec?
     let partOf: OwnersRelationRowSpec?
     let linked: [OwnersRelationRowSpec]

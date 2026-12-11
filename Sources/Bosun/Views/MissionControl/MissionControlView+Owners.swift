@@ -225,6 +225,8 @@ final class MissionOwnersModel {
                                 ownSessions: own.count, sessions: own + related,
                                 pinTitle: c.hasFocusedPane ? pin : nil,
                                 blockedBy: listed?.blockedBy?.map(row), blocks: listed?.blocks?.map(row),
+                                blockerCount: listed?.blockerCount ?? 0, unlistedBlockers: listed?.unlistedBlockers ?? 0,
+                                blocksCount: listed?.blocksCount ?? 0, unlistedBlocked: listed?.unlistedBlocked ?? 0,
                                 subIssues: subIssues, partOf: listed?.partOf.map(row),
                                 linked: listed?.linked.map(row) ?? [],
                                 canEditBlockers: c.canEditBlockers,

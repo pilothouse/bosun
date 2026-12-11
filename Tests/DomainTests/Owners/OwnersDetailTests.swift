@@ -39,6 +39,26 @@ final class OwnersDetailTests: XCTestCase {
         XCTAssertNil(detail?.subIssues)
     }
 
+    func testCountsFollowGitHubsOpenCountsWhenTheListsWereCutShort() {
+        let item = ownerItem("harborworks/atlas-api#468", blockedBy: [ref("harborworks/atlas-api#480")],
+                             blocking: [ref("harborworks/atlas-web#91")],
+                             openBlockedByCount: 3, openBlockingCount: 2)
+        let detail = OwnersDetail.of("harborworks/atlas-api#468", board: board([item]))
+        XCTAssertEqual(detail?.blockerCount, 3)
+        XCTAssertEqual(detail?.unlistedBlockers, 2)
+        XCTAssertEqual(detail?.blocksCount, 2)
+        XCTAssertEqual(detail?.unlistedBlocked, 1)
+    }
+
+    func testCountsMatchTheRowsWhenNothingIsMissing() {
+        let item = ownerItem("harborworks/atlas-api#468", blockedBy: [ref("harborworks/atlas-api#480")])
+        let detail = OwnersDetail.of("harborworks/atlas-api#468", board: board([item]))
+        XCTAssertEqual(detail?.blockerCount, 1)
+        XCTAssertEqual(detail?.unlistedBlockers, 0)
+        XCTAssertEqual(detail?.blocksCount, 0)
+        XCTAssertEqual(detail?.unlistedBlocked, 0)
+    }
+
     func testARelatedItemOnTheBoardShowsItsCardsStatePill() {
         let blocker = ownerItem("harborworks/atlas-api#480", blocking: [ref("harborworks/atlas-api#468")])
         let item = ownerItem("harborworks/atlas-api#468", blockedBy: [ref("harborworks/atlas-api#480")])
