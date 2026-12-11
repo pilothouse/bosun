@@ -232,15 +232,7 @@ final class Store {
     var missionHighlightActivity = false { didSet { if oldValue != missionHighlightActivity { changed() } } }
     /// Highlight "needs you" (#112): a waiting session's tile gets an amber outline. Opt-in, persisted.
     var missionHighlightAttention = false { didSet { if oldValue != missionHighlightAttention { changed() } } }
-    var missionTracker: Domain.MissionTrackerStyle = .default {
-        didSet {
-            guard oldValue != missionTracker else { return }
-            if oldValue != .off { missionTrackerLastVisible = oldValue }
-            changed()
-        }
-    }
-    /// The tracker style ⌃⌘T restores when turning the tracker back on. Session-only.
-    private(set) var missionTrackerLastVisible: Domain.MissionTrackerStyle = .list
+    var missionTracker: Domain.MissionTrackerStyle = .default { didSet { if oldValue != missionTracker { changed() } } }
 
     /// Whether a background console tab raises an activity badge when it rings/notifies (#74).
     /// Global, persisted; the dock reads it in `bellRang` via `TerminalBellPolicy`. On by default.
