@@ -103,11 +103,18 @@ final class OwnersController {
     /// (the edit rolls back and the failure shows on the line and in the status bar).
     func editBlocker(_ action: BlockerEdit.Action, blocker: String, target: String) {
         guard let blockers, store.authState == .signedIn else { return }
-        // One edit per item at a time: the panel disables its controls, and a click that beats the
-        // repaint (a double click on "Add blocker") is dropped here.
-        guard !store.ownersPendingEdits.contains(where: { $0.target.key == target }) else { return }
-        let items = store.ownersItems
         let repo = SessionItemLink.repo(ofKey: target) ?? ""
+        // One edit per item at a time, on either side: two writes on the same issue could pass each
+        // other on the way to GitHub, and each edit is checked against the other one's pending result.
+        // The panel disables its controls too; this also catches a click that beats the repaint.
+        let involved: Set<String> = [target, blocker]
+        if let busy = store.ownersPendingEdits.lazy
+            .flatMap({ [$0.target.key, $0.blocker.key] }).first(where: involved.contains) {
+            let short = OwnersKeyFormat.short(busy, inRepo: repo)
+            note(target, "Still saving a change to \(short); try again in a moment.", isError: true, flash: false)
+            return
+        }
+        let items = store.ownersItems
         let checked = action == .add
             ? BlockerEditPolicy.add(blocker: blocker, to: target, in: items)
             : BlockerEditPolicy.remove(blocker: blocker, from: target, in: items)
