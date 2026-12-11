@@ -549,7 +549,7 @@ extension AppDelegate: NSMenuItemValidation {
         addLayoutItem(to: menu, "Next Page", #selector(nextPage), key(NSDownArrowFunctionKey))
         addLayoutItem(to: menu, "Previous Page", #selector(previousPage), key(NSUpArrowFunctionKey))
         menu.addItem(.separator())
-        addLayoutItem(to: menu, "Toggle Tracker", #selector(toggleMissionTracker), "t")
+        addLayoutItem(to: menu, "Toggle Owners", #selector(toggleMissionTracker), "t")
         layoutItem.submenu = menu
     }
 

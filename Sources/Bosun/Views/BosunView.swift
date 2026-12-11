@@ -220,7 +220,11 @@ final class BosunView: NSView {
         missionControl.isHidden = true
 
         titlebar.onToggleSidebar = { [weak self] in self?.store.railCollapsed.toggle() }
-        titlebar.onTogglePanel = { [weak self] in self?.store.repoPanelCollapsed.toggle() }
+        // The right icon: the Owners sidebar in Mission Control, the organizations panel otherwise.
+        titlebar.onTogglePanel = { [weak self] in
+            guard let self else { return }
+            if self.isMissionControl { self.toggleOwners() } else { self.store.repoPanelCollapsed.toggle() }
+        }
         titlebar.onToggleSplitAxis = { [weak self] in
             guard let self else { return }
             self.store.splitAxis = self.store.splitAxis.toggled
@@ -633,6 +637,10 @@ final class BosunView: NSView {
     func toggleMissionTracker() {
         guard isMissionControl else { return }
         store.missionTracker = store.missionTracker.toggled(lastVisible: store.missionTrackerLastVisible)
+    }
+    /// The titlebar's right icon in Mission Control: Owners on, or off (from Owners or the board).
+    private func toggleOwners() {
+        store.missionTracker = store.missionTracker == .list ? .off : .list
     }
 
     func focusTerminal() {
