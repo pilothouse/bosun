@@ -35,8 +35,6 @@ final class OwnersController {
     private let store: Store
     private var timer: Timer?
     private var wasActive = false
-    /// Refreshes running now (a tick and a forced ⟳ can overlap; the use case joins them).
-    private var running = 0
     /// Bumped by `signedOut()`, so an answer that arrives after sign-out can't refill the sidebar.
     private var generation = 0
     private var notes = 0
@@ -73,15 +71,12 @@ final class OwnersController {
         guard isActive else { return }
         let load = load
         let startedIn = generation
-        running += 1
-        store.ownersLoading = true
         Task { [weak self] in
             let snapshot = await load.load(force: force)
             guard let self, startedIn == self.generation else { return }
-            self.running -= 1
             self.record(snapshot, replacing: self.store.ownersSnapshot)
+            // Only a changed list notifies (Store compares), so a tick that fetched nothing is silent.
             self.store.ownersSnapshot = snapshot
-            if self.running == 0 { self.store.ownersLoading = false }
         }
     }
 
@@ -169,11 +164,9 @@ final class OwnersController {
         timer?.invalidate()
         timer = nil
         wasActive = false
-        running = 0
         store.ownersSnapshot = .empty
         store.ownersPendingEdits = []
         store.ownersEditNote = nil
-        store.ownersLoading = false
         let load = load
         Task { await load.reset() }
     }

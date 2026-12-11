@@ -9,6 +9,9 @@ struct OwnersSession: Equatable {
     let activity: MissionTileActivity
     let itemKey: String?
 
+    /// What its row in the detail shows right now (applied in place).
+    var live: OwnersLiveSession { OwnersLiveSession(title: title, activity: activity) }
+
     /// The session as a Domain link (nil while unlinked); a ringing session needs you.
     var link: OwnersSessionLink? {
         itemKey.map { OwnersSessionLink(sessionID: id.uuidString, itemKey: $0, needsYou: activity == .attention) }
@@ -197,15 +200,12 @@ final class MissionOwnersModel {
         let explanation = OwnersExplanation.explain(item.key, board: board)
         let text = explanation?.text(inRepo: repo) ?? ""
         let short = { (key: String) in OwnersKeyFormat.short(key, inRepo: repo) }
-        let own = c.sessions.filter { $0.itemKey == item.key }.map {
-            OwnersSessionRowSpec(id: $0.id, activity: $0.activity, title: $0.title, label: "works on it")
-        }
+        let own = c.sessions.filter { $0.itemKey == item.key }.map { OwnersSessionRowSpec(id: $0.id, label: "works on it") }
         let related = c.sessions.compactMap { session -> OwnersSessionRowSpec? in
             guard let key = session.itemKey, let relation = OwnersRelation.of(key, toSelected: item, board: board) else {
                 return nil
             }
-            return OwnersSessionRowSpec(id: session.id, activity: session.activity, title: session.title,
-                                        label: "\(short(key)) · \(relation.label)")
+            return OwnersSessionRowSpec(id: session.id, label: "\(short(key)) · \(relation.label)")
         }
         // What it lists (an epic's sub-issues, or blockers and what it blocks) is Domain's call.
         let listed = OwnersDetail.of(item.key, board: board)

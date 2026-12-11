@@ -16,25 +16,61 @@ struct OwnersDetailActions {
     let removeBlocker: (String, String) -> Void
     let addBlocker: (String, String) -> Void
     let chooseBlocker: (String, String) -> Void
+    /// The candidate menu opened / closed: the sidebar holds its rebuilds meanwhile, so the popup the
+    /// pick lands on is the one on screen.
+    let pickingChanged: (Bool) -> Void
+}
+
+/// The "Add blocker" popup. Its pick is reported through `onPick`, held by the popup itself, so a pick
+/// still counts even if the panel around it was rebuilt while the menu was open; and it says when its
+/// menu opens and closes.
+final class OwnersBlockerPopUp: NSPopUpButton, NSMenuDelegate {
+    var onPick: ((String) -> Void)?
+    var onMenu: ((Bool) -> Void)?
+
+    override init(frame: NSRect, pullsDown: Bool) {
+        super.init(frame: frame, pullsDown: pullsDown)
+        target = self
+        action = #selector(picked(_:))
+        menu?.delegate = self
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func picked(_ sender: NSPopUpButton) {
+        guard let key = selectedItem?.representedObject as? String else { return }
+        onPick?(key)
+    }
+
+    /// The candidate on display, read when "Add blocker" is clicked.
+    var selectedKey: String? { selectedItem?.representedObject as? String }
+
+    func menuWillOpen(_ menu: NSMenu) { onMenu?(true) }
+    func menuDidClose(_ menu: NSMenu) { onMenu?(false) }
 }
 
 /// The selected card's detail (the demo's `.expand`): whose move it is and why, the sessions on it and
 /// on related items, what blocks it (with × to remove a blocker and a control to add one) and what it
 /// blocks — or an epic's sub-issues — its epic, its linked items, and where the links are stored.
-/// Sizes itself to its content for `width`.
+/// Sizes itself to its content for `width`. Its session rows take their title and status mark from
+/// `apply(live:)`, so a terminal's title ticking never rebuilds the panel.
 final class OwnersDetailPanel: FlippedView {
-    private let spec: OwnersDetailSpec
+    let spec: OwnersDetailSpec
     private let theme: Theme
     private let actions: OwnersDetailActions
     private let inner: CGFloat
     private var y: CGFloat = 0
     /// The "Add blocker" popup, read when its button is clicked.
-    private weak var blockerPopup: NSPopUpButton?
+    private weak var blockerPopup: OwnersBlockerPopUp?
+    /// Each session row's live parts: its title label, status mark and the activity the mark shows.
+    private var sessionParts: [UUID: (title: NSTextField, mark: NSView, activity: MissionTileActivity)] = [:]
+    private var live: [UUID: OwnersLiveSession]
 
-    init(_ spec: OwnersDetailSpec, width: CGFloat, theme t: Theme, actions: OwnersDetailActions) {
+    init(_ spec: OwnersDetailSpec, width: CGFloat, theme t: Theme, actions: OwnersDetailActions,
+         live: [UUID: OwnersLiveSession]) {
         self.spec = spec
         self.theme = t
         self.actions = actions
+        self.live = live
         self.inner = width - z(20)
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: 0))
         wantsLayer = true
@@ -59,6 +95,23 @@ final class OwnersDetailPanel: FlippedView {
         if !spec.linked.isEmpty { section("Linked", count: nil, rows: spec.linked, none: "") }
         addSource()
         frame.size.height = y
+    }
+
+    /// Bring the session rows up to date: titles in place, a status mark swapped only when the
+    /// session's activity changed (so a ring keeps turning).
+    func apply(live next: [UUID: OwnersLiveSession]) {
+        guard next != live else { return }
+        live = next
+        for (id, parts) in sessionParts {
+            guard let session = next[id] else { continue }
+            if parts.title.stringValue != session.title { parts.title.stringValue = session.title }
+            guard session.activity != parts.activity, let row = parts.mark.superview else { continue }
+            let mark = ownersSessionMark(session.activity, theme: theme)
+            mark.frame.origin = parts.mark.frame.origin
+            parts.mark.removeFromSuperview()
+            row.addSubview(mark)
+            sessionParts[id] = (parts.title, mark, session.activity)
+        }
     }
 
     // MARK: Pieces
@@ -148,14 +201,15 @@ final class OwnersDetailPanel: FlippedView {
         let h = z(26)
         let row = FlippedView(frame: NSRect(x: 0, y: 0, width: inner, height: h))
         let target = spec.key
+        // Read the pick from the popup on screen at click time — never a stale default.
         let add = button("Add blocker", primary: true) { [weak self, actions] in
-            guard let key = self?.blockerPopup?.selectedItem?.representedObject as? String else { return }
+            guard let key = self?.blockerPopup?.selectedKey else { return }
             actions.addBlocker(key, target)
         }
         add.frame.origin = NSPoint(x: inner - add.frame.width, y: 0)
         let box = BoxView(bg: theme.panel, radius: z(5), border: theme.line2)
         box.frame = NSRect(x: 0, y: 0, width: max(0, add.frame.minX - z(5)), height: h)
-        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+        let popup = OwnersBlockerPopUp(frame: .zero, pullsDown: false)
         popup.isBordered = false
         popup.font = sys(11.5)
         popup.appearance = NSAppearance(named: theme.isLight ? .aqua : .darkAqua)
@@ -166,8 +220,8 @@ final class OwnersDetailPanel: FlippedView {
         if let chosen = form.chosen, let index = form.options.firstIndex(where: { $0.key == chosen }) {
             popup.selectItem(at: index)
         }
-        popup.target = self
-        popup.action = #selector(pickBlocker(_:))
+        popup.onPick = { [actions] key in actions.chooseBlocker(key, target) }
+        popup.onMenu = { [actions] open in actions.pickingChanged(open) }
         popup.toolTip = "Pick the item that has to close first"
         popup.sizeToFit()
         popup.frame = NSRect(x: z(2), y: ((h - popup.frame.height) / 2).rounded(), width: box.frame.width - z(4),
@@ -182,11 +236,6 @@ final class OwnersDetailPanel: FlippedView {
             add.alphaValue = 0.5
         }
         return row
-    }
-
-    @objc private func pickBlocker(_ sender: NSPopUpButton) {
-        guard let key = sender.selectedItem?.representedObject as? String else { return }
-        actions.chooseBlocker(key, spec.key)
     }
 
     /// The message line under the control (`.form-msg`): what the last edit did, or why it didn't.
@@ -238,12 +287,13 @@ final class OwnersDetailPanel: FlippedView {
     /// A session (`.sess-row`): status mark, tile title, and why it's here; a click focuses the tile.
     private func sessionRow(_ session: OwnersSessionRowSpec) -> ClickRow {
         let w = inner + z(8), h = z(24)
+        let now = live[session.id] ?? OwnersLiveSession(title: "", activity: .idle)
         let row = ClickRow(radius: z(5))
         row.hoverColor = theme.hover
         row.frame = NSRect(x: 0, y: 0, width: w, height: h)
         row.onClick = { [actions] in actions.focusSession(session.id) }
-        row.toolTip = "Focus \(session.title)"
-        let mark = ownersSessionMark(session.activity, theme: theme)
+        row.toolTip = "Focus this session"
+        let mark = ownersSessionMark(now.activity, theme: theme)
         mark.frame.origin = NSPoint(x: z(6), y: (h - z(8)) / 2)
         row.addSubview(mark)
         let why = label(session.label, sys(11), theme.txt3, align: .right)
@@ -251,11 +301,12 @@ final class OwnersDetailPanel: FlippedView {
         let whyW = min(fitW(why), w * 0.5)
         why.frame = NSRect(x: w - z(6) - whyW, y: (h - why.frame.height) / 2, width: whyW, height: why.frame.height)
         row.addSubview(why)
-        let who = label(session.title, mono(11.5, .medium), theme.txt)
+        let who = label(now.title, mono(11.5, .medium), theme.txt)
         who.sizeToFit()
         who.frame = NSRect(x: z(20), y: (h - who.frame.height) / 2, width: max(0, why.frame.minX - z(26)),
                            height: who.frame.height)
         row.addSubview(who)
+        sessionParts[session.id] = (who, mark, now.activity)
         return row
     }
 

@@ -300,8 +300,14 @@ final class MissionListView: NSScrollView {
 
     /// Clear the rows and size the document for `contentHeight`, keeping the current offset.
     func reset(contentHeight: CGFloat) {
-        let offset = contentView.bounds.origin
         doc.subviews.forEach { $0.removeFromSuperview() }
+        resize(contentHeight: contentHeight)
+    }
+
+    /// Size the document for `contentHeight` and keep the current offset, leaving the rows in place
+    /// (for a list that updates its rows itself).
+    func resize(contentHeight: CGFloat) {
+        let offset = contentView.bounds.origin
         doc.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(bounds.height, contentHeight))
         doc.scroll(offset)
     }

@@ -61,6 +61,8 @@ final class MissionControlView: FlippedView {
     private var lastFlashedFailure: GitHubAPIError?
     /// The blocker-edit note last flashed (`OwnersEditNote.id`).
     private var lastFlashedNote = 0
+    /// Ticks once a minute while the Owners sidebar shows (`keepOwnersClock`).
+    private var ownersClock: Timer?
     /// Makes a blocker edit (action, blocker key, target key); set by `BosunView` when this app mode
     /// can write. Nil hides the panel's blocker controls.
     var onBlockerEdit: ((BlockerEdit.Action, String, String) -> Void)?
@@ -344,6 +346,38 @@ final class MissionControlView: FlippedView {
         NSWorkspace.shared.open(url)
     }
 
+    /// Render the sidebar from the board as of now. The sessions' titles and activity go in as live
+    /// info, applied in place; the rest rebuilds only where it changed (see `OwnersSidebarView`).
+    private func updateOwners(_ snap: MissionSnapshot, sessions: [OwnersSession], theme t: Theme) {
+        let context = MissionOwnersModel.Context(store: store, sessions: sessions, selectedKey: selectedItemKey,
+                                                 focusedPin: snap.focusedPin,
+                                                 hasFocusedPane: terminal.activePaneId != nil,
+                                                 canEditBlockers: onBlockerEdit != nil, now: Date())
+        let live = Dictionary(sessions.map { ($0.id, $0.live) }, uniquingKeysWith: { first, _ in first })
+        owners.update(ownersModel.sidebar(board: ownersBoard, context), live: live, theme: t, reveal: pendingReveal)
+        pendingReveal = nil
+    }
+
+    /// While the sidebar shows, refresh it — and only it — once a minute, so relative times ("Updated
+    /// 3m ago", "waiting 12m") move on without relaying the window out.
+    private func keepOwnersClock(running: Bool) {
+        guard running != (ownersClock != nil) else { return }
+        ownersClock?.invalidate()
+        ownersClock = nil
+        guard running else { return }
+        ownersClock = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshOwnersSidebar() }
+        }
+    }
+
+    private func refreshOwnersSidebar() {
+        guard terminal.lendingSurfaces, !owners.isHidden else { return }
+        let snap = makeSnapshot()
+        let sessions = Self.ownersSessions(snap)
+        ownersBoard = ownersModel.board(store: store, sessions: sessions)
+        updateOwners(snap, sessions: sessions, theme: store.theme)
+    }
+
     /// The sessions as the Owners side reads them: title, activity and linked item per pane.
     private static func ownersSessions(_ snap: MissionSnapshot) -> [OwnersSession] {
         let activity = Dictionary(snap.tiles.map { ($0.id, $0.activity) }, uniquingKeysWith: { first, _ in first })
@@ -387,15 +421,11 @@ final class MissionControlView: FlippedView {
         ownersBoard = ownersOn ? ownersModel.board(store: store, sessions: sessions) : nil
         followFocus(snap, board: ownersBoard)
         owners.isHidden = !ownersOn
+        keepOwnersClock(running: ownersOn)
         if ownersOn {
             let width = min(z(344), max(z(280), bounds.width * 0.34))
             owners.frame = NSRect(x: main.maxX - width, y: 0, width: width, height: main.height)
-            let context = MissionOwnersModel.Context(store: store, sessions: sessions, selectedKey: selectedItemKey,
-                                                     focusedPin: snap.focusedPin,
-                                                     hasFocusedPane: terminal.activePaneId != nil,
-                                                     canEditBlockers: onBlockerEdit != nil, now: Date())
-            owners.update(ownersModel.sidebar(board: ownersBoard, context), theme: t, reveal: pendingReveal)
-            pendingReveal = nil
+            updateOwners(snap, sessions: sessions, theme: t)
             main.size.width -= width
         }
         bar.frame = NSRect(x: 0, y: 0, width: main.width, height: barH)

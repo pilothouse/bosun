@@ -2,8 +2,9 @@ import Foundation
 import Domain
 
 // What the Owners sidebar draws, as plain values. `MissionOwnersModel` maps the Domain board onto
-// these; the views only render them. Equatable, so the sidebar rebuilds only when something it shows
-// changed (layout runs on every terminal title tick).
+// these; the views only render them. Equatable, so the sidebar rebuilds only what changed. What a
+// session's tile says right now (its title, whether it works) changes on every terminal title tick, so
+// it stays out of these and goes in `OwnersLiveSession`, applied in place.
 
 /// The whole sidebar: header count, filter chips, the list (or a message in its place), the footer.
 struct OwnersSidebarModel: Equatable {
@@ -103,12 +104,17 @@ struct OwnersGhostSpec: Equatable {
     let text: String
 }
 
-/// A session row in the detail: its status, tile title, and why it is listed.
+/// A session row in the detail: which session, and why it is listed ("works on it", "#480 · blocks
+/// this"). Its title and status mark come from `OwnersLiveSession`.
 struct OwnersSessionRowSpec: Equatable {
     let id: UUID
-    let activity: MissionTileActivity
-    let title: String
     let label: String
+}
+
+/// A session as its tile shows it right now; updated in place, never a reason to rebuild.
+struct OwnersLiveSession: Equatable {
+    let title: String
+    let activity: MissionTileActivity
 }
 
 /// A related item in the detail (blocker, blocked item, sub-issue, epic, linked item).

@@ -137,11 +137,10 @@ final class Store {
     /// The authenticated viewer, set by `GitHubDataController.load()` and cleared on sign-out. Not
     /// persisted (recomputed from the token at launch, like `authState`). Drives the composer avatar.
     var currentUser: Domain.GitHubUser? { didSet { if oldValue != currentUser { notify() } } }
-    /// The Owners sidebar's items as `OwnersController` last loaded them (every owner, unfiltered,
-    /// with when and whether the last refresh failed), and whether a refresh is running. Session-only:
-    /// never persisted, never touches `prs` / `issues` or the classic selection; cleared on sign-out.
+    /// The Owners sidebar's items as `OwnersController` last loaded them (every owner, unfiltered, with
+    /// when and whether the last refresh failed). Session-only: never persisted, never touches `prs` /
+    /// `issues` or the classic selection; cleared on sign-out.
     var ownersSnapshot: OwnersSnapshot = .empty { didSet { if oldValue != ownersSnapshot { notify() } } }
-    var ownersLoading = false { didSet { if oldValue != ownersLoading { notify() } } }
     /// Blocker edits on their way to GitHub, laid over the last load until it answers (then dropped:
     /// the loader's list holds the result, or nothing changed). The panel's message line after an edit.
     /// Both session-only, set by `OwnersController`.
