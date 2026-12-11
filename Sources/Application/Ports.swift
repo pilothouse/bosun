@@ -219,6 +219,36 @@ public protocol GitHubBranchLookup: Sendable {
     func lookUpBranch(owner: String, repo: String, branch: String, numbers: [Int]) async throws -> BranchLookup
 }
 
+/// One page of a "Mine" search. `total` is GitHub's match count for the whole search; `rateLimit` is
+/// the GraphQL budget after this page and `cost` the points it spent, when GitHub reported them.
+public struct MineSearchPage: Sendable, Equatable {
+    public let items: [OwnerItem]
+    public let hasNextPage: Bool
+    public let endCursor: String?
+    public let total: Int
+    public let rateLimit: RateLimit?
+    public let cost: Int?
+
+    public init(items: [OwnerItem], hasNextPage: Bool, endCursor: String?, total: Int,
+                rateLimit: RateLimit?, cost: Int?) {
+        self.items = items
+        self.hasNextPage = hasNextPage
+        self.endCursor = endCursor
+        self.total = total
+        self.rateLimit = rateLimit
+        self.cost = cost
+    }
+}
+
+/// Reads the viewer's open issues/PRs for the Owners sidebar: one page of a `MineSearch`, or items
+/// re-read by node id after a write (search lags new data by seconds). A port of its own so
+/// `GitHubAPI` and its fakes stay untouched; the live `GitHubAPIClient` conforms to both. Ids GitHub
+/// can't resolve (deleted, no access) are left out of `items(ids:)`.
+public protocol GitHubMineSearch: Sendable {
+    func search(_ search: MineSearch, after cursor: String?) async throws -> MineSearchPage
+    func items(ids: [String]) async throws -> [OwnerItem]
+}
+
 /// Persistence seam for a local copy of the viewer's GitHub data, so the UI hydrates instantly on
 /// launch and a refresh applies a `GitHubDelta` instead of a full replace. Deliberately non-throwing
 /// and best-effort like `PreferencesStore`: a cache miss or corrupt file reads as empty and a failed
