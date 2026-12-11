@@ -35,6 +35,8 @@ BIN="$REPO/.build/debug/BosunFocusListVerify"
 DOMAIN="BosunFocusListVerify"
 THEMES="${THEMES:-operator carbon nord light}"
 . "$REPO/scripts/lib/tools.sh"
+# shellcheck source=lib/ax.sh
+. "$REPO/scripts/lib/ax.sh"     # MC_* geometry shared with the other Mission Control scripts
 CLICKER="$(build_tool clicks)" || exit 1
 PIXELAVG="$(build_tool pixelavg)" || exit 1
 
@@ -149,16 +151,17 @@ OSA
 }
 
 # cards — one line per card, top to bottom: "closeX closeY cardX cardY" (the × centre, and the card's
-# top-left from its title label, which sits 22pt in and 7pt down).
+# top-left from its title label, which sits MC_CARD_TEXT_X in and MC_CARD_TITLE_Y down — lib/ax.sh).
 cards() {
   list_texts | python3 -c '
 import sys
+text_x, title_y = int(sys.argv[1]), int(sys.argv[2])
 rows = [l.rstrip("\n").split("|") for l in sys.stdin if l.count("|") == 4]
 closes = sorted((int(r[2]) + int(r[4]) // 2, int(r[1]) + int(r[3]) // 2) for r in rows if r[0] == "×")
 for cy, cx in closes:
     band = [r for r in rows if r[0] != "×" and abs(int(r[2]) + int(r[4]) // 2 - cy) <= 23]
     title = min(band, key=lambda r: int(r[2]))
-    print(cx, cy, int(title[1]) - 22, int(title[2]) - 7)'
+    print(cx, cy, int(title[1]) - text_x, int(title[2]) - title_y)' "$MC_CARD_TEXT_X" "$MC_CARD_TITLE_Y"
 }
 
 # selected_row — the 1-based row whose background stands apart from the list's own background (sampled

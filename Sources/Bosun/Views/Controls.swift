@@ -81,6 +81,19 @@ func label(_ text: String, _ font: NSFont, _ color: NSColor,
     return l
 }
 
+/// A single-line label with letter-spacing (`kern`, in points; pass it through `z`), such as the
+/// uppercase section labels. Its value (what accessibility and the GUI scripts read) is `text`.
+func trackedLabel(_ text: String, _ font: NSFont, _ color: NSColor, kern: CGFloat,
+                  align: NSTextAlignment = .left) -> NSTextField {
+    let l = label(text, font, color, align: align)
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.alignment = align
+    paragraph.lineBreakMode = .byTruncatingTail
+    l.attributedStringValue = NSAttributedString(string: text, attributes: [
+        .font: font, .foregroundColor: color, .kern: kern, .paragraphStyle: paragraph])
+    return l
+}
+
 /// Layer-backed view with solid background, rounded corners, optional border.
 final class BoxView: FlippedView {
     init(bg: NSColor? = nil, radius: CGFloat = 0, border: NSColor? = nil, borderWidth: CGFloat = 1) {
