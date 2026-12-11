@@ -96,10 +96,11 @@ enum UITestOwnersFixtures {
     ]
 }
 
-/// The Owners search port in UI-test mode: each search answers, in one page, the seed items that
-/// list it in `matches`; `items(ids:)` answers from the same seed. Never touches the network.
-actor FakeOwnersAPI: GitHubMineSearch {
-    private let items: [OwnerItem]
+/// The Owners ports in UI-test mode: each search answers, in one page, the items that list it in
+/// `matches`; `items(ids:)` answers from the same items; blocker edits change them (both sides, as
+/// GitHub does), so the next read shows the edit. Never touches the network.
+actor FakeOwnersAPI: GitHubMineSearch, GitHubBlockerEditing {
+    private var items: [OwnerItem]
 
     init(items: [OwnerItem] = UITestOwnersFixtures.items) {
         self.items = items
@@ -114,5 +115,24 @@ actor FakeOwnersAPI: GitHubMineSearch {
     func items(ids: [String]) async throws -> [OwnerItem] {
         let wanted = Set(ids)
         return items.filter { wanted.contains($0.nodeID) }
+    }
+
+    func addBlockedBy(issueID: String, blockingIssueID: String) async throws {
+        guard let target = item(issueID), let blocker = item(blockingIssueID) else { throw GitHubAPIError.notFound }
+        items = BlockerEditPolicy.applying(BlockerEdit(action: .add, target: target.ref, blocker: blocker.ref),
+                                           to: items)
+    }
+
+    func removeBlockedBy(issueID: String, blockingIssueID: String) async throws {
+        guard let target = item(issueID) else { throw GitHubAPIError.notFound }
+        guard let blocker = target.blockedBy.first(where: { $0.nodeID == blockingIssueID }) else {
+            throw GitHubAPIError.graphQL("The issue is not blocked by that issue.")
+        }
+        items = BlockerEditPolicy.applying(BlockerEdit(action: .remove, target: target.ref, blocker: blocker),
+                                           to: items)
+    }
+
+    private func item(_ nodeID: String) -> OwnerItem? {
+        items.first { $0.nodeID == nodeID }
     }
 }
