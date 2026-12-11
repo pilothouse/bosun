@@ -47,9 +47,11 @@ final class MissionOwnersModel {
         store.visibleOrgs.map(\.login).filter { !$0.isEmpty } + [viewer]
     }
 
-    /// The board now, or nil until the viewer's login is known (whose move it is depends on it).
+    /// The board now, or nil until the viewer's login is known (whose move it is depends on it): the
+    /// signed-in user once the classic data loaded it, else the login the Owners search read itself, so
+    /// the sidebar never waits on the other panel.
     func board(store: Store, sessions: [OwnersSession], now: Date = Date()) -> OwnersBoard? {
-        guard let viewer = store.currentUser?.login else { return nil }
+        guard let viewer = store.currentUser?.login ?? store.ownersSnapshot.viewer else { return nil }
         let minute = Int(now.timeIntervalSince1970 / 60)
         let inputs = BoardInputs(items: store.ownersItems, viewer: viewer,
                                  followed: followedOwners(store, viewer: viewer),
