@@ -52,6 +52,19 @@ public enum SessionItemLink {
         return autoLink(title: title, items: items).map { SessionLink(key: $0, reason: .title) }
     }
 
+    /// Like `resolve(manual:branch:title:items:)`, with a second list the title may link to when
+    /// `items` give nothing: `items` keep priority, and a `fallback` item that is also in `items` is
+    /// left out, so a second copy can't make a bare `#123` ambiguous. Mission Control passes the
+    /// classic panel's items, then the Owners items.
+    public static func resolve(manual: String?, branch: BranchLink?, title: String, items: [MissionItemRef],
+                               fallback: [MissionItemRef]) -> SessionLink? {
+        if let link = resolve(manual: manual, branch: branch, title: title, items: items) { return link }
+        let known = Set(items.map(\.key))
+        var seen = Set<String>()
+        let extra = fallback.filter { !known.contains($0.key) && seen.insert($0.key).inserted }
+        return autoLink(title: title, items: extra).map { SessionLink(key: $0, reason: .title) }
+    }
+
     /// The `owner/name` part of an item key (`owner/name#123`), or nil when the key has no `#`.
     public static func repo(ofKey key: String) -> String? {
         guard let hash = key.lastIndex(of: "#"), hash > key.startIndex else { return nil }

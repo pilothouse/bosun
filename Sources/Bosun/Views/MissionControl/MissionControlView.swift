@@ -476,16 +476,16 @@ final class MissionControlView: FlippedView {
     private func makeSnapshot() -> MissionSnapshot {
         let panes = terminal.missionPanes
         let items = store.visiblePRs + store.visibleIssues
-        // A tab title links to the classic panel's items and to the Owners items, so a session named
-        // after one of your items links whichever repo the classic panel shows.
+        // A tab title links to the classic panel's items first, then to the Owners items, so a session
+        // named after one of your items links whichever repo the classic panel shows.
         let refs = items.map { MissionItemRef(repo: $0.repo, number: $0.number) }
-            + store.ownersSnapshot.items.map { MissionItemRef(repo: $0.repo, number: $0.number) }
+        let ownersRefs = store.ownersSnapshot.items.map { MissionItemRef(repo: $0.repo, number: $0.number) }
         var links: [UUID: String] = [:]
         var reasons: [UUID: SessionLinkReason] = [:]
         let highlight = store.missionHighlightActivity
         let domainTiles = panes.map { pane -> MissionTile in
             let resolved = SessionItemLink.resolve(manual: manualLinks[pane.id], branch: pane.branchLink,
-                                                   title: pane.title, items: refs)
+                                                   title: pane.title, items: refs, fallback: ownersRefs)
             let link = resolved?.key
             links[pane.id] = link
             reasons[pane.id] = resolved?.reason
