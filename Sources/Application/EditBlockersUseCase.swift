@@ -45,16 +45,17 @@ public struct EditBlockersUseCase: Sendable {
         }
 
         let ids = [checked.target.nodeID, checked.blocker.nodeID]
-        let updated: [OwnerItem]
+        let reread: [OwnerItem]
         do {
-            // A replica that hasn't caught up answers the old state; the patch is idempotent, so laying
-            // it over a read that already has the edit changes nothing.
-            updated = BlockerEditPolicy.applying(checked, to: try await search.items(ids: ids))
+            reread = try await search.items(ids: ids)
         } catch {
-            // The write went through; show it from the patch until the next refresh reconciles.
-            updated = BlockerEditPolicy.applying(checked, to: loaded).filter { ids.contains($0.nodeID) }
+            // The write went through; the patch below shows it until the next refresh reconciles.
+            reread = loaded.filter { ids.contains($0.nodeID) }
         }
-        await owners.replace(updated, generation: generation)
+        // A replica that hasn't caught up answers the old state; the patch is idempotent, so laying it
+        // over a read that already has the edit changes nothing.
+        let updated = BlockerEditPolicy.applying(checked, to: reread)
+        await owners.record(checked, reread: updated, generation: generation)
         return .success(updated)
     }
 

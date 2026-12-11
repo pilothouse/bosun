@@ -7,30 +7,13 @@ import Domain
 /// through a fake search port and an adjustable clock.
 final class LoadOwnersUseCaseTests: XCTestCase {
 
-    private static func item(_ key: String) -> OwnerItem { item(key, title: key) }
-
-    private static func item(_ key: String, title: String) -> OwnerItem {
-        let hash = key.lastIndex(of: "#")!
-        let repo = String(key[..<hash])
-        let number = Int(key[key.index(after: hash)...])!
-        return OwnerItem(nodeID: "node-\(key)", repo: repo, number: number, kind: .issue, title: title,
-                         url: URL(string: "https://github.com/\(repo)/issues/\(number)")!,
-                         createdAt: Date(timeIntervalSince1970: 0), updatedAt: Date(timeIntervalSince1970: 0))
-    }
-
-    fileprivate static func page(_ keys: [String], next: String? = nil, total: Int? = nil,
-                                 rateLimit: RateLimit? = nil, cost: Int? = 4) -> MineSearchPage {
-        MineSearchPage(items: keys.map(item), hasNextPage: next != nil, endCursor: next,
-                       total: total ?? keys.count, rateLimit: rateLimit, cost: cost)
-    }
-
     private func page(_ keys: [String], next: String? = nil, total: Int? = nil,
                       rateLimit: RateLimit? = nil) -> MineSearchPage {
-        Self.page(keys, next: next, total: total, rateLimit: rateLimit)
+        OwnersStubs.page(keys, next: next, total: total, rateLimit: rateLimit)
     }
 
-    private func makeUseCase(_ search: FakeMineSearch, clock: Clock = Clock()) -> LoadOwnersUseCase {
-        LoadOwnersUseCase(search: search, now: { clock.now() })
+    private func makeUseCase(_ search: FakeMineSearch, clock: ManualClock = ManualClock()) -> LoadOwnersUseCase {
+        makeLoader(search, clock: clock)
     }
 
     // MARK: Searching
@@ -40,9 +23,9 @@ final class LoadOwnersUseCaseTests: XCTestCase {
         _ = await makeUseCase(search).load()
         let calls = await search.calls
         XCTAssertEqual(calls, [
-            Call(search: .authoredIssues, cursor: nil), Call(search: .authoredIssues, cursor: "c2"),
-            Call(search: .assignedIssues, cursor: nil), Call(search: .authoredPRs, cursor: nil),
-            Call(search: .assignedPRs, cursor: nil), Call(search: .reviewRequests, cursor: nil)
+            SearchCall(search: .authoredIssues, cursor: nil), SearchCall(search: .authoredIssues, cursor: "c2"),
+            SearchCall(search: .assignedIssues, cursor: nil), SearchCall(search: .authoredPRs, cursor: nil),
+            SearchCall(search: .assignedPRs, cursor: nil), SearchCall(search: .reviewRequests, cursor: nil)
         ])
     }
 
@@ -79,7 +62,7 @@ final class LoadOwnersUseCaseTests: XCTestCase {
     }
 
     func testRecordsWhenItFetchedAndWhatItCost() async {
-        let clock = Clock()
+        let clock = ManualClock()
         let search = FakeMineSearch([.authoredIssues: [page(["a/b#1"], next: "c2"), page(["a/b#2"])]])
         let snapshot = await makeUseCase(search, clock: clock).load()
         XCTAssertEqual(snapshot.fetchedAt, clock.now())
@@ -90,7 +73,7 @@ final class LoadOwnersUseCaseTests: XCTestCase {
     // MARK: Failure
 
     func testFailedRefreshKeepsTheLastGoodItemsAndSaysWhy() async {
-        let clock = Clock()
+        let clock = ManualClock()
         let search = FakeMineSearch([.authoredIssues: [page(["a/b#1"])]])
         let useCase = makeUseCase(search, clock: clock)
         let first = await useCase.load()
@@ -177,57 +160,10 @@ final class LoadOwnersUseCaseTests: XCTestCase {
         XCTAssertEqual(current, .empty)
     }
 
-    // MARK: Replacing items after a write
-
-    func testReplaceSwapsCachedItemsAndKeepsWhichSearchesFoundThem() async {
-        let search = FakeMineSearch([.assignedIssues: [page(["a/b#1", "a/b#2"])]])
-        let useCase = makeUseCase(search)
-        _ = await useCase.load()
-        let generation = await useCase.generation
-
-        await useCase.replace([Self.item("a/b#1", title: "re-read"), Self.item("x/y#9")], generation: generation)
-
-        let current = await useCase.current
-        XCTAssertEqual(current.items.map(\.title), ["re-read", "a/b#2"])
-        XCTAssertEqual(current.items[0].matches, [.assignedIssues])
-    }
-
-    func testReplaceFromBeforeASignOutIsIgnored() async {
-        let search = FakeMineSearch([.authoredIssues: [page(["a/b#1"])]])
-        let useCase = makeUseCase(search)
-        _ = await useCase.load()
-        let before = await useCase.generation
-        await useCase.reset()
-        _ = await useCase.load()
-
-        await useCase.replace([Self.item("a/b#1", title: "old account")], generation: before)
-
-        let titles = await useCase.current.items.map(\.title)
-        XCTAssertEqual(titles, ["a/b#1"])
-    }
-
-    func testReplaceDuringARefreshOutlivesThatRefreshsOlderCopy() async {
-        let clock = Clock()
-        let search = FakeMineSearch([.authoredIssues: [page(["a/b#1"])]])
-        let useCase = makeUseCase(search, clock: clock)
-        _ = await useCase.load()
-        let generation = await useCase.generation
-        await search.hold()
-        async let refreshing = useCase.load(force: true)
-        while await search.calls.count <= MineSearch.allCases.count { await Task.yield() }
-
-        await useCase.replace([Self.item("a/b#1", title: "after the write")], generation: generation)
-        await search.release()
-        _ = await refreshing
-
-        let titles = await useCase.current.items.map(\.title)
-        XCTAssertEqual(titles, ["after the write"], "a refresh that started before the write must not undo it")
-    }
-
     // MARK: When a refresh is due
 
     func testFreshListIsReturnedWithoutFetching() async {
-        let clock = Clock()
+        let clock = ManualClock()
         let search = FakeMineSearch([.authoredIssues: [page(["a/b#1"])]])
         let useCase = makeUseCase(search, clock: clock)
         _ = await useCase.load()
@@ -239,7 +175,7 @@ final class LoadOwnersUseCaseTests: XCTestCase {
     }
 
     func testStaleListRefetches() async {
-        let clock = Clock()
+        let clock = ManualClock()
         let search = FakeMineSearch([.authoredIssues: [page(["a/b#1"])]])
         let useCase = makeUseCase(search, clock: clock)
         _ = await useCase.load()
@@ -250,7 +186,7 @@ final class LoadOwnersUseCaseTests: XCTestCase {
     }
 
     func testAfterAFailureOnlyAForcedLoadRetriesBeforeTheInterval() async {
-        let clock = Clock()
+        let clock = ManualClock()
         let search = FakeMineSearch()
         await search.fail(GitHubAPIError.transport("offline"))
         let useCase = makeUseCase(search, clock: clock)
@@ -263,7 +199,7 @@ final class LoadOwnersUseCaseTests: XCTestCase {
     }
 
     func testLowBudgetFromThePageHoldsBackgroundRefresh() async {
-        let clock = Clock()
+        let clock = ManualClock()
         let low = RateLimit(limit: 5_000, remaining: 40, resetAt: clock.now() + 3_600)
         let search = FakeMineSearch([.reviewRequests: [page([], rateLimit: low)]])
         let useCase = makeUseCase(search, clock: clock)
@@ -276,7 +212,7 @@ final class LoadOwnersUseCaseTests: XCTestCase {
     }
 
     func testRateLimitedFailureBlocksEvenAForcedLoadUntilReset() async {
-        let clock = Clock()
+        let clock = ManualClock()
         let search = FakeMineSearch()
         await search.fail(GitHubAPIError.rateLimited(resetAt: clock.now() + 600))
         let useCase = makeUseCase(search, clock: clock)
@@ -287,51 +223,4 @@ final class LoadOwnersUseCaseTests: XCTestCase {
         XCTAssertFalse(blocked)
         XCTAssertTrue(afterReset)
     }
-}
-
-// MARK: - Fakes
-
-private struct Call: Equatable {
-    let search: MineSearch
-    let cursor: String?
-}
-
-private struct SearchFailed: Error {}
-
-/// Answers each search from `pages[search]`: the first page for a nil cursor, page k for cursor
-/// "c{k}". A search without pages answers one empty page.
-private actor FakeMineSearch: GitHubMineSearch {
-    private(set) var calls: [Call] = []
-    private var pages: [MineSearch: [MineSearchPage]]
-    private var failure: Error?
-    private var held = false
-    private var waiting: [CheckedContinuation<Void, Never>] = []
-
-    init(_ pages: [MineSearch: [MineSearchPage]] = [:]) { self.pages = pages }
-    func answer(_ pages: [MineSearch: [MineSearchPage]]) { self.pages = pages; failure = nil }
-    func fail(_ error: Error) { failure = error }
-    func hold() { held = true }
-    func release() {
-        held = false
-        waiting.forEach { $0.resume() }
-        waiting = []
-    }
-
-    func search(_ search: MineSearch, after cursor: String?) async throws -> MineSearchPage {
-        calls.append(Call(search: search, cursor: cursor))
-        if held { await withCheckedContinuation { waiting.append($0) } }
-        if let failure { throw failure }
-        let list = pages[search] ?? [LoadOwnersUseCaseTests.page([])]
-        let index = cursor.flatMap { Int($0.dropFirst()) }.map { $0 - 1 } ?? 0
-        return list[min(index, list.count - 1)]
-    }
-
-    func items(ids: [String]) async throws -> [OwnerItem] { [] }
-}
-
-private final class Clock: @unchecked Sendable {
-    private let lock = NSLock()
-    private var current = Date(timeIntervalSince1970: 1_000_000)
-    func now() -> Date { lock.lock(); defer { lock.unlock() }; return current }
-    func advance(_ seconds: TimeInterval) { lock.lock(); current += seconds; lock.unlock() }
 }
