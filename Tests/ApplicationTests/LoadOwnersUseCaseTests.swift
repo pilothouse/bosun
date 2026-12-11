@@ -146,7 +146,9 @@ final class LoadOwnersUseCaseTests: XCTestCase {
         _ = await late
 
         let current = await useCase.current
-        XCTAssertEqual(current, .empty, "a refresh from before sign-out must not refill the list")
+        XCTAssertEqual(current.items, [], "a refresh from before sign-out must not refill the list")
+        XCTAssertNil(current.fetchedAt)
+        XCTAssertNil(current.failure)
     }
 
     func testResetForgetsTheItemsAndMakesTheNextLoadFetch() async {
@@ -157,7 +159,8 @@ final class LoadOwnersUseCaseTests: XCTestCase {
         let due = await useCase.isDue()
         let current = await useCase.current
         XCTAssertTrue(due)
-        XCTAssertEqual(current, .empty)
+        XCTAssertEqual(current.items, [])
+        XCTAssertNil(current.fetchedAt)
     }
 
     // MARK: When a refresh is due

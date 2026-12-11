@@ -1,43 +1,6 @@
 import Domain
 import Foundation
 
-/// What the Owners sidebar shows: the merged "Mine" items of every owner (the caller filters to the
-/// followed ones, so following or unfollowing needs no refetch), when they were last fetched, which
-/// searches hit the page cap and their totals, what the last refresh cost, and the last refresh's
-/// failure (the previous items stay).
-public struct OwnersSnapshot: Sendable, Equatable {
-    public let items: [OwnerItem]
-    public let fetchedAt: Date?
-    public let truncated: Set<MineSearch>
-    public let totals: [MineSearch: Int]
-    /// GraphQL points the last successful refresh spent.
-    public let cost: Int
-    public let failure: GitHubAPIError?
-
-    public init(items: [OwnerItem], fetchedAt: Date?, truncated: Set<MineSearch>, totals: [MineSearch: Int],
-                cost: Int, failure: GitHubAPIError?) {
-        self.items = items
-        self.fetchedAt = fetchedAt
-        self.truncated = truncated
-        self.totals = totals
-        self.cost = cost
-        self.failure = failure
-    }
-
-    public static let empty = OwnersSnapshot(items: [], fetchedAt: nil, truncated: [], totals: [:],
-                                             cost: 0, failure: nil)
-
-    func failing(_ error: GitHubAPIError) -> OwnersSnapshot {
-        OwnersSnapshot(items: items, fetchedAt: fetchedAt, truncated: truncated, totals: totals,
-                       cost: cost, failure: error)
-    }
-
-    func with(items: [OwnerItem]) -> OwnersSnapshot {
-        OwnersSnapshot(items: items, fetchedAt: fetchedAt, truncated: truncated, totals: totals,
-                       cost: cost, failure: failure)
-    }
-}
-
 /// Loads the Owners items: the five `MineSearch`es one after another (at most `MineSearch.maxPages`
 /// each), merged by `MineSearch.merge`. A caller arriving while a refresh runs joins it. A failed
 /// refresh keeps the last good items and reports the failure alongside; it also waits a full
@@ -60,6 +23,8 @@ public actor LoadOwnersUseCase {
     private let search: GitHubMineSearch
     private let now: @Sendable () -> Date
     private var snapshot = OwnersSnapshot.empty
+    /// The last `OwnersSnapshot.version` handed out; never goes back, not even on `reset()`.
+    private var version = 0
     /// When the last refresh finished, success or not: what `OwnersRefreshPolicy` measures from.
     private var lastAttemptAt: Date?
     private var rateLimit: RateLimit?
@@ -101,7 +66,7 @@ public actor LoadOwnersUseCase {
     /// Forget the items, the budget and any running refresh (sign-out).
     public func reset() {
         generation += 1
-        snapshot = .empty
+        publish(.empty)
         lastAttemptAt = nil
         rateLimit = nil
         inFlight = nil
@@ -114,7 +79,13 @@ public actor LoadOwnersUseCase {
     public func record(_ edit: BlockerEdit, reread items: [OwnerItem], generation: Int) {
         guard generation == self.generation else { return }
         editsSinceLoad.append(edit)
-        snapshot = snapshot.with(items: layingEdits(over: MineSearch.replacing(snapshot.items, with: items)))
+        publish(snapshot.with(items: layingEdits(over: MineSearch.replacing(snapshot.items, with: items))))
+    }
+
+    /// Store `next` as the list, one version newer than the last.
+    private func publish(_ next: OwnersSnapshot) {
+        version += 1
+        snapshot = next.stamped(version)
     }
 
     private func layingEdits(over items: [OwnerItem]) -> [OwnerItem] {
@@ -132,14 +103,13 @@ public actor LoadOwnersUseCase {
             if case .rateLimited(let resetAt) = failure, let resetAt {
                 rateLimit = RateLimit(limit: rateLimit?.limit ?? 0, remaining: 0, resetAt: resetAt)
             }
-            snapshot = snapshot.failing(failure)
+            publish(snapshot.failing(failure))
         } else {
             // Edits from before this refresh started are in its data; later ones may not be.
             editsSinceLoad.removeFirst(min(editsBefore, editsSinceLoad.count))
-            snapshot = OwnersSnapshot(items: layingEdits(over: MineSearch.merge(fetched.results)),
-                                      fetchedAt: lastAttemptAt,
-                                      truncated: fetched.truncated, totals: fetched.totals,
-                                      cost: fetched.cost, failure: nil)
+            publish(OwnersSnapshot(items: layingEdits(over: MineSearch.merge(fetched.results)),
+                                   fetchedAt: lastAttemptAt, truncated: fetched.truncated,
+                                   totals: fetched.totals, cost: fetched.cost, failure: nil))
         }
         return snapshot
     }

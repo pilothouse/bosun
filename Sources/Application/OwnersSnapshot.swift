@@ -1,0 +1,50 @@
+import Domain
+import Foundation
+
+/// What the Owners sidebar shows: the merged "Mine" items of every owner (the caller filters to the
+/// followed ones, so following or unfollowing needs no refetch), when they were last fetched, which
+/// searches hit the page cap and their totals, what the last refresh cost, and the last refresh's
+/// failure (the previous items stay).
+///
+/// `version` grows with every change `LoadOwnersUseCase` makes to the list (a load, a failed load, a
+/// recorded edit, a reset) and never goes back, so a caller holding several snapshots, such as a
+/// refresh that returns after an edit landed, keeps the one with the highest version.
+public struct OwnersSnapshot: Sendable, Equatable {
+    public let items: [OwnerItem]
+    public let fetchedAt: Date?
+    public let truncated: Set<MineSearch>
+    public let totals: [MineSearch: Int]
+    /// GraphQL points the last successful refresh spent.
+    public let cost: Int
+    public let failure: GitHubAPIError?
+    public let version: Int
+
+    public init(items: [OwnerItem], fetchedAt: Date?, truncated: Set<MineSearch>, totals: [MineSearch: Int],
+                cost: Int, failure: GitHubAPIError?, version: Int = 0) {
+        self.items = items
+        self.fetchedAt = fetchedAt
+        self.truncated = truncated
+        self.totals = totals
+        self.cost = cost
+        self.failure = failure
+        self.version = version
+    }
+
+    public static let empty = OwnersSnapshot(items: [], fetchedAt: nil, truncated: [], totals: [:],
+                                             cost: 0, failure: nil)
+
+    func failing(_ error: GitHubAPIError) -> OwnersSnapshot {
+        OwnersSnapshot(items: items, fetchedAt: fetchedAt, truncated: truncated, totals: totals,
+                       cost: cost, failure: error, version: version)
+    }
+
+    func with(items: [OwnerItem]) -> OwnersSnapshot {
+        OwnersSnapshot(items: items, fetchedAt: fetchedAt, truncated: truncated, totals: totals,
+                       cost: cost, failure: failure, version: version)
+    }
+
+    func stamped(_ version: Int) -> OwnersSnapshot {
+        OwnersSnapshot(items: items, fetchedAt: fetchedAt, truncated: truncated, totals: totals,
+                       cost: cost, failure: failure, version: version)
+    }
+}
