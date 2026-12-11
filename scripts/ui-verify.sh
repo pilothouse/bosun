@@ -25,7 +25,12 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BIN="${BOSUN_APP_PATH:-$REPO/.build/debug/Bosun}"
+SRC_BIN="${BOSUN_APP_PATH:-$REPO/.build/debug/Bosun}"
+# Isolation: run a copy under its own name, so it reads its own defaults domain from a clean slate. The
+# plain dev binary shares the "Bosun" domain with every real-data dev run, and a layout left there
+# (Mission Control, say) changes what is on screen at launch.
+BIN="$REPO/.build/debug/BosunUIVerify"
+DOMAIN="BosunUIVerify"
 OUT="${OUT:-$REPO/.build/ui-verify.png}"
 
 # shellcheck source=lib/ax.sh
@@ -38,13 +43,16 @@ OUT="${OUT:-$REPO/.build/ui-verify.png}"
 # selected at launch and so never renders. Assert what's on screen, not what's in the fixture file.
 SEEDED=("build-box" "zsh prompt is slow over mosh" "scratchpad")
 
-[ -x "$BIN" ] || { echo "✗ missing binary: $BIN — run: swift build --disable-sandbox" >&2; exit 1; }
+[ -x "$SRC_BIN" ] || { echo "✗ missing binary: $SRC_BIN — run: swift build --disable-sandbox" >&2; exit 1; }
+cp "$SRC_BIN" "$BIN"
+defaults delete "$DOMAIN" >/dev/null 2>&1 || true
 
 CAF=""; APP_PID=""
 cleanup() {
   [ -n "$APP_PID" ] && kill "$APP_PID" 2>/dev/null || true
   [ -n "$CAF" ] && kill "$CAF" 2>/dev/null || true
-  pkill -x Bosun 2>/dev/null || true
+  rm -f "$BIN"
+  defaults delete "$DOMAIN" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT INT TERM
 
@@ -78,13 +86,33 @@ sleep 1
 # Poll until every seeded string is on screen (or ~15 s pass), not just until the first label shows:
 # the detail pane loads its issue asynchronously, and on a cold first launch right after a build the
 # rail was readable while the issue title wasn't yet — a false "never rendered".
+# ax_text_areas <pid> — the text of every text view in the window's scroll areas. The detail pane's
+# issue title and body are text views (AXTextArea), which `ax_texts` (static labels) never returns; on a
+# clean launch the title appears nowhere else, so read them here too.
+ax_text_areas() {
+  osascript <<OSA 2>/dev/null || true
+tell application "System Events"
+  tell (first process whose unix id is $1)
+    set out to ""
+    repeat with sa in (scroll areas of window 1)
+      repeat with t in (get properties of every text area of sa)
+        try
+          set out to out & (value of t) & linefeed
+        end try
+      end repeat
+    end repeat
+    return out
+  end tell
+end tell
+OSA
+}
 all_seeded_present() {
   local s
   for s in "${SEEDED[@]}"; do printf '%s' "$TEXTS" | grep -qiF "$s" || return 1; done
 }
 TEXTS=""
 for _ in $(seq 1 30); do
-  TEXTS=$(ax_texts "$APP_PID")
+  TEXTS=$(ax_texts "$APP_PID"; ax_text_areas "$APP_PID")
   [ -n "$TEXTS" ] && all_seeded_present && break
   sleep 0.5
 done
