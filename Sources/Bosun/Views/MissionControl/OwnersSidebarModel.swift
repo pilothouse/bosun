@@ -69,10 +69,6 @@ struct OwnersGroupSpec: Equatable {
     let openCount: Int
 }
 
-enum OwnersBadgeKind: Equatable {
-    case pullRequest, issue, epic
-}
-
 /// How a pill is colored; one case per demo class (`.p-ready`, `.p-you`, …).
 enum OwnersPillStyle: Equatable {
     case ready, yourMove, blocked, waiting, stale, epic, draft, frees, theirMove, closed
@@ -87,7 +83,7 @@ struct OwnersPillSpec: Equatable {
 struct OwnersCardSpec: Equatable {
     let key: String
     let depth: Int
-    let badge: OwnersBadgeKind
+    let badge: OwnersItemBadge
     let shortKey: String
     let pills: [OwnersPillSpec]
     let title: String
@@ -118,7 +114,7 @@ struct OwnersSessionRowSpec: Equatable {
 /// A related item in the detail (blocker, blocked item, sub-issue, epic, linked item).
 struct OwnersRelationRowSpec: Equatable {
     let key: String
-    let badge: OwnersBadgeKind
+    let badge: OwnersItemBadge
     let shortKey: String
     let title: String
     let pill: OwnersPillSpec?

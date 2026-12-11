@@ -11,7 +11,7 @@ private let ownerTones: [ConnectionColor] = [.blue, .purple, .teal, .orange, .gr
 // MARK: Badge and pills
 
 /// "PR" / "IS" / "EP" in the kind's tone.
-func ownersBadgeView(_ kind: OwnersBadgeKind, theme t: Theme) -> BoxView {
+func ownersBadgeView(_ kind: OwnersItemBadge, theme t: Theme) -> BoxView {
     switch kind {
     case .pullRequest: return ownersBadge("PR", tone: t.accent)
     case .issue: return ownersBadge("IS", tone: t.swatch(.yellow))

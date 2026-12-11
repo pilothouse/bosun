@@ -183,10 +183,10 @@ final class MissionOwnersModel {
     private func card(_ item: OwnerItem, depth: Int, repo: String, board: OwnersBoard, selected: OwnerItem?,
                       sessions: [OwnersSession]) -> OwnersCardSpec {
         let linked = sessions.filter { $0.itemKey == item.key }
-        return OwnersCardSpec(key: item.key, depth: depth, badge: Self.badge(item),
+        return OwnersCardSpec(key: item.key, depth: depth, badge: item.badge,
                               shortKey: OwnersKeyFormat.short(item.key, inRepo: repo),
                               pills: board.pills(for: item.key).map { Self.pill($0, inRepo: repo) },
-                              title: item.title, isBlocked: board.status(item.key)?.state == .blocked,
+                              title: item.title, isBlocked: board.status(item.key)?.isBlocked ?? false,
                               sessions: linked.count, sessionNeedsYou: linked.contains { $0.activity == .attention },
                               selected: item.key == selected?.key,
                               related: selected.map { OwnersRelation.of(item.key, toSelected: $0, board: board) != nil } ?? false)
@@ -207,12 +207,12 @@ final class MissionOwnersModel {
             return OwnersSessionRowSpec(id: session.id, activity: session.activity, title: session.title,
                                         label: "\(short(key)) · \(relation.label)")
         }
-        let row = { (ref: OwnerItemRef, kind: GitHubItemKind) in self.relationRow(ref, kind: kind, repo: repo, board: board) }
-        let subIssues = item.subIssues.map { summary -> OwnersSubIssuesSpec in
-            let keys = board.subIssues(of: item.key)
-            return OwnersSubIssuesSpec(done: summary.completed, total: summary.total, openOnBoard: keys.count,
-                                       moreOnGitHub: board.openSubIssuesOffBoard(of: item.key),
-                                       rows: keys.compactMap(board.item).map { relationRow($0, repo: repo, board: board) })
+        // What it lists (an epic's sub-issues, or blockers and what it blocks) is Domain's call.
+        let listed = OwnersDetail.of(item.key, board: board)
+        let row = { (related: OwnersRelatedItem) in Self.relationRow(related, repo: repo) }
+        let subIssues = listed?.subIssues.map { sub in
+            OwnersSubIssuesSpec(done: sub.done, total: sub.total, openOnBoard: sub.onBoard.count,
+                                moreOnGitHub: sub.moreOnGitHub, rows: sub.onBoard.map(row))
         }
         let pin = c.focusedPin == item.key ? "unpin focused session" : "pin focused session"
         let note = c.store.ownersEditNote.flatMap { note in
@@ -222,11 +222,9 @@ final class MissionOwnersModel {
                                 strongPrefix: Self.strongPrefix(explanation, text: text),
                                 ownSessions: own.count, sessions: own + related,
                                 pinTitle: c.hasFocusedPane ? pin : nil,
-                                blockedBy: item.isEpic ? nil : (board.status(item.key)?.openBlockers ?? []).map { row($0, .issue) },
-                                blocks: item.isEpic ? nil : item.openBlocking.map { row($0, .issue) },
-                                subIssues: item.isEpic ? subIssues : nil,
-                                partOf: item.parent.map { row($0, .issue) },
-                                linked: item.closes.map { row($0, item.closesKind) },
+                                blockedBy: listed?.blockedBy?.map(row), blocks: listed?.blocks?.map(row),
+                                subIssues: subIssues, partOf: listed?.partOf.map(row),
+                                linked: listed?.linked.map(row) ?? [],
                                 canEditBlockers: c.canEditBlockers,
                                 editing: c.store.ownersPendingEdits.contains { $0.target.key == item.key },
                                 blockerForm: c.canEditBlockers ? blockerForm(item, repo: repo, board: board) : nil,
@@ -245,20 +243,17 @@ final class MissionOwnersModel {
         return OwnersBlockerFormSpec(options: options, chosen: picked ?? first)
     }
 
-    /// A related item: drawn from the board when it is there, else from the ref (with `kind` for its badge).
-    private func relationRow(_ ref: OwnerItemRef, kind: GitHubItemKind, repo: String,
-                             board: OwnersBoard) -> OwnersRelationRowSpec {
-        if let item = board.item(ref.key) { return relationRow(item, repo: repo, board: board) }
-        return OwnersRelationRowSpec(key: ref.key, badge: kind == .pullRequest ? .pullRequest : .issue,
-                                     shortKey: OwnersKeyFormat.short(ref.key, inRepo: repo), title: ref.title,
-                                     pill: ref.isOpen ? nil : OwnersPillSpec(text: "closed", style: .closed),
-                                     onBoard: false)
-    }
-
-    private func relationRow(_ item: OwnerItem, repo: String, board: OwnersBoard) -> OwnersRelationRowSpec {
-        OwnersRelationRowSpec(key: item.key, badge: Self.badge(item),
-                              shortKey: OwnersKeyFormat.short(item.key, inRepo: repo), title: item.title,
-                              pill: board.pills(for: item.key).first.map { Self.pill($0, inRepo: repo) }, onBoard: true)
+    /// A related item's row: its key shortened for the group, and the pill for where it stands.
+    private static func relationRow(_ related: OwnersRelatedItem, repo: String) -> OwnersRelationRowSpec {
+        let pill: OwnersPillSpec?
+        switch related.state {
+        case .onBoard(let state): pill = Self.pill(state, inRepo: repo)
+        case .closed: pill = OwnersPillSpec(text: "closed", style: .closed)
+        case .openElsewhere: pill = nil
+        }
+        return OwnersRelationRowSpec(key: related.key, badge: related.badge,
+                                     shortKey: OwnersKeyFormat.short(related.key, inRepo: repo), title: related.title,
+                                     pill: pill, onBoard: related.isOnBoard)
     }
 
     // MARK: Presentation mapping
@@ -270,11 +265,6 @@ final class MissionOwnersModel {
             names[org.login.lowercased()] = (org.name, false)
         }
         return names
-    }
-
-    static func badge(_ item: OwnerItem) -> OwnersBadgeKind {
-        if item.isEpic { return .epic }
-        return item.kind == .pullRequest ? .pullRequest : .issue
     }
 
     static func pill(_ pill: OwnersPill, inRepo repo: String) -> OwnersPillSpec {
