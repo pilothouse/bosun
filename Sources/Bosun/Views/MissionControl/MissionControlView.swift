@@ -827,8 +827,9 @@ final class MissionControlView: FlippedView {
     // MARK: Keyboard focus
 
     /// Keep the keyboard on a shown tile: if the active pane is filtered out, move focus to the first
-    /// visible tile; if focus fell to the window (a tile was hidden or removed under it), put it back on
-    /// the active pane. Never steals focus from a text field or another view.
+    /// visible tile; if focus fell to the window (a tile was hidden or removed under it, or the Owners
+    /// sidebar holding it was hidden), put it back on the active pane. Never steals focus from a text
+    /// field or another view, the shown Owners sidebar included.
     private func ensureKeyboardFocus() {
         guard let window else { return }
         let active = terminal.activePaneId
@@ -838,7 +839,9 @@ final class MissionControlView: FlippedView {
             return
         }
         let responder = window.firstResponder
-        if responder == nil || responder === window, let active {
+        // A hidden Owners sidebar (⌃⌘T while it had the keyboard) counts as nobody holding it.
+        let lost = responder == nil || responder === window || (responder === owners && owners.isHidden)
+        if lost, let active {
             DispatchQueue.main.async { [weak self] in self?.focusTile(active) }
         }
     }
