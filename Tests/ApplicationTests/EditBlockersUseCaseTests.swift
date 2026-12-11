@@ -74,13 +74,15 @@ final class EditBlockersUseCaseTests: XCTestCase {
     }
 
     private static func issue(_ key: String, blockedBy: [String] = [], blocking: [String] = [],
-                              title: String? = nil) -> OwnerItem {
+                              title: String? = nil, openBlockedByCount: Int? = nil,
+                              openBlockingCount: Int? = nil) -> OwnerItem {
         let base = ref(key)
         return OwnerItem(nodeID: base.nodeID, repo: base.repo, number: base.number, kind: .issue,
                          title: title ?? key,
                          url: URL(string: "https://github.com/\(base.repo)/issues/\(base.number)")!,
                          createdAt: Date(timeIntervalSince1970: 0), updatedAt: Date(timeIntervalSince1970: 0),
-                         blockedBy: blockedBy.map(ref), blocking: blocking.map(ref))
+                         blockedBy: blockedBy.map(ref), blocking: blocking.map(ref),
+                         openBlockedByCount: openBlockedByCount, openBlockingCount: openBlockingCount)
     }
 
     private let target = issue("acme/api#468")
@@ -154,6 +156,22 @@ final class EditBlockersUseCaseTests: XCTestCase {
         let stored = await owners.current.items
         XCTAssertEqual(stored.first { $0.key == "acme/api#468" }?.blockedBy.map(\.key), ["acme/api#480"])
         XCTAssertEqual(stored.first { $0.key == "acme/api#480" }?.blocking.map(\.key), ["acme/api#468"])
+    }
+
+    func testARemovedBlockerStaysGoneWhileGitHubsCountsCatchUp() async throws {
+        // GitHub answers the links at once and its open counts a second or two later.
+        let loaded = [Self.issue("acme/api#468", blockedBy: ["acme/api#480"], openBlockedByCount: 1),
+                      Self.issue("acme/api#480", blocking: ["acme/api#468"], openBlockingCount: 1)]
+        let lagging = [Self.issue("acme/api#468", openBlockedByCount: 1),
+                       Self.issue("acme/api#480", openBlockingCount: 1)]
+        let harness = await setUp(loaded: loaded, reread: lagging)
+        let edit = try BlockerEditPolicy.remove(blocker: "acme/api#480", from: "acme/api#468", in: loaded).get()
+
+        _ = await harness.useCase.apply(edit)
+
+        let stored = await harness.owners.current.items
+        XCTAssertEqual(stored.first { $0.key == "acme/api#468" }?.openBlockedByCount, 0)
+        XCTAssertEqual(stored.first { $0.key == "acme/api#480" }?.openBlockingCount, 0)
     }
 
     func testTwoEditsSharingABlockerBothStay() async throws {

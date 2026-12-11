@@ -52,9 +52,9 @@ public struct EditBlockersUseCase: Sendable {
             // The write went through; the patch below shows it until the next refresh reconciles.
             reread = loaded.filter { ids.contains($0.nodeID) }
         }
-        // A replica that hasn't caught up answers the old state; the patch is idempotent, so laying it
-        // over a read that already has the edit changes nothing.
-        let updated = BlockerEditPolicy.applying(checked, to: reread)
+        // A replica that hasn't caught up answers the old state, and GitHub's open counts trail its
+        // links; `settled` lays the edit over the links and takes the moved counts from `loaded`.
+        let updated = BlockerEditPolicy.settled(checked, reread: reread, loaded: loaded)
         await owners.record(checked, reread: updated, generation: generation)
         return .success(updated)
     }

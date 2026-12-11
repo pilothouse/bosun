@@ -144,6 +144,52 @@ final class BlockerEditPolicyTests: XCTestCase {
         XCTAssertEqual(BlockerEditPolicy.applying(edit, to: once), once)
     }
 
+    // MARK: Re-read right after the write
+
+    /// GitHub answers the links at once but its open counts a second or two later (seen live,
+    /// 2026-12-11), so the re-read can pair "no blockers" with "1 open blocker".
+    func testARemovedBlockerStaysGoneWhenTheReReadsCountsLag() throws {
+        let loaded = [ownerItem("acme/api#468", blockedBy: [ref("acme/api#480")], openBlockedByCount: 1),
+                      ownerItem("acme/api#480", blocking: [ref("acme/api#468")], openBlockingCount: 1)]
+        let lagging = [ownerItem("acme/api#468", openBlockedByCount: 1),
+                       ownerItem("acme/api#480", openBlockingCount: 1)]
+        let edit = try BlockerEditPolicy.remove(blocker: "acme/api#480", from: "acme/api#468", in: loaded).get()
+
+        let settled = BlockerEditPolicy.settled(edit, reread: lagging, loaded: loaded)
+
+        let board = OwnersBoard(items: settled, viewer: "deckhand", sessions: [], now: OwnersClock.now)
+        XCTAssertEqual(board.status("acme/api#468")?.state, .ready)
+        XCTAssertEqual(board.status("acme/api#480")?.frees, 0)
+    }
+
+    func testAnAddedBlockerCountsOnceWhenTheReReadsCountsLag() throws {
+        let loaded = [ownerItem("acme/api#468", blockedBy: [ref("acme/api#1")], openBlockedByCount: 25),
+                      ownerItem("acme/api#480", openBlockingCount: 0)]
+        let lagging = [ownerItem("acme/api#468", blockedBy: [ref("acme/api#1"), ref("acme/api#480")],
+                                 openBlockedByCount: 25),
+                       ownerItem("acme/api#480", blocking: [ref("acme/api#468")], openBlockingCount: 0)]
+        let edit = try add("acme/api#480", to: "acme/api#468", in: loaded).get()
+
+        let settled = BlockerEditPolicy.settled(edit, reread: lagging, loaded: loaded)
+
+        let board = OwnersBoard(items: settled, viewer: "deckhand", sessions: [], now: OwnersClock.now)
+        XCTAssertEqual(board.status("acme/api#468")?.openBlockerCount, 26)
+        XCTAssertEqual(board.item("acme/api#468")?.blockedBy.map(\.key), ["acme/api#1", "acme/api#480"])
+    }
+
+    func testAReReadThatAlreadyCountsTheEditIsNotCountedTwice() throws {
+        let loaded = [ownerItem("acme/api#468", openBlockedByCount: 0), ownerItem("acme/api#480")]
+        let fresh = [ownerItem("acme/api#468", blockedBy: [ref("acme/api#480")], openBlockedByCount: 1),
+                     ownerItem("acme/api#480", blocking: [ref("acme/api#468")], openBlockingCount: 1)]
+        let edit = try add("acme/api#480", to: "acme/api#468", in: loaded).get()
+
+        let settled = BlockerEditPolicy.settled(edit, reread: fresh, loaded: loaded)
+
+        let board = OwnersBoard(items: settled, viewer: "deckhand", sessions: [], now: OwnersClock.now)
+        XCTAssertEqual(board.status("acme/api#468")?.openBlockerCount, 1)
+        XCTAssertEqual(board.status("acme/api#480")?.frees, 1)
+    }
+
     func testPatchKeepsEveryOtherFieldAndTheOrder() throws {
         let edit = try add("acme/api#480", to: "acme/api#468").get()
         let patched = BlockerEditPolicy.applying(edit, to: items)

@@ -157,6 +157,24 @@ public enum BlockerEditPolicy {
         }
     }
 
+    /// The items re-read right after `edit` was written, made to agree with it. GitHub answers the
+    /// `blockedBy` / `blocking` links at once but its open counts (`issueDependenciesSummary`) a second
+    /// or two later, so a re-read in that gap can pair "no blockers" with "1 open blocker". Links come
+    /// from `reread` with the edit laid over (as `applying`); the two counts the edit moves (the
+    /// target's open blocked-by, the blocker's open blocking) come from `loaded`, the list before the
+    /// write, moved by the edit. An item missing from `loaded` keeps the re-read's counts.
+    public static func settled(_ edit: BlockerEdit, reread: [OwnerItem], loaded: [OwnerItem]) -> [OwnerItem] {
+        let edited = [edit.target.nodeID, edit.blocker.nodeID]
+        let expected = applying(edit, to: loaded.filter { edited.contains($0.nodeID) })
+        return applying(edit, to: reread).map { item in
+            guard let before = expected.first(where: { $0.nodeID == item.nodeID }) else { return item }
+            if item.nodeID == edit.target.nodeID {
+                return item.replacing(blockedBy: item.blockedBy, openBlockedByCount: before.openBlockedByCount)
+            }
+            return item.replacing(blocking: item.blocking, openBlockingCount: before.openBlockingCount)
+        }
+    }
+
     // MARK: Helpers
 
     private static func canTakePart(_ item: OwnerItem) -> Bool { refusal(for: item) == nil }
