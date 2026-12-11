@@ -127,7 +127,7 @@ final class OwnersLayoutTests: XCTestCase {
     func testOwnersSortByBallThenYourMoveCountThenFollowedOrder() {
         let items = [
             ownerItem("idle/a#1"),
-            ownerItem("waits/a#1", recentComments: [OwnerComment(login: "deckhand", isBot: false,
+            ownerItem("waits/a#1", author: "mara-o", recentComments: [OwnerComment(login: "deckhand", isBot: false,
                                                                 createdAt: OwnersClock.daysAgo(1))]),
             ownerItem("one/a#1"), ownerItem("two/a#1"), ownerItem("two/a#2"),
             ownerItem("zed/a#1"), ownerItem("late/a#1")

@@ -97,8 +97,17 @@ extension OwnersBall {
         guard let last = human.max(by: { $0.createdAt < $1.createdAt }),
               now.timeIntervalSince(last.createdAt) <= commentWindow else { return .nobody }
         if OwnersKeyFormat.same(last.login, viewer) {
+            guard hasOtherHuman(item, comments: human, viewer: viewer) else { return .nobody }
             return OwnersBallReading(reason: .youRepliedLast, since: last.createdAt)
         }
         return OwnersBallReading(reason: .replyOwed(commenter: last.login), since: last.createdAt)
+    }
+
+    /// Whether a human other than the viewer takes part: someone else (a deleted account counts)
+    /// wrote the item, or commented on it. Without one, the viewer's comments are notes to self and
+    /// nobody is waited on.
+    private static func hasOtherHuman(_ item: OwnerItem, comments: [OwnerComment], viewer: String) -> Bool {
+        let someoneElseWrote = !item.authorIsBot && !(item.author.map { OwnersKeyFormat.same($0, viewer) } ?? false)
+        return someoneElseWrote || comments.contains { !OwnersKeyFormat.same($0.login, viewer) }
     }
 }

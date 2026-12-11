@@ -13,7 +13,7 @@ final class OwnersCountsTests: XCTestCase {
     private lazy var yourMove = status(ownerItem("a/b#1"), needsYou: true)
     private lazy var ready = status(ownerItem("a/b#2"))
     private lazy var blocked = status(ownerItem("a/b#3", blockedBy: [ref("a/b#2")]))
-    private lazy var waiting = status(ownerItem("a/b#4", recentComments: [
+    private lazy var waiting = status(ownerItem("a/b#4", author: "mara-o", recentComments: [
         OwnerComment(login: "deckhand", isBot: false, createdAt: OwnersClock.daysAgo(1))
     ]))
     private lazy var epic = status(ownerItem("a/b#5", subIssues: OwnerSubIssueSummary(completed: 1, total: 2)))

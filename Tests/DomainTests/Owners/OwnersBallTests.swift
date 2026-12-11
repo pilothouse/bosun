@@ -121,8 +121,42 @@ final class OwnersBallTests: XCTestCase {
     }
 
     func testBotCommentsAreSkipped() {
-        let issue = ownerItem("acme/web#88", recentComments: [comment("deckhand", daysAgo: 4),
-                                                              comment("ci[bot]", daysAgo: 1, isBot: true)])
+        let issue = ownerItem("acme/web#88", author: "mara-o",
+                              recentComments: [comment("deckhand", daysAgo: 4),
+                                               comment("ci[bot]", daysAgo: 1, isBot: true)])
+        XCTAssertEqual(read(issue).reason, .youRepliedLast)
+    }
+
+    // MARK: Notes to self
+
+    func testYourOwnIssueWithOnlyYourCommentsIsNobodysMove() {
+        let notes = ownerItem("deckhand/dotfiles#3", recentComments: [comment("deckhand", daysAgo: 5),
+                                                                      comment("deckhand", daysAgo: 1)])
+        XCTAssertEqual(read(notes), OwnersBallReading(reason: nil, since: nil))
+    }
+
+    func testBotsDoNotCountAsSomeoneTakingPart() {
+        let notes = ownerItem("deckhand/dotfiles#3", recentComments: [comment("ci[bot]", daysAgo: 2, isBot: true),
+                                                                      comment("deckhand", daysAgo: 1)])
+        XCTAssertEqual(read(notes).ball, .nobody)
+        let botIssue = ownerItem("acme/api#9", author: "renovate[bot]", authorIsBot: true,
+                                 recentComments: [comment("deckhand", daysAgo: 1)])
+        XCTAssertEqual(read(botIssue).ball, .nobody)
+    }
+
+    func testYourOwnIssueWaitsOnThemOnceSomeoneElseCommented() {
+        let issue = ownerItem("deckhand/dotfiles#3", recentComments: [comment("mara-o", daysAgo: 6),
+                                                                      comment("deckhand", daysAgo: 1)])
+        XCTAssertEqual(read(issue).reason, .youRepliedLast)
+    }
+
+    func testSomeoneElsesIssueWaitsOnThemWhenYouAreTheOnlyCommenter() {
+        let issue = ownerItem("acme/web#88", author: "mara-o", recentComments: [comment("deckhand", daysAgo: 4)])
+        XCTAssertEqual(read(issue).reason, .youRepliedLast)
+    }
+
+    func testDeletedAuthorCountsAsSomeoneElse() {
+        let issue = ownerItem("acme/web#88", author: nil, recentComments: [comment("deckhand", daysAgo: 4)])
         XCTAssertEqual(read(issue).reason, .youRepliedLast)
     }
 

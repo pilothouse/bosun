@@ -36,7 +36,8 @@ enum OwnersMockup {
                   parent: ref("lighthouse-labs/beacon#305")),
         ownerItem("lighthouse-labs/beacon#308", title: "Queue writes while offline",
                   blockedBy: [ref("lighthouse-labs/beacon#312")], parent: ref("lighthouse-labs/beacon#305")),
-        ownerItem("lighthouse-labs/beacon#309", title: "Wording for the merge prompt", recentComments: [
+        ownerItem("lighthouse-labs/beacon#309", title: "Wording for the merge prompt", author: "mara-o",
+                  recentComments: [
             OwnerComment(login: "deckhand", isBot: false, createdAt: OwnersClock.daysAgo(2))
         ], parent: ref("lighthouse-labs/beacon#305")),
         ownerItem("northwind-io/portal#57", kind: .pullRequest, title: "Partner SSO callback", isDraft: true),

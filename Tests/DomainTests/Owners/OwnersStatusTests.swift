@@ -13,7 +13,7 @@ final class OwnersStatusTests: XCTestCase {
         OwnersStatus.pills(for: item, status: status(item)).map { $0.label(inRepo: repo) }
     }
 
-    private let waitingIssue = ownerItem("acme/api#88", recentComments: [
+    private let waitingIssue = ownerItem("acme/api#88", author: "mara-o", recentComments: [
         OwnerComment(login: "deckhand", isBot: false, createdAt: OwnersClock.daysAgo(4))
     ])
     private let redPullRequest = ownerItem("acme/api#482", kind: .pullRequest, checks: .failing)
@@ -83,7 +83,7 @@ final class OwnersStatusTests: XCTestCase {
         XCTAssertEqual(OwnersStatus.pills(for: waitingIssue, status: status(waitingIssue)),
                        [.waiting(age: 4 * 86_400, isStale: true)])
         XCTAssertEqual(pills(waitingIssue), ["waiting 4d"])
-        let fresh = ownerItem("acme/api#9", recentComments: [
+        let fresh = ownerItem("acme/api#9", author: "mara-o", recentComments: [
             OwnerComment(login: "deckhand", isBot: false, createdAt: OwnersClock.daysAgo(2))
         ])
         XCTAssertEqual(OwnersStatus.pills(for: fresh, status: status(fresh)),

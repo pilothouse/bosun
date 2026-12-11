@@ -31,7 +31,7 @@ final class OwnersExplanationTests: XCTestCase {
     }
 
     func testBlockedNamesEachBlockerWithWhereItStands() {
-        let waiting = ownerItem("acme/api#1", recentComments: [comment("deckhand", daysAgo: 4)])
+        let waiting = ownerItem("acme/api#1", author: "mara-o", recentComments: [comment("deckhand", daysAgo: 4)])
         let blocked = ownerItem("acme/api#2", blockedBy: [ref("acme/api#9")])
         let mine = ownerItem("acme/api#3", kind: .pullRequest, checks: .failing)
         let ready = ownerItem("acme/web#4")
@@ -78,7 +78,8 @@ final class OwnersExplanationTests: XCTestCase {
     }
 
     func testTheirMoveNamesTheOwnerAndGoesStaleAfterThreeDays() {
-        let item = ownerItem("harborworks/atlas-web#88", recentComments: [comment("deckhand", daysAgo: 4)])
+        let item = ownerItem("harborworks/atlas-web#88", author: "mara-o",
+                             recentComments: [comment("deckhand", daysAgo: 4)])
         XCTAssertEqual(explain("harborworks/atlas-web#88", [item]),
                        .theirs(reason: .youRepliedLast, owner: "harborworks", isPersonal: false,
                                age: 4 * 86_400, isStale: true))
