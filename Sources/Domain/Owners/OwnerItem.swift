@@ -78,7 +78,6 @@ public struct OwnerItem: Sendable, Equatable {
     /// The author's login; nil for a deleted account.
     public let author: String?
     public let authorIsBot: Bool
-    public let assignees: [String]
     /// Users and team slugs a review is requested from.
     public let requestedReviewers: [String]
     public let reviewDecision: OwnerReviewDecision?
@@ -94,8 +93,8 @@ public struct OwnerItem: Sendable, Equatable {
 
     public init(nodeID: String, repo: String, number: Int, kind: GitHubItemKind, title: String,
                 url: URL, createdAt: Date, updatedAt: Date, isDraft: Bool = false,
-                author: String? = nil, authorIsBot: Bool = false, assignees: [String] = [],
-                requestedReviewers: [String] = [], reviewDecision: OwnerReviewDecision? = nil,
+                author: String? = nil, authorIsBot: Bool = false, requestedReviewers: [String] = [],
+                reviewDecision: OwnerReviewDecision? = nil,
                 checks: OwnerChecks = .noChecks, lastCommitAt: Date? = nil,
                 recentComments: [OwnerComment] = [], blockedBy: [OwnerItemRef] = [],
                 blocking: [OwnerItemRef] = [], parent: OwnerItemRef? = nil,
@@ -112,7 +111,6 @@ public struct OwnerItem: Sendable, Equatable {
         self.isDraft = isDraft
         self.author = author
         self.authorIsBot = authorIsBot
-        self.assignees = assignees
         self.requestedReviewers = requestedReviewers
         self.reviewDecision = reviewDecision
         self.checks = checks
