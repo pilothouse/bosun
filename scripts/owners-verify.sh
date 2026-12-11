@@ -97,12 +97,20 @@ dist() {
   python3 -c "a,b='$1','$2'; print(sum(abs(int(a[i:i+2],16)-int(b[i:i+2],16)) for i in (0,2,4)))"
 }
 
-# bluer <hex> <than hex> — the first is bluer (b − r) than the second by a clear margin.
-bluer() {
-  python3 -c "
-a='$1'; p='$2'
-r,b=int(a[0:2],16),int(a[4:6],16); pr,pb=int(p[0:2],16),int(p[4:6],16)
-exit(0 if (b-r)-(pb-pr) >= 25 else 1)"
+# accent <theme> — the theme's accent colour (Theme.swift). Nord's is cyan, not blue, so "turned
+# accent" is measured against each theme's own accent rather than as "got bluer".
+accent() {
+  case "$1" in
+    operator|carbon) echo 7c8cff ;;
+    nord) echo 88c0d0 ;;
+    light) echo 4f5bff ;;
+    *) fail "no accent known for theme '$1'" ;;
+  esac
+}
+# toward_accent <hex> <than hex> — the first sits clearly closer to the theme's accent than the second.
+toward_accent() {
+  local a; a="$(accent "$THEME")"
+  [ $(( $(dist "$2" "$a") - $(dist "$1" "$a") )) -ge 40 ]
 }
 
 front() {
@@ -203,6 +211,7 @@ close_on_row() {
 # The popup has no label; it fills the row left of the button, so aim 40pt left of the button.
 add_blocker() {
   local bx by ax ay
+  reveal "Add blocker"
   read -r bx by <<<"$(list_texts | awk -F'|' '$1=="Add blocker"{print int($2), int($3+$5/2); exit}')"
   [ -n "${bx:-}" ] || fail "no 'Add blocker' control in the selected item's detail"
   click 1 "$((bx - 40))" "$by"
@@ -210,6 +219,79 @@ add_blocker() {
   key 'key code 36'; pause 1.0
   read -r ax ay <<<"$(center_of list_texts "Add blocker")"
   click 1 "$ax" "$ay"
+}
+
+# reveal <label> [last] — scroll the Owners list until the label (the first match, or the last with
+# "last") sits inside the visible list. AX reports positions for labels scrolled out of view too, and a
+# click at such a centre lands on whatever is drawn there: a selected item's detail opens inline and can
+# push the next card below the list. It nudges the list's scroll bar once and reads how far the label
+# moved, so it needs no content height. Fails when the label is missing or the list can't scroll to it.
+reveal() {
+  local result
+  result="$(osascript <<OSA 2>/dev/null || true
+on labelY(sa, l, wantLast)
+  tell application "System Events"
+    set found to missing value
+    repeat with t in (get properties of every static text of sa)
+      try
+        if (value of t) is l then
+          set found to (item 2 of (position of t)) + ((item 2 of (size of t)) / 2)
+          if not wantLast then return found
+        end if
+      end try
+    end repeat
+    return found
+  end tell
+end labelY
+
+tell application "System Events"
+  tell (first process whose unix id is $APP_PID)
+    set best to missing value
+    set bestX to -1
+    repeat with sa in (scroll areas of window 1)
+      set p to position of sa
+      if (item 1 of p) > bestX then
+        set bestX to item 1 of p
+        set best to sa
+      end if
+    end repeat
+    if best is missing value then return "no list"
+    set top to item 2 of (get position of best)
+    set h to item 2 of (get size of best)
+    set y0 to my labelY(best, "$1", $([ "${2:-}" = last ] && echo true || echo false))
+    if y0 is missing value then return "missing"
+    if y0 > top + 24 and y0 < top + h - 24 then return "visible"
+    try
+      set bar to scroll bar 1 of best
+    on error
+      return "no scroll bar"
+    end try
+    set v0 to value of bar
+    if v0 < 0.5 then
+      set probe to v0 + 0.05
+    else
+      set probe to v0 - 0.05
+    end if
+    set value of bar to probe
+    delay 0.3
+    set y1 to my labelY(best, "$1", $([ "${2:-}" = last ] && echo true || echo false))
+    if y1 is missing value or y1 = y0 then return "stuck"
+    set v to v0 + (y0 - (top + h / 2)) / ((y0 - y1) / (probe - v0))
+    if v < 0 then set v to 0
+    if v > 1 then set v to 1
+    set value of bar to v
+    delay 0.3
+    set y2 to my labelY(best, "$1", $([ "${2:-}" = last ] && echo true || echo false))
+    if y2 is missing value or y2 < top or y2 > top + h then return "still out of view"
+    return "scrolled"
+  end tell
+end tell
+OSA
+)"
+  case "$result" in
+    visible|scrolled) ;;
+    *) fail "can't bring '$1' into the Owners list's view (${result:-osascript error})" ;;
+  esac
 }
 
 # chip_count <label> — the count label right after the chip's label (they are separate labels).
@@ -331,7 +413,7 @@ for THEME in $THEMES; do
   click 1 "$KX" "$KY"
   expect "selecting #468 should open its detail ('Held by #480')" list_contains "Held by #480"
   L_SEL="$(sample "$(border "$LX" "$LY")")"; P_DIM="$(sample "$(textrect "$PX" "$PY")")"
-  bluer "$L_SEL" "$L_PLAIN" || fail "the #468 tile's outline $L_SEL should turn accent (was $L_PLAIN)"
+  toward_accent "$L_SEL" "$L_PLAIN" || fail "the #468 tile's outline $L_SEL should turn accent (was $L_PLAIN)"
   d="$(dist "$P_TEXT" "$P_DIM")"
   [ "$d" -ge 6 ] || fail "the unlinked tile should dim (text $P_DIM vs $P_TEXT, distance $d)"
   screencapture -x -o -R"$WX,$WY,$WW,$WH" "$REPO/.build/owners-verify-$THEME-selected.png"
@@ -360,6 +442,7 @@ for THEME in $THEMES; do
 
   # 8. Add atlas-web#88 as a blocker of #480: the panel shows it at once, then the fake confirms it.
   FREES_BEFORE="$(label_count "frees 1")"
+  reveal "#480"
   read -r CX CY <<<"$(center_of list_texts "#480")"
   click 1 "$CX" "$CY"
   expect "#480's detail should open ('Closing it frees 1 item')" list_contains "Closing it frees 1 item"
@@ -375,6 +458,7 @@ for THEME in $THEMES; do
   echo "✓ [$THEME] add #88 → #480: Blocked 4 · Ready 4, ghost row, 'blocked by #88', frees $FREES_BEFORE → $FREES_AFTER"
 
   # 9. #480 as a blocker of #88 would close a loop: refused, nothing changes.
+  reveal "#88"
   read -r CX CY <<<"$(center_of list_texts "#88")"
   click 1 "$CX" "$CY"
   expect "#88's detail should open ('you replied last')" list_contains "you replied last"
@@ -387,10 +471,12 @@ for THEME in $THEMES; do
 
   # 10. Remove #480 from #468 with the × on its "Blocked by" row (#468 now sits in atlas-web, so its keys
   #     read "atlas-api#…").
+  reveal "atlas-api#468"
   read -r CX CY <<<"$(center_of list_texts "atlas-api#468")"
   [ -n "${CX:-}" ] || fail "no atlas-api#468 card under #480"
   click 1 "$CX" "$CY"
   expect "#468's detail should open ('Held by')" list_contains "Held by"
+  reveal "atlas-api#480" last
   read -r _ RY <<<"$(last_center_of "atlas-api#480")"
   read -r XX XY <<<"$(close_on_row "${RY:-0}")"
   [ -n "${XX:-}" ] || fail "no × on #468's '#480' blocker row"
