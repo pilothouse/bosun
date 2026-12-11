@@ -129,6 +129,9 @@ final class RingSpinnerView: NSView {
     /// A 270° arc: the demo draws the ring as a circle border with a transparent right border, which
     /// leaves out the quarter between -45° and 45°.
     private func shapeRing() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)   // a standalone layer would animate the change
+        defer { CATransaction.commit() }
         ring.frame = bounds
         let radius = max(0, (min(bounds.width, bounds.height) - ring.lineWidth) / 2)
         let path = CGMutablePath()
@@ -173,6 +176,9 @@ final class DashedOutlineView: NSView {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)   // a standalone layer would animate the change
+        defer { CATransaction.commit() }
         outline.frame = bounds
         // Stroke centred on a rect inset by half the line, so the whole line stays inside the bounds.
         let inset = outline.lineWidth / 2
