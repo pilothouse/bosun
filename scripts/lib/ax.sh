@@ -32,6 +32,12 @@
 # accessibility tree, then aim at a point a fixed distance from it; keeping those distances here, in one
 # place, keeps the scripts in step when a view's layout changes.
 
+# A connection rail row (ConnectionRailView.connRow), from the left edge of the rail's scroll area —
+# which sits 1pt left of the row: the connection's 3pt color stripe, then plain panel up to the 22pt
+# icon box (16pt into the row). Both layouts share the rail.
+RAIL_STRIPE_X=1
+RAIL_PLAIN_X=6
+
 # A tile's header (MissionTileView.buildHeader), from the tile's left edge: where the status mark starts
 # (the 10pt done check; the 8pt dot starts 1pt further in) and where the title label starts. The "×"
 # label starts this far in from the tile's right edge. The title is the label right after the "×".

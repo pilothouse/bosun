@@ -138,9 +138,14 @@ final class ConnectionRailView: FlippedView {
 
     /// The list's top edge, below the search header.
     private var listTop: CGFloat { z(56) }
-    /// The pinned footer ("New folder" + "New connection"): two rows.
-    private var footerRowHeight: CGFloat { z(44) }
-    private var footerHeight: CGFloat { footerRowHeight * 2 }
+    /// The pinned footer ("New folder" + "New connection"): two rows inside 8pt of padding, as in the
+    /// Owners demo's `.crail-foot`.
+    private var footerRowHeight: CGFloat { z(34) }
+    private var footerHeight: CGFloat { footerRowHeight * 2 + z(16) }
+    /// A connection row (the demo's `.r-row`): 6/16 padding around a 22pt icon box and two text lines.
+    private var rowHeight: CGFloat { z(44) }
+    /// Space after a section; with the next header's own top padding it makes the demo's 12pt.
+    private var sectionGap: CGFloat { z(4) }
     /// The height-dependent views, kept from the last rebuild so `fitToHeight()` can move them.
     private weak var rightBorder: NSView?
     private weak var footerView: NSView?
@@ -158,55 +163,78 @@ final class ConnectionRailView: FlippedView {
         listDoc?.frame.size.height = max(listContentHeight, scroll.frame.height)
     }
 
-    private func sectionHeader(_ title: String, accentStar: Bool, count: String?, width: CGFloat, t: Theme) -> NSView {
+    /// A section label (the demo's `.r-sec`): uppercase, letter-spaced mono in txt3 with its count in
+    /// txt4 at the right. Layer-backed so Ungrouped can tint as a drag drop target.
+    private func sectionHeader(_ title: String, count: String?, width: CGFloat, t: Theme) -> NSView {
         let v = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: z(26)))
-        v.wantsLayer = true   // so it can tint as a drag drop target (Ungrouped)
-        var x: CGFloat = z(14)
-        if accentStar {
-            let s = label("★", sys(11), t.accent)
-            s.frame = NSRect(x: x, y: z(6), width: z(14), height: z(14)); v.addSubview(s); x += z(18)
-        }
-        let l = label(title, mono(9.5, .semibold), t.txt4)
-        l.frame = NSRect(x: x, y: z(6), width: width - x - z(30), height: z(14))
+        v.wantsLayer = true
+        let l = sectionLabel(title, t: t)
+        l.frame = NSRect(x: z(16), y: z(8), width: width - z(16) - z(58), height: z(15))
         v.addSubview(l)
-        if let count {
-            let c = label(count, mono(10), t.txt5, align: .right)
-            c.frame = NSRect(x: width - z(30), y: z(6), width: z(16), height: z(14)); v.addSubview(c)
-        }
+        if let count { v.addSubview(sectionCount(count, width: width, t: t)) }
         return v
     }
 
-    /// A footer action row: a bordered glyph box, a title, and an optional right-aligned shortcut
-    /// hint. Shared by "New folder" and "New connection" so they match (#82).
-    private func footerRow(glyph: String, title: String, hint: String?, rowH: CGFloat,
-                           width w: CGFloat, t: Theme, action: @escaping () -> Void) -> ClickRow {
+    private func sectionLabel(_ title: String, t: Theme) -> NSTextField {
+        trackedLabel(title.uppercased(), mono(10.5, .semibold), t.txt3, kern: z(0.84))
+    }
+
+    /// A section's count, right-aligned with the rows' stars.
+    private func sectionCount(_ count: String, width: CGFloat, t: Theme) -> NSTextField {
+        let c = label(count, mono(10.5, .semibold), t.txt4, align: .right)
+        c.frame = NSRect(x: width - z(14) - z(40), y: z(8), width: z(40), height: z(15))
+        return c
+    }
+
+    /// A footer action row (the demo's `.crail-foot .r-row`): a "+" in the 22pt icon box, a title, and
+    /// an optional right-aligned shortcut hint. Shared by "New folder" and "New connection" (#82).
+    private func footerRow(title: String, hint: String?, rowH: CGFloat, width w: CGFloat, t: Theme,
+                           action: @escaping () -> Void) -> ClickRow {
         let row = ClickRow(bg: nil)
         row.hoverColor = t.hover
         row.onClick = action
         row.frame = NSRect(x: 0, y: 0, width: w, height: rowH)
-        let mid = rowH / 2
-        let boxSize: CGFloat = z(26)
-        let box = BoxView(bg: nil, radius: z(7), border: t.line2)
-        box.frame = NSRect(x: z(14), y: mid - boxSize / 2, width: boxSize, height: boxSize)
-        box.addSubview(centeredGlyph(glyph, sys(16), t.txt4, in: box.frame.size))
-        row.addSubview(box)
-        let lblH: CGFloat = z(18)
-        let lbl = label(title, sys(11.5), t.txt3)
-        lbl.frame = NSRect(x: z(49), y: mid - lblH / 2, width: w - z(49) - z(40), height: lblH)
+        row.addSubview(iconBox(glyph: nil, rowHeight: rowH, t: t))
+        let lbl = label(title, sys(12.5), t.txt2)
+        lbl.sizeToFit()
+        lbl.frame = NSRect(x: z(48), y: ((rowH - lbl.frame.height) / 2).rounded(), width: w - z(48) - z(50),
+                           height: lbl.frame.height)
         row.addSubview(lbl)
         if let hint {
-            let h = label(hint, mono(10), t.txt5, align: .right)
-            h.frame = NSRect(x: w - z(44), y: mid - lblH / 2, width: z(30), height: lblH)
+            let h = label(hint, mono(10.5), t.txt4, align: .right)
+            h.sizeToFit()
+            h.frame = NSRect(x: w - z(14) - z(40), y: ((rowH - h.frame.height) / 2).rounded(), width: z(40),
+                             height: h.frame.height)
             row.addSubview(h)
         }
         return row
     }
 
-    /// A collapsible folder section header: a disclosure chevron, the folder name (or its inline
-    /// rename editor when `editingFolderId` matches), and a member count. The whole header is one
-    /// `ClickRow` — a single click toggles collapse, a quick second click renames (`handleFolderClick`)
-    /// — with a right-click menu for Rename / Delete. Captured into `dropBands` so a connection drag
-    /// can drop onto it (#82).
+    /// The 22pt icon box at a row's leading edge (the demo's `.r-ico`): card fill, cardbr border, and a
+    /// 12pt SF Symbol (`terminal`, `folder`) or — with nil — a "+".
+    private func iconBox(glyph symbol: String?, rowHeight rowH: CGFloat, t: Theme) -> BoxView {
+        let size = z(22)
+        let box = BoxView(bg: t.card, radius: z(6), border: t.cardbr)
+        box.frame = NSRect(x: z(16), y: ((rowH - size) / 2).rounded(), width: size, height: size)
+        guard let symbol else {
+            box.addSubview(centeredGlyph("+", sys(14), t.txt3, in: box.frame.size))
+            return box
+        }
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: z(10), weight: .medium))
+        icon.contentTintColor = t.txt3
+        icon.imageScaling = .scaleProportionallyDown
+        icon.frame = NSRect(x: (size - z(12)) / 2, y: (size - z(12)) / 2, width: z(12), height: z(12))
+        box.addSubview(icon)
+        return box
+    }
+
+    /// A collapsible folder section header: a disclosure chevron, the folder name as a section label (or
+    /// its inline rename editor when `editingFolderId` matches), and a member count. The whole header is
+    /// one `ClickRow` — a single click toggles collapse, a quick second click renames
+    /// (`handleFolderClick`) — with a right-click menu for Rename / Delete. Captured into `dropBands` so
+    /// a connection drag can drop onto it (#82).
     private func folderHeader(id: String, name: String, count: Int, collapsed: Bool,
                               width w: CGFloat, t: Theme) -> ClickRow {
         let row = ClickRow(bg: nil)
@@ -215,19 +243,17 @@ final class ConnectionRailView: FlippedView {
         row.onClick = { [weak self] in self?.handleFolderClick(id) }
 
         let chevron = label(collapsed ? "▸" : "▾", sys(9), t.txt4)
-        chevron.frame = NSRect(x: z(13), y: z(7), width: z(12), height: z(12)); row.addSubview(chevron)
+        chevron.frame = NSRect(x: z(14), y: z(8), width: z(12), height: z(14)); row.addSubview(chevron)
 
+        let nameX = z(28), nameW = w - z(28) - z(58)
         if editingFolderId == id {
-            let editor = folderRenameEditor(name, frame: NSRect(x: z(26), y: z(4), width: w - z(26) - z(34), height: z(18)), t: t)
-            row.addSubview(editor)
+            row.addSubview(folderRenameEditor(name, frame: NSRect(x: nameX, y: z(5), width: nameW, height: z(18)), t: t))
         } else {
-            let nameLabel = label(name, sys(11, .semibold), t.txt3)
-            nameLabel.frame = NSRect(x: z(26), y: z(6), width: w - z(26) - z(34), height: z(14))
+            let nameLabel = sectionLabel(name, t: t)
+            nameLabel.frame = NSRect(x: nameX, y: z(8), width: nameW, height: z(15))
             row.addSubview(nameLabel)
         }
-
-        let c = label("\(count)", mono(10), t.txt5, align: .right)
-        c.frame = NSRect(x: w - z(30), y: z(6), width: z(16), height: z(14)); row.addSubview(c)
+        row.addSubview(sectionCount("\(count)", width: w, t: t))
 
         // Right-click → Rename / Delete (the cascade-delete confirm lives in the App layer).
         let menu = NSMenu()
@@ -240,41 +266,37 @@ final class ConnectionRailView: FlippedView {
         return row
     }
 
+    /// A connection row (the demo's `.r-row`): the icon box, the name over its host / path, and the
+    /// favorite star. The selected row has the hover fill and a 2pt accent bar (`.r-row.on`).
     private func connRow(_ c: Connection, currentFolderId: String?, token: String,
                          width: CGFloat, t: Theme) -> ClickRow {
         let selected = store.selectedConnId == c.id
-        let row = ClickRow(bg: selected ? t.accentbg : nil)
+        let h = rowHeight
+        let row = ClickRow(bg: selected ? t.hover : nil)
         row.hoverColor = t.hover
-        row.frame = NSRect(x: 0, y: 0, width: width, height: z(42))
+        row.frame = NSRect(x: 0, y: 0, width: width, height: h)
 
-        // Connection color (#102): a faint wash under the row's contents plus a solid leading stripe.
-        // The wash is its own view beneath everything, so the row's hover fill and drag lift still
-        // work under it; a selected row skips it so the selection highlight wins. The stripe marks
-        // identity, so it stays on a selected row in place of the accent bar.
+        // Connection color (#102): a solid leading stripe marks the connection, selected or not, in
+        // place of the accent bar. No wash over the row, so the names read the same on every row.
         if let color = c.color {
-            if !selected, let tint = t.connectionTint(color, on: .railRow) {
-                let wash = BoxView(bg: tint)
-                wash.frame = NSRect(x: 0, y: 0, width: width, height: z(42))
-                row.addSubview(wash)
-            }
             let stripe = BoxView(bg: t.swatch(color))
-            stripe.frame = NSRect(x: 0, y: 0, width: z(3), height: z(42))
+            stripe.frame = NSRect(x: 0, y: 0, width: z(3), height: h)
             row.addSubview(stripe)
         } else if selected {
             let bar = BoxView(bg: t.accent)
-            bar.frame = NSRect(x: 0, y: 0, width: z(2), height: z(42))
+            bar.frame = NSRect(x: 0, y: 0, width: z(2), height: h)
             row.addSubview(bar)
         }
-        let glyph = label(c.glyph, sys(13), t.txt3)
-        glyph.frame = NSRect(x: z(14), y: z(12), width: z(16), height: z(16))
-        row.addSubview(glyph)
+        row.addSubview(iconBox(glyph: c.kind == .ssh ? "terminal" : "folder", rowHeight: h, t: t))
 
-        let name = label(c.name, sys(12.5, .semibold), selected ? t.txt : t.txt2)
-        name.frame = NSRect(x: z(34), y: z(6), width: width - z(34) - z(40), height: z(16))
+        // The UI test finds the row's left edge 48pt left of the name label (BosunUITests).
+        let textX = z(48), textW = width - z(48) - z(38)
+        let name = label(c.name, sys(12.5, .medium), t.txt)
+        name.frame = NSRect(x: textX, y: z(6), width: textW, height: z(17))
         row.addSubview(name)
 
-        let meta = label(c.meta, mono(10), t.txt4)
-        meta.frame = NSRect(x: z(34), y: z(22), width: width - z(34) - z(40), height: z(13))
+        let meta = label(c.meta, mono(10.5), t.txt4)
+        meta.frame = NSRect(x: textX, y: z(23), width: textW, height: z(14))
         row.addSubview(meta)
 
         // The whole row is the drag handle (no visible grip). A transparent catcher over the row
@@ -282,19 +304,22 @@ final class ConnectionRailView: FlippedView {
         // drop onto another folder/Ungrouped band to move it — while a press that doesn't move
         // selects on release (a quick second select opens). It sits above the labels so the gesture
         // works anywhere on the row; the star hit-zone is added after it so favoriting still works.
-        let drag = DragGrip(frame: NSRect(x: 0, y: 0, width: width, height: z(42)))
+        let drag = DragGrip(frame: NSRect(x: 0, y: 0, width: width, height: h))
         drag.onDown = { [weak self] e in self?.rowMouseDown(token, event: e) }
         drag.onDrag = { [weak self] e in self?.rowMouseDragged(event: e) }
         drag.onUp = { [weak self] _ in self?.rowMouseUp(c.id) }
         row.addSubview(drag)
 
         // Clickable star toggles favorite (independent of the row's select/drag), above the catcher.
+        // The star's 12pt column ends 16pt from the edge; the hit zone is wider than the glyph.
+        let hit = z(24)
         let starHit = ClickRow(radius: z(5))
-        starHit.frame = NSRect(x: width - z(30), y: z(8), width: z(24), height: z(26))
+        starHit.frame = NSRect(x: width - z(16) - z(6) - hit / 2, y: ((h - hit) / 2).rounded(), width: hit, height: hit)
         starHit.hoverColor = t.hover
         starHit.onClick = { [weak self] in self?.onToggleFavorite?(c.id) }
-        let star = label(c.isFavorite ? "★" : "☆", sys(12), c.isFavorite ? t.accent : t.txt5, align: .center)
-        star.frame = NSRect(x: 0, y: z(6), width: z(24), height: z(14))
+        let star = label(c.isFavorite ? "★" : "☆", sys(11), c.isFavorite ? t.accent : t.txt5, align: .center)
+        star.sizeToFit()
+        star.frame = NSRect(x: 0, y: ((hit - star.frame.height) / 2).rounded(), width: hit, height: star.frame.height)
         starHit.addSubview(star)
         row.addSubview(starHit)
 
@@ -573,15 +598,29 @@ final class ConnectionRailView: FlippedView {
         addSubview(border)
         rightBorder = border
 
-        // Search header: an editable field that filters the list live as the user types (⌘K
-        // focuses it). Styled borderless like the detail composer so it blends into the card.
-        let search = BoxView(bg: t.card, radius: z(8), border: t.cardbr)
-        search.frame = NSRect(x: z(14), y: z(12), width: w - z(28), height: z(34))
-        let mag = label("⌕", sys(13), t.txt4)
-        mag.frame = NSRect(x: z(10), y: z(8), width: z(16), height: z(18)); search.addSubview(mag)
+        // Search header (the demo's `.search`): an editable field that filters the list live as the user
+        // types (⌘K focuses it). Styled borderless like the detail composer so it blends into the box.
+        let searchW = w - z(24), searchH = z(32)
+        let search = BoxView(bg: t.card, radius: z(8), border: t.line2)
+        search.frame = NSRect(x: z(12), y: z(12), width: searchW, height: searchH)
+        let mag = NSImageView()
+        mag.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: z(10), weight: .medium))
+        mag.contentTintColor = t.txt4
+        mag.imageScaling = .scaleProportionallyDown
+        mag.frame = NSRect(x: z(10), y: (searchH - z(12)) / 2, width: z(12), height: z(12))
+        search.addSubview(mag)
+        // "⌘K" in a small hover-colored key cap at the right edge.
+        let kbdFont = mono(10.5, .medium)
+        let kbdW = ceil(("⌘K" as NSString).size(withAttributes: [.font: kbdFont]).width) + z(10)
+        let kbd = BoxView(bg: t.hover, radius: z(4))
+        kbd.frame = NSRect(x: searchW - z(10) - kbdW, y: ((searchH - z(17)) / 2).rounded(), width: kbdW, height: z(17))
+        // Center the glyphs on both axes inside the cap (a plain label top-aligns its text).
+        kbd.addSubview(centeredGlyph("⌘K", kbdFont, t.txt4, in: kbd.frame.size))
         let field = NSTextField(string: searchQuery)
         field.font = sys(12.5)
-        field.placeholderString = "Search connections…"
+        field.placeholderAttributedString = NSAttributedString(
+            string: "Search connections…", attributes: [.font: sys(12.5), .foregroundColor: t.txt4])
         field.isBezeled = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -589,15 +628,11 @@ final class ConnectionRailView: FlippedView {
         field.lineBreakMode = .byTruncatingTail
         field.delegate = self
         field.appearance = NSAppearance(named: t.key == "light" ? .aqua : .darkAqua)
-        field.frame = NSRect(x: z(30), y: z(8), width: w - z(28) - z(70), height: z(18))
+        field.frame = NSRect(x: z(28), y: ((searchH - z(18)) / 2).rounded(), width: kbd.frame.minX - z(6) - z(28),
+                             height: z(18))
         search.addSubview(field)
         searchField = field
-        let kbd = BoxView(bg: t.hover, radius: z(4))
-        kbd.frame = NSRect(x: w - z(28) - z(38), y: z(9), width: z(28), height: z(16))
-        // Center the glyphs on both axes inside the pill (a plain label top-aligns its text, so
-        // "⌘K" sat high); same treatment as the footer "+".
-        let kl = centeredGlyph("⌘K", mono(10), t.txt5, in: kbd.frame.size)
-        kbd.addSubview(kl); search.addSubview(kbd)
+        search.addSubview(kbd)
         addSubview(search)
 
         // Footer: two stacked action rows — "New folder" above "New connection" (#82).
@@ -606,14 +641,14 @@ final class ConnectionRailView: FlippedView {
         let footer = FlippedView(frame: NSRect(x: 0, y: bounds.height - footerH, width: w, height: footerH))
         let ftBorder = BoxView(bg: t.line)
         ftBorder.frame = NSRect(x: 0, y: 0, width: w, height: z(1)); footer.addSubview(ftBorder)
-        let newFolder = footerRow(glyph: "⊞", title: "New folder", hint: nil, rowH: footerRowH, width: w, t: t) {
+        let newFolder = footerRow(title: "New folder", hint: nil, rowH: footerRowH, width: w, t: t) {
             [weak self] in self?.onCreateFolder?()
         }
-        newFolder.frame.origin.y = 0; footer.addSubview(newFolder)
-        let newConn = footerRow(glyph: "+", title: "New connection", hint: "⌘N", rowH: footerRowH, width: w, t: t) {
+        newFolder.frame.origin.y = z(8); footer.addSubview(newFolder)
+        let newConn = footerRow(title: "New connection", hint: "⌘N", rowH: footerRowH, width: w, t: t) {
             [weak self] in self?.onAdd?()
         }
-        newConn.frame.origin.y = footerRowH; footer.addSubview(newConn)
+        newConn.frame.origin.y = z(8) + footerRowH; footer.addSubview(newConn)
         addSubview(footer)
         footerView = footer
 
@@ -653,7 +688,7 @@ final class ConnectionRailView: FlippedView {
         listDoc = doc
         rowsById = [:]; sectionTokensById = [:]; sectionConnIdsById = [:]; sectionTopById = [:]
         rowConnId = [:]; rowFolderById = [:]; dragReorderOnlyById = [:]; dropBands = []
-        var y: CGFloat = z(6)
+        var y: CGFloat = z(4)
 
         func place(_ hint: NSView) { hint.frame.origin.y = y; doc.addSubview(hint); y += hint.frame.height + z(4) }
 
@@ -682,7 +717,7 @@ final class ConnectionRailView: FlippedView {
             for (i, c) in items.enumerated() {
                 let token = tokens[i]
                 let r = connRow(c, currentFolderId: folderId, token: token, width: w, t: t)
-                r.frame.origin.y = y; doc.addSubview(r); y += z(42)
+                r.frame.origin.y = y; doc.addSubview(r); y += rowHeight
                 rowsById[token] = r
                 sectionTokensById[token] = tokens
                 sectionConnIdsById[token] = connIds
@@ -699,10 +734,10 @@ final class ConnectionRailView: FlippedView {
             switch section.kind {
             case .favorites:
                 guard !items.isEmpty else { continue }
-                let head = sectionHeader("FAVORITES", accentStar: true, count: "\(items.count)", width: w, t: t)
+                let head = sectionHeader("Favorites", count: "\(items.count)", width: w, t: t)
                 head.frame.origin.y = y; doc.addSubview(head); y += z(28)
                 rows(items, folderId: nil, sectionTag: "fav", reorderOnly: true)
-                y += z(8); shownAnyRow = true
+                y += sectionGap; shownAnyRow = true
 
             case let .folder(id, name):
                 let collapsed = store.collapsedFolderIds.contains(id)
@@ -715,21 +750,21 @@ final class ConnectionRailView: FlippedView {
                     shownAnyRow = shownAnyRow || !items.isEmpty
                 }
                 dropBands.append((folderId: id, top: bandTop, bottom: y, header: header))
-                y += z(8)
+                y += sectionGap
 
             case .ungrouped:
                 if hasFolders {
                     // A named catch-all section alongside the folders.
-                    let header = sectionHeader("UNGROUPED", accentStar: false, count: "\(section.connections.count)", width: w, t: t)
+                    let header = sectionHeader("Ungrouped", count: "\(section.connections.count)", width: w, t: t)
                     let bandTop = y
                     header.frame.origin.y = y; doc.addSubview(header); y += z(28)
                     rows(items, folderId: nil, sectionTag: "ung", reorderOnly: false)
                     dropBands.append((folderId: nil, top: bandTop, bottom: y, header: header))
-                    y += z(8)
+                    y += sectionGap
                 } else {
                     // No folders yet: a flat list, no header (the no-folders default, #82).
                     rows(items, folderId: nil, sectionTag: "ung", reorderOnly: true)
-                    y += z(8)
+                    y += sectionGap
                 }
                 shownAnyRow = shownAnyRow || !items.isEmpty
             }
@@ -811,7 +846,7 @@ final class ConnectionRailView: FlippedView {
     private func updateDrag(event: NSEvent) {
         guard let token = draggingId, let doc = listDoc, let row = rowsById[token] else { return }
         let n = dragOrder.count
-        let h = z(42)
+        let h = rowHeight
         let p = doc.convert(event.locationInWindow, from: nil)
         let withinOrigin = p.y >= dragSectionTop && p.y <= dragSectionTop + CGFloat(n) * h
 

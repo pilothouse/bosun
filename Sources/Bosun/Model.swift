@@ -20,7 +20,6 @@ struct Connection: Equatable {
     var isFavorite = false
     /// The connection's color (#102), or nil — drives the rail row's tint and stripe.
     var color: ConnectionColor?
-    var glyph: String { kind == .ssh ? "⧉" : "▦" }
     var kindLabel: String { kind == .ssh ? "SSH" : "FOLDER" }
 }
 

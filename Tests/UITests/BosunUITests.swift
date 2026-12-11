@@ -152,12 +152,13 @@ final class BosunUITests: XCTestCase {
     }
 
     /// Whether the rail row whose name label is `label` draws a color stripe: the row's first column
-    /// (the stripe) versus a column just inside the row. Rows start z(34) left of their name label.
+    /// (the stripe) versus a column just inside the row, before the icon box. Rows start z(48) left of
+    /// their name label (16pt padding, 22pt icon box, 10pt gap — ConnectionRailView.connRow).
     private func rowHasColorStripe(_ label: XCUIElement) -> Bool {
         let image = XCUIScreen.main.screenshot().image
         guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return false }
         let scale = CGFloat(rep.pixelsWide) / image.size.width
-        let rowLeft = label.frame.minX - 34
+        let rowLeft = label.frame.minX - 48
         func color(atX x: CGFloat) -> NSColor? {
             rep.colorAt(x: Int((x * scale).rounded()), y: Int((label.frame.midY * scale).rounded()))?
                 .usingColorSpace(.sRGB)
