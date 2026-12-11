@@ -1178,7 +1178,8 @@ final class GitHubDataController {
         }
     }
 
-    private static func message(for error: Error) -> String {
+    /// The user-facing sentence for a failed GitHub call; the Owners sidebar words its failures the same way.
+    static func message(for error: Error) -> String {
         guard let apiError = error as? GitHubAPIError else {
             return "Couldn't load GitHub data. Please try again."
         }

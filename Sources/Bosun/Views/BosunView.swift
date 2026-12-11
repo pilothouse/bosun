@@ -191,7 +191,8 @@ final class BosunView: NSView {
     override var isFlipped: Bool { true }
 
     init(store: Store, ghostty: GhosttyApp, connections: ConnectionServices,
-         auth: GitHubAuthController, data: GitHubDataController, branchLinker: SessionBranchLinker?) {
+         auth: GitHubAuthController, data: GitHubDataController, branchLinker: SessionBranchLinker?,
+         owners: OwnersController?) {
         self.store = store
         self.ghostty = ghostty
         self.connections = connections
@@ -225,7 +226,11 @@ final class BosunView: NSView {
             self.store.splitAxis = self.store.splitAxis.toggled
         }
         titlebar.onSwapSides = { [weak self] in self?.store.terminalLeading.toggle() }
-        titlebar.onRefresh = { [weak self] in self?.data.refresh() }
+        // ⟳ also forces an Owners refresh (a no-op unless the sidebar shows).
+        titlebar.onRefresh = { [weak self, weak owners] in
+            self?.data.refresh()
+            owners?.refresh(force: true)
+        }
 
         rail.onAdd = { [weak self] in self?.openSheet(editingId: nil) }
         rail.onEdit = { [weak self] id in self?.openSheet(editingId: id) }

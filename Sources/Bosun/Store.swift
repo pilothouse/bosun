@@ -137,6 +137,11 @@ final class Store {
     /// The authenticated viewer, set by `GitHubDataController.load()` and cleared on sign-out. Not
     /// persisted (recomputed from the token at launch, like `authState`). Drives the composer avatar.
     var currentUser: Domain.GitHubUser? { didSet { if oldValue != currentUser { notify() } } }
+    /// The Owners sidebar's items as `OwnersController` last loaded them (every owner, unfiltered,
+    /// with when and whether the last refresh failed), and whether a refresh is running. Session-only:
+    /// never persisted, never touches `prs` / `issues` or the classic selection; cleared on sign-out.
+    var ownersSnapshot: OwnersSnapshot = .empty { didSet { if oldValue != ownersSnapshot { notify() } } }
+    var ownersLoading = false { didSet { if oldValue != ownersLoading { notify() } } }
     /// Transient first-load flags: a region shows a spinner while its fetch is in flight *and* its
     /// collection is still empty, so a refresh over existing data never flashes one. Not persisted.
     var isLoadingOrgs = false { didSet { if oldValue != isLoadingOrgs { notify() } } }
@@ -429,7 +434,7 @@ final class Store {
             let ordered = RepoOrdering.order(org.repos, by: mode, name: \.name, open: \.open)
             let shown = RepoVisibility.visible(ordered, skipEmpty: skip, open: \.open)
             return Org(id: org.id, name: org.name, color: org.color, avatarURL: org.avatarURL,
-                       repos: shown)
+                       repos: shown, login: org.login)
         }
         // Then order the orgs themselves. `.manual` keeps the `OrgFollowing` order above; the sorted
         // modes use the org's total open issues+PRs for activity (hidden empty repos contribute 0).

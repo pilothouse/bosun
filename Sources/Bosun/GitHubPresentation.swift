@@ -17,7 +17,8 @@ extension Org {
                   name: o.name ?? o.login,
                   color: Org.color(forLogin: o.login),
                   avatarURL: o.avatarURL,
-                  repos: o.repositories.map(Repo.init(domain:)))
+                  repos: o.repositories.map(Repo.init(domain:)),
+                  login: o.login)
     }
 
     /// A synthetic panel group for the viewer's own repositories, shown above the orgs so an account
@@ -32,7 +33,8 @@ extension Org {
                   // No org node here, but the synthetic group *is* the viewer — so use the viewer's
                   // real avatar. Nil (not yet fetched / none) falls back to the colored monogram.
                   avatarURL: viewer?.avatarURL,
-                  repos: repos.map(Repo.init(domain:)))
+                  repos: repos.map(Repo.init(domain:)),
+                  login: login)
     }
 
     /// Stable sentinel id for the synthetic personal group. Prefixed so it can't collide with a
