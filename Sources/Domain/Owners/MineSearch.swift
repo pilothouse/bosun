@@ -65,6 +65,18 @@ public enum MineSearch: String, Sendable, Equatable, Hashable, CaseIterable {
         }
         return merged
     }
+
+    /// `cached` with each item that `updates` re-read (by node id, e.g. after a write) swapped in,
+    /// keeping which searches found it, since a by-id read doesn't know. Updates for items that
+    /// weren't loaded are left out: they aren't "Mine" (an off-board blocker).
+    public static func replacing(_ cached: [OwnerItem], with updates: [OwnerItem]) -> [OwnerItem] {
+        let updateByNode = Dictionary(updates.map { ($0.nodeID, $0) }, uniquingKeysWith: { _, last in last })
+        return cached.map { item in
+            guard var update = updateByNode[item.nodeID] else { return item }
+            update.matches = item.matches
+            return update
+        }
+    }
 }
 
 /// Keeps the Owners board to the owners the viewer follows (followed orgs plus the personal account).

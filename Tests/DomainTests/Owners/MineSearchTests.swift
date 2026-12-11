@@ -82,6 +82,24 @@ final class MineSearchTests: XCTestCase {
         XCTAssertEqual(merged.count, 1)
     }
 
+    // MARK: Replacing re-read items
+
+    func testReplacingSwapsCachedItemsByNodeIDAndKeepsWhichSearchesFoundThem() {
+        let cached = [ownerItem("acme/api#1", title: "old", matches: [.assignedIssues]), ownerItem("acme/api#2")]
+        let reread = ownerItem("acme/api#1", title: "new", blockedBy: [ref("acme/api#2")])
+        let result = MineSearch.replacing(cached, with: [reread])
+        XCTAssertEqual(result.map(\.key), ["acme/api#1", "acme/api#2"])
+        XCTAssertEqual(result[0].title, "new")
+        XCTAssertEqual(result[0].blockedBy.map(\.key), ["acme/api#2"])
+        XCTAssertEqual(result[0].matches, [.assignedIssues])
+        XCTAssertEqual(result[1], cached[1])
+    }
+
+    func testReplacingLeavesOutItemsThatWereNotLoaded() {
+        let cached = [ownerItem("acme/api#1")]
+        XCTAssertEqual(MineSearch.replacing(cached, with: [ownerItem("other/x#9")]), cached)
+    }
+
     // MARK: Followed-owner scope
 
     func testScopeKeepsOnlyFollowedOwnersIgnoringCase() {

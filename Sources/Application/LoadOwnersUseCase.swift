@@ -57,8 +57,12 @@ public actor LoadOwnersUseCase {
     private var lastAttemptAt: Date?
     private var rateLimit: RateLimit?
     private var inFlight: Task<OwnersSnapshot, Never>?
-    /// Bumped by `reset()` so a refresh running across a sign-out doesn't refill the list.
-    private var generation = 0
+    /// Items `replace` swapped in while a refresh ran: laid over that refresh's result, which may
+    /// have been read before the write.
+    private var replacedDuringRefresh: [OwnerItem] = []
+    /// Changes on every `reset()` (sign-out). A refresh running across one can't refill the list, and
+    /// `replace` from before one is ignored.
+    public private(set) var generation = 0
 
     public init(search: GitHubMineSearch, now: @escaping @Sendable () -> Date = { Date() }) {
         self.search = search
@@ -93,12 +97,26 @@ public actor LoadOwnersUseCase {
         lastAttemptAt = nil
         rateLimit = nil
         inFlight = nil
+        replacedDuringRefresh = []
+    }
+
+    /// Swap in items re-read after a write (see `MineSearch.replacing`), unless the list was reset
+    /// since `generation` was read. A refresh already running keeps the swap too.
+    public func replace(_ items: [OwnerItem], generation: Int) {
+        guard generation == self.generation else { return }
+        snapshot = OwnersSnapshot(items: MineSearch.replacing(snapshot.items, with: items),
+                                  fetchedAt: snapshot.fetchedAt, truncated: snapshot.truncated,
+                                  totals: snapshot.totals, cost: snapshot.cost, failure: snapshot.failure)
+        if inFlight != nil { replacedDuringRefresh += items }
     }
 
     private func refresh() async -> OwnersSnapshot {
         let startedIn = generation
+        replacedDuringRefresh = []
         let fetched = await fetchAll()
         guard startedIn == generation else { return snapshot }
+        let replaced = replacedDuringRefresh
+        replacedDuringRefresh = []
         lastAttemptAt = now()
         rateLimit = fetched.rateLimit ?? rateLimit
         if let failure = fetched.failure {
@@ -107,7 +125,8 @@ public actor LoadOwnersUseCase {
             }
             snapshot = snapshot.failing(failure)
         } else {
-            snapshot = OwnersSnapshot(items: MineSearch.merge(fetched.results), fetchedAt: lastAttemptAt,
+            let items = MineSearch.replacing(MineSearch.merge(fetched.results), with: replaced)
+            snapshot = OwnersSnapshot(items: items, fetchedAt: lastAttemptAt,
                                       truncated: fetched.truncated, totals: fetched.totals,
                                       cost: fetched.cost, failure: nil)
         }
