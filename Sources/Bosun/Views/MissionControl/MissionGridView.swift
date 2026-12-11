@@ -82,13 +82,15 @@ final class MissionEmptySlotView: FlippedView {
 /// Focus mode's side list: one compact card per visible session — status, title, linked item, and a
 /// × to close it. The hero stays in the list at its position with a selected look, so the list always
 /// shows which session is open (#110). A click makes that session the hero. Cards carry no live
-/// terminal, so switching the hero resizes one surface instead of reflowing every session.
+/// terminal, so switching the hero resizes one surface instead of reflowing every session. Styled like
+/// the Owners demo's sidebar: a letter-spaced heading and bordered cards on the panel.
 final class MissionFocusCardsView: FlippedView {
     var onFocus: ((UUID) -> Void)?
     /// The card's × (#110): close that session. The owner confirms first.
     var onClose: ((UUID) -> Void)?
     private let list = MissionListView()
-    private let head = label("", mono(8.5, .bold), .gray)
+    private let edge = BoxView()
+    private var head = label("", mono(10.5, .semibold), .gray)
     private var signature: [String] = []
 
     override init(frame: NSRect) {
@@ -96,6 +98,7 @@ final class MissionFocusCardsView: FlippedView {
         wantsLayer = true
         addSubview(head)
         addSubview(list)
+        addSubview(edge)
     }
     required init?(coder: NSCoder) { fatalError() }
     convenience init() { self.init(frame: .zero) }
@@ -112,80 +115,107 @@ final class MissionFocusCardsView: FlippedView {
         guard next != signature else { return }
         signature = next
         layer?.backgroundColor = t.panel.cgColor
-        head.stringValue = "SESSIONS · \(rows.count)"
-        head.font = mono(8.5, .bold)
-        head.textColor = t.txt4
-        head.frame = NSRect(x: z(13), y: z(11), width: bounds.width - z(26), height: z(13))
-        let top = z(30)
+        edge.style(bg: t.line)
+        edge.frame = NSRect(x: 0, y: 0, width: 1, height: bounds.height)
+        // The heading's text is what the GUI scripts read: keep "SESSIONS · N".
+        head.removeFromSuperview()
+        head = trackedLabel("SESSIONS · \(rows.count)", mono(10.5, .semibold), t.txt2, kern: z(0.84))
+        head.frame = NSRect(x: z(14), y: z(12), width: bounds.width - z(28), height: z(15))
+        addSubview(head)
+        let top = z(36)
         list.frame = NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
         let cardH = z(46), gap = z(5)
         list.reset(contentHeight: CGFloat(rows.count) * (cardH + gap) + z(8))
         for (i, row) in rows.enumerated() {
-            let tile = row.tile
-            guard let id = UUID(uuidString: tile.id) else { continue }
-            // The hero's card is "selected": accent tint and outline, like the tile focus ring (#110).
-            let card = ClickRow(bg: row.selected ? t.accentbg2 : t.card, radius: z(7))
-            card.hoverColor = row.selected ? t.accentbg2 : t.hover
-            card.frame = NSRect(x: z(8), y: CGFloat(i) * (cardH + gap), width: bounds.width - z(16), height: cardH)
-            // The selected outline wins; a waiting session's card gets the amber outline under
-            // Highlight "needs you" (#112).
-            if row.selected {
-                card.layer?.borderWidth = 1.5
-                card.layer?.borderColor = t.accent.cgColor
-            } else if snap.highlightAttention, tile.activity == .attention {
-                card.layer?.borderWidth = 1.5
-                card.layer?.borderColor = Status.yellow.cgColor
-            }
-            // A colored connection's card gets the rail's solid leading stripe (#102), clipped to the
-            // card's rounded corners. The dot below keeps its status meaning.
-            if let color = snap.colors[id] {
-                card.layer?.masksToBounds = true
-                let stripe = BoxView(bg: t.swatch(color))
-                stripe.frame = NSRect(x: 0, y: 0, width: z(3), height: cardH)
-                card.addSubview(stripe)
-            }
-            let (color, state) = cardStatus(tile.activity, highlight: snap.highlightActivity, theme: t)
-            let dot = Dot(color, z(6))
-            dot.frame.origin = NSPoint(x: z(10), y: z(11))
-            card.addSubview(dot)
-            // Close (×) at the trailing edge; it takes its own click, so it never also picks the card.
-            let closeSize = z(20)
-            let close = ClickRow(radius: z(4))
-            close.hoverColor = t.hover
-            close.toolTip = "Close session"
-            close.frame = NSRect(x: card.frame.width - z(6) - closeSize, y: (cardH - closeSize) / 2,
-                                 width: closeSize, height: closeSize)
-            let glyph = label("×", sys(13), row.selected ? t.txt2 : t.txt3, align: .center)
-            glyph.sizeToFit()
-            glyph.frame = NSRect(x: 0, y: (closeSize - glyph.frame.height) / 2, width: closeSize,
-                                 height: glyph.frame.height)
-            close.addSubview(glyph)
-            close.onClick = { [weak self] in self?.onClose?(id) }
-            card.addSubview(close)
-            let textW = close.frame.minX - z(4) - z(22)
-            let name = label(tile.title, mono(10, .semibold), t.txt)
-            name.frame = NSRect(x: z(22), y: z(7), width: textW, height: z(15))
-            card.addSubview(name)
-            // Meta text on the selected card steps up from txt4 to txt2: on the accent tint txt4 falls to
-            // ~2:1 and txt3 to 3.5:1 (nord); txt2 keeps ≥ 6:1 in every theme.
-            let meta = label([state, snap.links[id].map { "→ \($0)" }].compactMap { $0 }.joined(separator: "   "),
-                             mono(9), row.selected ? t.txt2 : t.txt4)
-            meta.frame = NSRect(x: z(22), y: z(25), width: textW, height: z(13))
-            card.addSubview(meta)
-            // The hero is already open: its card only shows where you are.
-            if !row.selected { card.onClick = { [weak self] in self?.onFocus?(id) } }
+            guard let id = UUID(uuidString: row.tile.id) else { continue }
+            let card = makeCard(row, id: id, snap: snap, size: NSSize(width: bounds.width - z(16), height: cardH), theme: t)
+            card.frame.origin = NSPoint(x: z(8), y: CGFloat(i) * (cardH + gap))
             list.doc.addSubview(card)
         }
     }
 
-    /// The card's status dot color and word. With "Highlight activity" on (#103), green means
-    /// "finished, not yet seen" only, so quiet sessions go gray.
-    private func cardStatus(_ activity: MissionTileActivity, highlight: Bool, theme t: Theme) -> (NSColor, String) {
+    /// One session card (the demo's `.card`): status mark, title, the state and linked item, and ×. Its
+    /// title and meta labels sit 22pt in (title 7pt down, meta 25pt) — focuslist-verify.sh and
+    /// needsyou-verify.sh find the card's edges from them (MC_CARD_* in scripts/lib/ax.sh).
+    private func makeCard(_ row: MissionFocusRow, id: UUID, snap: MissionSnapshot, size: NSSize,
+                          theme t: Theme) -> ClickRow {
+        let tile = row.tile
+        // The hero's card is "selected": accent tint and outline, like the tile focus ring (#110).
+        let card = ClickRow(bg: row.selected ? t.accentbg2 : t.card, radius: z(7))
+        card.hoverColor = row.selected ? t.accentbg2 : t.hover
+        card.frame = NSRect(origin: .zero, size: size)
+        card.layer?.masksToBounds = true
+        // The selected outline wins; a waiting session's card gets the amber outline under Highlight
+        // "needs you" (#112); otherwise the demo's quiet card border.
+        if row.selected {
+            card.layer?.borderWidth = 1.5
+            card.layer?.borderColor = t.accent.cgColor
+        } else if snap.highlightAttention, tile.activity == .attention {
+            card.layer?.borderWidth = 1.5
+            card.layer?.borderColor = Status.yellow.cgColor
+        } else {
+            card.layer?.borderWidth = 1
+            card.layer?.borderColor = t.cardbr.cgColor
+        }
+        // A colored connection's card gets the rail's solid leading stripe (#102), clipped to the card's
+        // rounded corners. The status mark keeps its own meaning.
+        if let color = snap.colors[id] {
+            let stripe = BoxView(bg: t.swatch(color))
+            stripe.frame = NSRect(x: 0, y: 0, width: z(3), height: size.height)
+            card.addSubview(stripe)
+        }
+        let mark = statusMark(tile.activity, highlight: snap.highlightActivity, theme: t)
+        mark.frame.origin = NSPoint(x: z(9), y: z(11))
+        card.addSubview(mark)
+        // Close (×) at the trailing edge; it takes its own click, so it never also picks the card.
+        let closeSize = z(20)
+        let close = ClickRow(radius: z(4))
+        close.hoverColor = t.hover
+        close.toolTip = "Close session"
+        close.frame = NSRect(x: size.width - z(6) - closeSize, y: ((size.height - closeSize) / 2).rounded(),
+                             width: closeSize, height: closeSize)
+        let glyph = label("×", sys(14), row.selected ? t.txt2 : t.txt4, align: .center)
+        glyph.sizeToFit()
+        glyph.frame = NSRect(x: 0, y: ((closeSize - glyph.frame.height) / 2).rounded(), width: closeSize,
+                             height: glyph.frame.height)
+        close.addSubview(glyph)
+        close.onClick = { [weak self] in self?.onClose?(id) }
+        card.addSubview(close)
+        let textW = close.frame.minX - z(4) - z(22)
+        let name = label(tile.title, mono(12, .semibold), t.txt)
+        name.frame = NSRect(x: z(22), y: z(7), width: textW, height: z(16))
+        card.addSubview(name)
+        // Meta text on the selected card steps up from txt4 to txt2: on the accent tint txt4 falls to
+        // ~2:1 and txt3 to 3.5:1 (nord); txt2 keeps ≥ 6:1 in every theme.
+        let meta = label([stateWord(tile.activity), snap.links[id].map { "→ \($0)" }].compactMap { $0 }
+                            .joined(separator: "   "),
+                         mono(10.5), row.selected ? t.txt2 : t.txt4)
+        meta.frame = NSRect(x: z(22), y: z(25), width: textW, height: z(14))
+        card.addSubview(meta)
+        // The hero is already open: its card only shows where you are.
+        if !row.selected { card.onClick = { [weak self] in self?.onFocus?(id) } }
+        return card
+    }
+
+    /// The card's 8pt status mark, as in a tile header: the ring while working, a dot otherwise. With
+    /// "Highlight activity" on (#103), green means "finished, not yet seen" only, so quiet goes gray.
+    private func statusMark(_ activity: MissionTileActivity, highlight: Bool, theme t: Theme) -> NSView {
+        let size = z(8)
         switch activity {
-        case .attention: return (Status.yellow, "needs you")
-        case .working: return (t.accent, "working")
-        case .done: return (Status.green, "done")
-        case .idle: return (highlight ? Status.dim : Status.green, "idle")
+        case .working: return RingSpinnerView(size: size, lineWidth: z(1.5), color: t.txt3)
+        case .attention: return Dot(t.swatch(.yellow), size)
+        case .done: return Dot(Status.green, size)
+        case .idle: return Dot(highlight ? Status.dim : t.swatch(.green), size)
+        }
+    }
+
+    /// The word the meta line starts with; needsyou-verify.sh looks for "needs you".
+    private func stateWord(_ activity: MissionTileActivity) -> String {
+        switch activity {
+        case .attention: return "needs you"
+        case .working: return "working"
+        case .done: return "done"
+        case .idle: return "idle"
         }
     }
 }

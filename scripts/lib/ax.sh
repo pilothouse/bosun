@@ -47,6 +47,12 @@ MC_TILE_CLOSE_INSET=26
 # The terminal's first text rows start about this far below the title's centre (30pt header, 2×2 grid).
 MC_TILE_TEXT_BELOW_TITLE=19
 
+# A Focus-view session card (MissionFocusCardsView.makeCard): its title and meta labels start this far
+# in from the card's left edge; the title this far down, the meta line ("needs you …") this far down.
+MC_CARD_TEXT_X=22
+MC_CARD_TITLE_Y=7
+MC_CARD_META_Y=25
+
 # The bar (MissionBarView): the ▾ preset button's centre sits this far left of the "All N" filter pill's
 # left edge (12pt group gap + half of the 34pt button).
 MC_BAR_DENSE_LEFT_OF_ALL=29

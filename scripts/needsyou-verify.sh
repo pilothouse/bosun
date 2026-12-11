@@ -196,7 +196,8 @@ for THEME in $THEMES; do
   # 3. Focus view (⌃⌘2): C's card carries the amber outline (A is the hero, C is in the list).
   key 'keystroke "2" using {control down, command down}'; pause 1.5
   screencapture -x -o -R"$WX,$WY,$WW,$WH" "$REPO/.build/needsyou-verify-$THEME-focus.png"
-  # The waiting card's meta line reads "needs you"; the card's left edge (its outline) is 22pt left of it.
+  # The waiting card's meta line reads "needs you"; the card's left edge (its outline) is MC_CARD_TEXT_X
+  # left of it, and the sample starts 10pt below the card's top (lib/ax.sh).
   META="$(osascript <<OSA 2>/dev/null || true
 tell application "System Events"
   tell (first process whose unix id is $APP_PID)
@@ -216,7 +217,7 @@ OSA
 )"
   [ -n "$META" ] || fail "Focus view's list has no 'needs you' card"
   read -r MX MY <<<"$META"
-  EDGE="$(sample "$((MX - 22)),$((MY - 15)),1,12")"
+  EDGE="$(sample "$((MX - MC_CARD_TEXT_X)),$((MY - MC_CARD_META_Y + 10)),1,12")"
   is_amber "$EDGE" || fail "the waiting card's outline $EDGE should be amber"
   echo "✓ [$THEME] Focus view: the waiting card has an amber outline ($EDGE)"
   key 'keystroke "1" using {control down, command down}'; pause 1.5
