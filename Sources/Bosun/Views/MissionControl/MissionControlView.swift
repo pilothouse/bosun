@@ -422,6 +422,7 @@ final class MissionControlView: FlippedView {
             if !shownSet.contains(pane.id), pane.id != drag?.pane, !tile.isHidden { tile.isHidden = true }
         }
         let focusedPane = terminal.activePaneId
+        let emphasis = tileEmphasis(snap)
         let tilesById = Dictionary(snap.visible.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for id in shown {
             guard let tile = tiles[id], let frame = frames[id], let domain = tilesById[id.uuidString] else { continue }
@@ -433,9 +434,9 @@ final class MissionControlView: FlippedView {
                 linkRef: link,
                 linkTooltip: reason.map(Self.linkTooltip),
                 repoLabel: store.missionGroupByRepo ? (domain.repoKey.map { $0.split(separator: "/").last.map(String.init) ?? $0 } ?? "unlinked") : nil,
-                highlighted: link != nil && link == selectedItemKey,
+                emphasis: emphasis.emphasis(forSession: id.uuidString),
+                blockedLabel: nil,
                 focused: id == focusedPane,
-                dimmed: selectedItemKey != nil && link != selectedItemKey,
                 color: snap.colors[id],
                 highlightActivity: snap.highlightActivity,
                 treatment: MissionHighlightPolicy.treatment(activity: domain.activity, focused: id == focusedPane,
@@ -450,6 +451,12 @@ final class MissionControlView: FlippedView {
             if tile.isHidden { tile.isHidden = false }
         }
         return page
+    }
+
+    /// Which tiles stand out for the selected item: the sessions linked to it.
+    private func tileEmphasis(_ snap: MissionSnapshot) -> OwnersTileEmphasisMap {
+        let own = selectedItemKey.map { key in Set(snap.panes.filter { snap.links[$0.id] == key }.map(\.id.uuidString)) }
+        return OwnersTileEmphasisMap(ownSessions: own ?? [], relatedSessions: [])
     }
 
     /// Frames for one page: every slot has the preset's exact size (`MissionPagePolicy.slot`), the same

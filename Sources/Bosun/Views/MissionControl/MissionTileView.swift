@@ -42,12 +42,14 @@ final class MissionTileView: FlippedView {
         let linkTooltip: String?
         /// The linked repo's name, shown when tiles are grouped by repo.
         let repoLabel: String?
-        /// The tile's session is linked to the tracker's selected item.
-        let highlighted: Bool
+        /// How the tile shows against the selected item (Owners demo): its own session gets a solid
+        /// accent outline, a related item's session a dashed one, the rest dim. Plain when nothing is
+        /// selected or the selection has no sessions.
+        let emphasis: OwnersTileEmphasis
+        /// "blocked by #480" when the tile's item is blocked: a red pill in the header.
+        let blockedLabel: String?
         /// The tile holds the active pane (keyboard focus goes here).
         let focused: Bool
-        /// Another item is selected and this tile isn't on it.
-        let dimmed: Bool
         /// The session's connection color (#102): a stripe at the header's leading edge, and the
         /// background around the surface takes the surface's tint. Nil for a local or uncolored session.
         let color: ConnectionColor?
@@ -98,6 +100,8 @@ final class MissionTileView: FlippedView {
     /// the header (which stays readable) and the ring. Clicks pass through to the terminal.
     private let scrim = PassThroughView()
     private let ring = PaneFocusRingView()
+    /// The "related to the selection" outline: dashed, so it reads apart from the solid highlight.
+    private var relatedOutline: DashedOutlineView?
     private weak var hosted: NSView?
     private var style: Style?
     private var theme = Theme.operatorTheme
@@ -151,26 +155,31 @@ final class MissionTileView: FlippedView {
         // The tile's own background shows around the hosted surface; match the surface's tint.
         layer?.backgroundColor = t.connectionTerminalBackground(content.color).cgColor
         applyBorder()
-        alphaValue = content.dimmed ? 0.55 : 1
+        alphaValue = content.emphasis == .dimmed ? 0.45 : 1
         // The scrim is never an ancestor of the terminal (first responder), so hiding it is safe.
         scrim.layer?.backgroundColor = t.win.withAlphaComponent(0.55).cgColor
         scrim.isHidden = !content.treatment.dimmed
         ring.layer?.cornerRadius = radius
         ring.layer?.borderWidth = content.focused ? 1.6 : 0
         ring.layer?.borderColor = t.accent.cgColor
-        // Linked to the tracker selection → tinted header; the accent ring is reserved for keyboard focus.
         // Opaque fills: the tile's own background (the surface's tint) must not show through the header.
-        let headerBase = content.highlighted ? t.accentbg2.flattened(over: t.panel) : t.panel
-        header.colors = (headerBase, t.hover.flattened(over: headerBase))
+        header.colors = (t.panel, t.hover.flattened(over: t.panel))
+        updateRelatedOutline(radius: radius)
         needsLayout = true
     }
 
-    /// Outline precedence: drop target, then "needs you" (#112), then the activity outline (#103), then
-    /// the plain tile border (the demo's `line2`; the connection color is the header stripe). The focus
-    /// ring is a separate overlay and draws on top.
+    /// Outline precedence: drop target, then "needs you" (#112), then the Owners highlight (the tile
+    /// works on the selected item), then the activity outline (#103), then the plain tile border (the
+    /// demo's `line2`, none under the dashed "related" outline; the connection color is the header
+    /// stripe). The focus ring is a separate overlay and draws on top.
     private func applyBorder() {
         guard let content = style?.content else { return }
+        relatedOutline?.isHidden = !showsRelatedOutline
         if isDropTarget {
+            setBorder(width: 2, color: theme.accent, pulsing: false)
+            return
+        }
+        if content.emphasis == .highlighted, content.treatment.border != .attention {
             setBorder(width: 2, color: theme.accent, pulsing: false)
             return
         }
@@ -184,8 +193,27 @@ final class MissionTileView: FlippedView {
         case .done:
             setBorder(width: 2, color: Status.green, pulsing: false)
         case .standard:
-            setBorder(width: 1, color: theme.line2, pulsing: false)
+            setBorder(width: showsRelatedOutline ? 0 : 1, color: theme.line2, pulsing: false)
         }
+    }
+
+    /// The dashed outline stands in for the plain border only; an activity outline or a drop target wins.
+    private var showsRelatedOutline: Bool {
+        guard let content = style?.content else { return false }
+        return content.emphasis == .related && content.treatment.border == .standard && !isDropTarget
+    }
+
+    /// (Re)build the dashed outline for the current theme and corner radius, above everything but the
+    /// focus ring. It never takes clicks.
+    private func updateRelatedOutline(radius: CGFloat) {
+        relatedOutline?.removeFromSuperview()
+        relatedOutline = nil
+        guard style?.content.emphasis == .related else { return }
+        let outline = DashedOutlineView(color: theme.accent, lineWidth: 1, cornerRadius: radius)
+        outline.frame = bounds
+        outline.isHidden = !showsRelatedOutline
+        addSubview(outline, positioned: .below, relativeTo: ring)
+        relatedOutline = outline
     }
 
     /// Set the outline, starting or stopping the slow working pulse. Reduce Motion keeps it static.
@@ -220,6 +248,7 @@ final class MissionTileView: FlippedView {
         if let hosted, hosted.superview === body, hosted.frame != body.bounds { hosted.frame = body.bounds }
         scrim.frame = body.frame
         ring.frame = bounds
+        relatedOutline?.frame = bounds
         if let style, headerBuiltFor.map({ $0.0 != style || $0.1 != bounds.width }) ?? true {
             headerBuiltFor = (style, bounds.width)
             buildHeader(style, height: headerHeight)
@@ -289,7 +318,8 @@ final class MissionTileView: FlippedView {
         close.onClick = { [weak self] in self?.onClose?() }
         header.addSubview(close)
 
-        // Right to left before ×: the key chip, then the repo label. Added after the title.
+        // Right to left before ×: the key chip, the "blocked by" pill, then the repo label. Added after
+        // the title.
         var trailing = close.frame.minX - z(6)
         var trailingViews: [NSView] = []
         if let link = content.linkLabel {
@@ -300,6 +330,13 @@ final class MissionTileView: FlippedView {
             chip.subviews.forEach { $0.toolTip = content.linkTooltip }
             trailingViews.append(chip)
             trailing = chip.frame.minX - z(8)
+        }
+        if let blocked = content.blockedLabel {
+            let red = t.swatch(.red)
+            let pill = ownersPill(blocked, color: red, fill: red.withAlphaComponent(0.12))
+            pill.frame.origin = NSPoint(x: trailing - pill.frame.width, y: (mid - pill.frame.height / 2).rounded())
+            trailingViews.append(pill)
+            trailing = pill.frame.minX - z(6)
         }
         if let repo = content.repoLabel {
             let l = label(repo, mono(max(7, style.geometry.nameFontSize - 1)), t.txt3, align: .right)
