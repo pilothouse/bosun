@@ -75,9 +75,16 @@ final class OwnersController {
             let snapshot = await load.load(force: force)
             guard let self, startedIn == self.generation else { return }
             self.record(snapshot, replacing: self.store.ownersSnapshot)
-            // Only a changed list notifies (Store compares), so a tick that fetched nothing is silent.
-            self.store.ownersSnapshot = snapshot
+            // A tick that fetched nothing returns the same version: silent.
+            self.take(snapshot)
         }
+    }
+
+    /// Store `snapshot` only when it is newer than the one shown. Answers can arrive out of order (a
+    /// slow refresh after an edit's re-read), and an older list would undo a newer one.
+    private func take(_ snapshot: OwnersSnapshot) {
+        guard snapshot.version > store.ownersSnapshot.version else { return }
+        store.ownersSnapshot = snapshot
     }
 
     /// One log line per refresh that fetched (its cost is what the rate-limit budget watches) or failed.
@@ -131,7 +138,7 @@ final class OwnersController {
             guard let self, startedIn == self.generation else { return }
             // The list first, then drop the pending edit: on success both show the same thing, so
             // nothing flickers; on failure dropping it is the rollback.
-            self.store.ownersSnapshot = current
+            self.take(current)
             if let index = self.store.ownersPendingEdits.firstIndex(of: edit) {
                 self.store.ownersPendingEdits.remove(at: index)
             }
