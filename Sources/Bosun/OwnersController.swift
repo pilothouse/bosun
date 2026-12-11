@@ -103,6 +103,9 @@ final class OwnersController {
     /// (the edit rolls back and the failure shows on the line and in the status bar).
     func editBlocker(_ action: BlockerEdit.Action, blocker: String, target: String) {
         guard let blockers, store.authState == .signedIn else { return }
+        // One edit per item at a time: the panel disables its controls, and a click that beats the
+        // repaint (a double click on "Add blocker") is dropped here.
+        guard !store.ownersPendingEdits.contains(where: { $0.target.key == target }) else { return }
         let items = store.ownersItems
         let repo = SessionItemLink.repo(ofKey: target) ?? ""
         let checked = action == .add
