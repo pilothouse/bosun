@@ -1,7 +1,7 @@
 import AppKit
 import Domain
 
-// Small building blocks shared by the Mission Control regions (bar, tracker, board, focus cards).
+// Small building blocks shared by the Mission Control regions (bar, tiles, tracker, board, focus cards).
 // Each returns a sized view; callers position it.
 
 extension Item {
@@ -12,14 +12,40 @@ extension Item {
 
 /// A clickable toggle pill whose label and active state update in place, so the bar never rebuilds.
 final class MissionPill: FlippedView {
+    /// How the pill is drawn. `compact` is the original small pill, which the reconnect overlay keeps in
+    /// both layouts; `bar` is a filter / pager / options button in the Mission Control bar (the demo's
+    /// `.sf button`); `segment` is a button inside the bar's Grid · Focus control (`.seg button`).
+    enum Style {
+        case compact, bar, segment
+
+        var font: NSFont {
+            switch self {
+            case .compact: return mono(9.5, .semibold)
+            case .bar, .segment: return mono(11.5, .medium)
+            }
+        }
+        /// Horizontal padding on each side of the label (unscaled).
+        var padding: CGFloat {
+            switch self {
+            case .compact: return 7
+            case .bar: return 8
+            case .segment: return 9
+            }
+        }
+        var radius: CGFloat { self == .bar ? 6 : 5 }
+    }
+
     var onClick: (() -> Void)?
-    private let text = label("", mono(9.5, .semibold), .white, align: .center)
+    let style: Style
+    private let text: NSTextField
     private(set) var title = ""
     private var base: NSColor?
     private var hover: NSColor?
     private var tracking: NSTrackingArea?
 
-    init() {
+    init(style: Style = .compact) {
+        self.style = style
+        text = label("", style.font, .white, align: .center)
         super.init(frame: .zero)
         wantsLayer = true
         addSubview(text)
@@ -29,7 +55,7 @@ final class MissionPill: FlippedView {
     /// Set the label and state; returns the width the pill wants.
     @discardableResult
     func update(title: String, active: Bool, theme t: Theme) -> CGFloat {
-        let font = mono(9.5, .semibold)
+        let font = style.font
         if title != self.title {
             self.title = title
             text.stringValue = title
@@ -39,12 +65,12 @@ final class MissionPill: FlippedView {
         base = active ? t.accentbg2 : nil
         hover = active ? t.accentbg2 : t.hover
         layer?.backgroundColor = base?.cgColor
-        layer?.cornerRadius = z(5)
+        layer?.cornerRadius = z(style.radius)
         needsLayout = true
-        return fitW(title, font) + z(14)
+        return fitW(title, font) + z(style.padding * 2)
     }
 
-    /// Recolor the label (e.g. the "Needs you" filter turns amber while something is waiting).
+    /// Recolor the label (e.g. the "Needs you" filter is amber unless it is the active filter).
     func tint(_ color: NSColor) { text.textColor = color }
 
     override func layout() {
@@ -65,6 +91,130 @@ final class MissionPill: FlippedView {
     override func mouseEntered(with event: NSEvent) { layer?.backgroundColor = hover?.cgColor }
     override func mouseExited(with event: NSEvent) { layer?.backgroundColor = base?.cgColor }
     override func mouseDown(with event: NSEvent) { onClick?() }
+}
+
+/// The "working" mark in a tile header (the demo's `.sdot.working`): a thin ring with its right
+/// quarter open, turning once a second. It stands still while Reduce Motion is on.
+final class RingSpinnerView: NSView {
+    private let ring = CAShapeLayer()
+    private static let spinKey = "spin"
+
+    init(size: CGFloat, lineWidth: CGFloat, color: NSColor) {
+        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        wantsLayer = true
+        ring.fillColor = nil
+        ring.strokeColor = color.cgColor
+        ring.lineWidth = lineWidth
+        layer?.addSublayer(ring)
+        shapeRing()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        shapeRing()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        ring.contentsScale = window?.backingScaleFactor ?? 2
+        spin()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        ring.contentsScale = window?.backingScaleFactor ?? 2
+    }
+
+    /// A 270° arc: the demo draws the ring as a circle border with a transparent right border, which
+    /// leaves out the quarter between -45° and 45°.
+    private func shapeRing() {
+        ring.frame = bounds
+        let radius = max(0, (min(bounds.width, bounds.height) - ring.lineWidth) / 2)
+        let path = CGMutablePath()
+        path.addArc(center: CGPoint(x: bounds.midX, y: bounds.midY), radius: radius,
+                    startAngle: .pi / 4, endAngle: 2 * .pi - .pi / 4, clockwise: false)
+        ring.path = path
+    }
+
+    /// (Re)start the turn whenever the view lands in a window; a removed layer drops its animation.
+    private func spin() {
+        ring.removeAnimation(forKey: Self.spinKey)
+        guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+        turn.fromValue = 0
+        turn.toValue = -2 * CGFloat.pi
+        turn.duration = 1
+        turn.repeatCount = .infinity
+        turn.isRemovedOnCompletion = false
+        ring.add(turn, forKey: Self.spinKey)
+    }
+}
+
+/// A dashed rounded outline (CALayer borders can't dash), for "related" cards and tiles. It never
+/// takes clicks; put it above the view it outlines, at the same frame.
+final class DashedOutlineView: NSView {
+    private let outline = CAShapeLayer()
+    private let cornerRadius: CGFloat
+
+    init(color: NSColor, lineWidth: CGFloat = 1, cornerRadius: CGFloat, dash: [CGFloat] = [4, 3]) {
+        self.cornerRadius = cornerRadius
+        super.init(frame: .zero)
+        wantsLayer = true
+        outline.fillColor = nil
+        outline.strokeColor = color.cgColor
+        outline.lineWidth = lineWidth
+        outline.lineDashPattern = dash.map { NSNumber(value: Double($0)) }
+        layer?.addSublayer(outline)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        outline.frame = bounds
+        // Stroke centred on a rect inset by half the line, so the whole line stays inside the bounds.
+        let inset = outline.lineWidth / 2
+        let rect = bounds.insetBy(dx: inset, dy: inset)
+        guard rect.width > 0, rect.height > 0 else { outline.path = nil; return }
+        let radius = max(0, min(cornerRadius - inset, rect.width / 2, rect.height / 2))
+        outline.path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        outline.contentsScale = window?.backingScaleFactor ?? 2
+    }
+}
+
+/// One line of text centred in a rounded fill, `padding` wide on each side — the shape shared by the
+/// tile key chip and the demo's `.badge` / `.pill`. Returns a sized view; the caller positions it.
+func missionChip(_ text: String, font: NSFont, color: NSColor, fill: NSColor?, padding: CGFloat,
+                 height: CGFloat, radius: CGFloat, kern: CGFloat = 0) -> BoxView {
+    let size = NSAttributedString(string: text, attributes: [.font: font, .kern: kern]).size()
+    let width = ceil(size.width) + padding * 2
+    let chip = BoxView(bg: fill, radius: radius)
+    chip.frame = NSRect(x: 0, y: 0, width: width, height: height)
+    // Centred across the whole chip: the cell's own inset is symmetric, so the text sits in the middle.
+    let l = trackedLabel(text, font, color, kern: kern, align: .center)
+    l.sizeToFit()
+    l.frame = NSRect(x: 0, y: ((height - l.frame.height) / 2).rounded(), width: width, height: l.frame.height)
+    chip.addSubview(l)
+    return chip
+}
+
+/// The demo's `.badge`: a kind badge ("PR", "IS", "EP") in bold mono 9.5, `tone` on a 16 % wash of it.
+func ownersBadge(_ text: String, tone: NSColor) -> BoxView {
+    missionChip(text, font: mono(9.5, .bold), color: tone, fill: tone.withAlphaComponent(0.16), padding: z(4),
+                height: z(14), radius: z(3), kern: z(0.19))
+}
+
+/// The demo's `.pill`: a status pill ("ready", "blocked by #468", "waiting 2d") in mono 10.5, `color`
+/// on `fill` (nil = no fill).
+func ownersPill(_ text: String, color: NSColor, fill: NSColor?) -> BoxView {
+    missionChip(text, font: mono(10.5, .medium), color: color, fill: fill, padding: z(6), height: z(17),
+                radius: z(4))
 }
 
 /// "PR" / "IS" chip in the item's kind color.
