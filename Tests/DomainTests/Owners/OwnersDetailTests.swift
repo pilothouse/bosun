@@ -31,8 +31,10 @@ final class OwnersDetailTests: XCTestCase {
 
     func testAnIssueListsItsOpenBlockersAndTheOpenItemsItBlocks() {
         let item = ownerItem("harborworks/atlas-api#468",
-                             blockedBy: [ref("harborworks/atlas-api#480"), ref("harborworks/atlas-api#401", isOpen: false)],
-                             blocking: [ref("harborworks/atlas-web#91"), ref("harborworks/atlas-web#90", isOpen: false)])
+                             blockedBy: [ref("harborworks/atlas-api#480"),
+                                         ref("harborworks/atlas-api#401", isOpen: false)],
+                             blocking: [ref("harborworks/atlas-web#91"),
+                                        ref("harborworks/atlas-web#90", isOpen: false)])
         let detail = OwnersDetail.of("harborworks/atlas-api#468", board: board([item]))
         XCTAssertEqual(detail?.blockedBy?.map(\.key), ["harborworks/atlas-api#480"])
         XCTAssertEqual(detail?.blocks?.map(\.key), ["harborworks/atlas-web#91"])

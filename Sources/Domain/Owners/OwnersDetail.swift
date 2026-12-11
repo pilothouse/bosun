@@ -69,9 +69,10 @@ public struct OwnersSubIssues: Sendable, Equatable {
 /// What the selected item's detail lists. An epic is tracked through its sub-issues, so it lists those
 /// and no blocker sections; any other item lists its open blockers and the open items it blocks (what
 /// closing it frees). Their counts are GitHub's open counts, which can exceed the loaded rows when
-/// GitHub cut a list short; the difference shows as "N more on GitHub". Every item lists its epic and the items it's linked with — a pull request's
-/// issues, an issue's pull requests. Blockers, blocked items and epics are issues (GitHub's
-/// dependencies and sub-issues are issue-only), which badges the ones that aren't on the board.
+/// GitHub cut a list short; the difference shows as "N more on GitHub". Every item lists its epic and
+/// the items it's linked with — a pull request's issues, an issue's pull requests. Blockers, blocked
+/// items and epics are issues (GitHub's dependencies and sub-issues are issue-only), which badges the
+/// ones that aren't on the board.
 public struct OwnersDetail: Sendable, Equatable {
     /// Nil for an epic.
     public let blockedBy: [OwnersRelatedItem]?

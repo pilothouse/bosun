@@ -52,7 +52,8 @@ final class OwnersSelectionTests: XCTestCase {
 
     func testOpenBlockingMatchesTheFreesCount() {
         let item = ownerItem("harborworks/atlas-api#480",
-                             blocking: [ref("harborworks/atlas-api#468"), ref("harborworks/atlas-api#401", isOpen: false)])
+                             blocking: [ref("harborworks/atlas-api#468"),
+                                        ref("harborworks/atlas-api#401", isOpen: false)])
         XCTAssertEqual(item.openBlocking.count, status(item).frees)
     }
 }
