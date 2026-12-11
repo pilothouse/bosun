@@ -32,6 +32,15 @@
 # accessibility tree, then aim at a point a fixed distance from it; keeping those distances here, in one
 # place, keeps the scripts in step when a view's layout changes.
 
+# A tile's header (MissionTileView.buildHeader), from the tile's left edge: where the status mark starts
+# (the 10pt done check; the 8pt dot starts 1pt further in) and where the title label starts. The "×"
+# label starts this far in from the tile's right edge. The title is the label right after the "×".
+MC_TILE_STATUS_X=9
+MC_TILE_TITLE_X=23
+MC_TILE_CLOSE_INSET=26
+# The terminal's first text rows start about this far below the title's centre (30pt header, 2×2 grid).
+MC_TILE_TEXT_BELOW_TITLE=19
+
 # The bar (MissionBarView): the ▾ preset button's centre sits this far left of the "All N" filter pill's
 # left edge (12pt group gap + half of the 34pt button).
 MC_BAR_DENSE_LEFT_OF_ALL=29

@@ -34,6 +34,8 @@ BIN="$REPO/.build/debug/BosunNeedsYouVerify"
 DOMAIN="BosunNeedsYouVerify"
 THEMES="${THEMES:-operator carbon nord light}"
 . "$REPO/scripts/lib/tools.sh"
+# shellcheck source=lib/ax.sh
+. "$REPO/scripts/lib/ax.sh"     # MC_* geometry shared with the other Mission Control scripts
 CLICKER="$(build_tool clicks)" || exit 1
 PIXELAVG="$(build_tool pixelavg)" || exit 1
 
@@ -120,19 +122,20 @@ OSA
 has_text() { texts | cut -d'|' -f1 | grep -qx "$1"; }
 
 # tiles — "minX headerMidY maxX" per tile, sorted top-left → bottom-right. A tile header lays out its
-# close "×" before its title, so the label right after each "×" is that tile's title, drawn 20pt in
-# from the tile's left edge; the "×" sits 20pt in from the right edge.
+# close "×" before its title, so the label right after each "×" is that tile's title, drawn
+# MC_TILE_TITLE_X in from the tile's left edge; the "×" sits MC_TILE_CLOSE_INSET in from the right edge.
 tiles() {
   texts | python3 -c '
 import sys
+title_x, close_inset = int(sys.argv[1]), int(sys.argv[2])
 rows = [l.rstrip("\n").split("|") for l in sys.stdin if l.count("|") == 4]
 out = []
 for i, r in enumerate(rows[:-1]):
     if r[0] == "×":
         t = rows[i + 1]
-        out.append((int(t[2]) + int(t[4]) // 2, int(t[1]) - 20, int(r[1]) + 20))
+        out.append((int(t[2]) + int(t[4]) // 2, int(t[1]) - title_x, int(r[1]) + close_inset))
 for y, x, mx in sorted(out):
-    print(x, y, mx)'
+    print(x, y, mx)' "$MC_TILE_TITLE_X" "$MC_TILE_CLOSE_INSET"
 }
 
 caffeinate -dis & CAF=$!

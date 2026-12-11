@@ -430,6 +430,7 @@ final class MissionControlView: FlippedView {
             tile.configure(MissionTileView.Content(
                 title: domain.title, activity: domain.activity,
                 linkLabel: link.map { Self.linkLabel(key: $0, pinned: reason == .pinned) },
+                linkRef: link,
                 linkTooltip: reason.map(Self.linkTooltip),
                 repoLabel: store.missionGroupByRepo ? (domain.repoKey.map { $0.split(separator: "/").last.map(String.init) ?? $0 } ?? "unlinked") : nil,
                 highlighted: link != nil && link == selectedItemKey,
@@ -501,14 +502,14 @@ final class MissionControlView: FlippedView {
     }
 
     /// The smallest tile Auto accepts: a 64×16-cell terminal at the configured terminal font, plus the
-    /// header. Fixed presets ignore it — what the user picks is what they get.
+    /// (tallest) header. Fixed presets ignore it — what the user picks is what they get.
     private var minimumTileSize: CGSize {
         let size = CGFloat(terminalConfig.fontSize) * uiScale
         let font = NSFont(name: terminalConfig.fontFamily, size: size) ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
         let cellW = ("M" as NSString).size(withAttributes: [.font: font]).width
         let cellH = ceil(font.ascender - font.descender + font.leading)
         let padX = CGFloat(terminalConfig.paddingX) * 2, padY = CGFloat(terminalConfig.paddingY) * 2
-        return CGSize(width: 64 * cellW + padX, height: 16 * cellH + padY + z(24))
+        return CGSize(width: 64 * cellW + padX, height: 16 * cellH + padY + z(MissionTileMetrics.tallestHeader))
     }
 
     // MARK: Drag to reorder
