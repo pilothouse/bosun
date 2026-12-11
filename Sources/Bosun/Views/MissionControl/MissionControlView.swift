@@ -1,4 +1,5 @@
 import AppKit
+import Application
 import Domain
 
 /// Everything one Mission Control layout pass renders from, computed once per pass: the panes, their
@@ -9,14 +10,12 @@ struct MissionSnapshot {
     let links: [UUID: String]
     /// Why each linked pane is linked (pinned / branch / tab title), for the tile chip.
     let linkReasons: [UUID: SessionLinkReason]
-    /// The item the focused session is pinned to, if any — the tracker card then offers "unpin".
+    /// The item the focused session is pinned to, if any — the Owners detail then offers "unpin".
     let focusedPin: String?
     /// Each colored pane's connection color (#102); uncolored and local panes are absent.
     let colors: [UUID: ConnectionColor]
     let items: [Item]
     let visible: [MissionTile]
-    /// The active pane's title, shown in the tracker's hint line.
-    let focusedTitle: String?
     /// "Highlight activity" (#103): tiles and cards show working / done / quiet emphasis.
     let highlightActivity: Bool
     /// Highlight "needs you" (#112): waiting tiles and cards get an amber outline.
@@ -27,8 +26,9 @@ struct MissionSnapshot {
 
 /// The Mission Control layout: open terminal panes as live tiles, in one of two views — **Grid** (one
 /// page of tiles that exactly fills the area, in the chosen layout preset) or **Focus** (one large live
-/// tile beside a list of session cards) — with an optional issue/PR tracker (list or board). It shows
-/// while `store.workspaceLayout == .missionControl`; the dock lends it the terminal surfaces.
+/// tile beside a list of session cards) — with the Owners sidebar (the viewer's issues/PRs by owner, on
+/// the right, full height) or the issue/PR board along the bottom. It shows while
+/// `store.workspaceLayout == .missionControl`; the dock lends it the terminal surfaces.
 ///
 /// Design rules (docs/plans/…-mission-control-v3.md):
 /// - The grid never scrolls; extra sessions go to further pages. Pages swap same-size tiles, so a flip
@@ -48,8 +48,17 @@ final class MissionControlView: FlippedView {
     /// Pins made with "attach focused session" (pane id → item key); they win over branch and title
     /// links. Unpinning a pane lets it follow its branch again.
     private var manualLinks: [UUID: String] = [:]
-    /// The tracker item selected here (item key `owner/name#n`).
+    /// The item selected in the Owners sidebar or on the board (item key `owner/name#n`).
     private var selectedItemKey: String?
+    /// The Owners board, filter and folds; the board as of the last layout, for the sidebar's callbacks.
+    private let ownersModel = MissionOwnersModel()
+    private var ownersBoard: OwnersBoard?
+    /// A card to scroll into view on the next sidebar update (picked from a tile or the keyboard).
+    private var pendingReveal: String?
+    /// The pane that had focus on the last layout (`.none` before the first): a change selects its item.
+    private var lastFocusedPane: UUID?? = .none
+    /// The Owners failure last flashed in the status bar, so each new one shows once.
+    private var lastFlashedFailure: GitHubAPIError?
 
     private var tiles: [UUID: MissionTileView] = [:]
     /// Placeholders for a page's empty slots (pooled; "New session" on click).
@@ -79,7 +88,7 @@ final class MissionControlView: FlippedView {
     private let grid = MissionGridView()
     private let cards = MissionFocusCardsView()
     private let board = MissionBoardView()
-    private let tracker = MissionTrackerView()
+    private let owners = OwnersSidebarView()
     private let status = MissionStatusView()
 
     init(store: Store, terminal: TerminalContainerView, data: GitHubDataController) {
@@ -88,7 +97,7 @@ final class MissionControlView: FlippedView {
         self.data = data
         super.init(frame: .zero)
         wantsLayer = true
-        [grid, cards, board, tracker, banner, bar, status].forEach(addSubview)
+        [grid, cards, board, owners, banner, bar, status].forEach(addSubview)
         wireRegions()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -105,10 +114,33 @@ final class MissionControlView: FlippedView {
         banner.onFocus = { [weak self] id in self?.jump(to: id) }
         cards.onFocus = { [weak self] id in self?.focusTile(id) }
         cards.onClose = { [weak self] id in self?.terminal.requestCloseLentPane(id, alwaysConfirm: true) }
-        tracker.onSelect = { [weak self] item in self?.selectItem(item) }
-        tracker.onAttach = { [weak self] in self?.attachFocusedSession() }
-        tracker.onZoom = { [weak self] in self?.zoomToSelected() }
         board.onSelect = { [weak self] item in self?.selectItem(item) }
+        wireOwners()
+    }
+
+    private func wireOwners() {
+        owners.onSelect = { [weak self] key in self?.selectOwnersItem(key) }
+        owners.onClickCard = { [weak self] key in
+            guard let self else { return }
+            self.selectOwnersItem(self.selectedItemKey == key ? nil : key)
+        }
+        owners.onFilter = { [weak self] filter in
+            self?.ownersModel.filter = filter
+            self?.needsLayout = true
+        }
+        owners.onToggleOwner = { [weak self] owner in
+            guard let self else { return }
+            if self.ownersModel.collapsed.remove(owner) == nil { self.ownersModel.collapsed.insert(owner) }
+            self.needsLayout = true
+        }
+        owners.onActivate = { [weak self] in self?.focusSelectedItemSession() }
+        owners.onEscape = { [weak self] in
+            guard let self, let active = self.terminal.activePaneId else { return }
+            self.focusTile(active)
+        }
+        owners.onFocusSession = { [weak self] id in self?.jump(to: id) }
+        owners.onPin = { [weak self] in self?.attachFocusedSession() }
+        owners.onOpenOnGitHub = { key in Self.openOnGitHub(key) }
     }
 
     // MARK: Actions (menu / shortcuts / regions)
@@ -212,7 +244,7 @@ final class MissionControlView: FlippedView {
         menu.addItem(menuItem("Highlight \u{201C}needs you\u{201D}", #selector(toggleHighlightAttention),
                               state: store.missionHighlightAttention))
         menu.addItem(.separator())
-        let trackerTitles: [(MissionTrackerStyle, String)] = [(.off, "Tracker off"), (.list, "Tracker as list"),
+        let trackerTitles: [(MissionTrackerStyle, String)] = [(.off, "Tracker off"), (.list, "Owners"),
                                                              (.board, "Tracker as board")]
         for (style, title) in trackerTitles {
             let item = menuItem(title, #selector(pickTracker(_:)), state: store.missionTracker == style)
@@ -244,11 +276,69 @@ final class MissionControlView: FlippedView {
         needsLayout = true
     }
 
-    private func zoomToSelected() {
+    // MARK: Owners sidebar
+
+    /// Select an Owners item (nil clears): unfold its owner, turn the filter chip to one that shows it,
+    /// and scroll its card into view. The tiles' emphasis follows on the next layout.
+    private func selectOwnersItem(_ key: String?) {
+        selectedItemKey = key
+        if let key, let board = ownersBoard, let item = board.item(key), let status = board.status(key) {
+            ownersModel.filter = ownersModel.filter.revealing(status)
+            ownersModel.collapsed.remove(item.owner.lowercased())
+            pendingReveal = key
+        }
+        needsLayout = true
+    }
+
+    /// Focusing a tile (a click, ⌃⌘←→, Return on a card) selects its item in the sidebar, so the focus
+    /// ring and the highlight agree; a tile on no item (or one that isn't yours) clears the selection.
+    /// Only when focus moves, so an item picked by hand in the sidebar stays picked.
+    private func followFocus(_ snap: MissionSnapshot, board: OwnersBoard?) {
+        let active = terminal.activePaneId
+        guard active != lastFocusedPane else { return }
+        lastFocusedPane = active
+        guard let board else { return }
+        let key = active.flatMap { snap.links[$0] }.flatMap { board.item($0)?.key }
+        guard key != selectedItemKey else { return }
+        selectOwnersItem(key)
+    }
+
+    /// Return on a card: put the keyboard in the selected item's first session (widening the tile
+    /// filters if they hide it).
+    private func focusSelectedItemSession() {
         guard let key = selectedItemKey else { return }
         let snap = makeSnapshot()
-        store.missionView = .focus
-        if let pane = snap.visibleIds.first(where: { snap.links[$0] == key }) { focusTile(pane) }
+        guard let pane = snap.panes.first(where: { snap.links[$0.id] == key }) else {
+            NSSound.beep()
+            return
+        }
+        jump(to: pane.id)
+    }
+
+    /// An item that isn't on the board opens on GitHub (`/issues/n` redirects to a pull request).
+    private static func openOnGitHub(_ key: String) {
+        guard let hash = key.lastIndex(of: "#"),
+              let url = URL(string: "https://github.com/\(key[..<hash])/issues/\(key[key.index(after: hash)...])") else {
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    /// The sessions as the Owners side reads them: title, activity and linked item per pane.
+    private static func ownersSessions(_ snap: MissionSnapshot) -> [OwnersSession] {
+        let activity = Dictionary(snap.tiles.map { ($0.id, $0.activity) }, uniquingKeysWith: { first, _ in first })
+        return snap.panes.map { pane in
+            OwnersSession(id: pane.id, title: pane.title, activity: activity[pane.id.uuidString] ?? .idle,
+                          itemKey: snap.links[pane.id])
+        }
+    }
+
+    /// Show each new Owners refresh failure once in the status bar (the footer keeps a short note).
+    private func flashOwnersFailure() {
+        let failure = store.ownersSnapshot.failure
+        guard failure != lastFlashedFailure else { return }
+        lastFlashedFailure = failure
+        if let failure { status.flash("Owners: " + GitHubDataController.message(for: failure)) }
     }
 
     // MARK: Layout
@@ -262,9 +352,27 @@ final class MissionControlView: FlippedView {
         let snap = makeSnapshot()
         let view = store.missionView
         let barH = z(40), statusH = z(28), bannerH = z(32)
-        bar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barH)
         status.frame = NSRect(x: 0, y: bounds.height - statusH, width: bounds.width, height: statusH)
-        var area = NSRect(x: 0, y: barH, width: bounds.width, height: max(0, bounds.height - barH - statusH))
+        var main = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - statusH))
+
+        // The Owners sidebar runs full height beside the bar, banner and tiles; the status bar spans both.
+        let sessions = Self.ownersSessions(snap)
+        let ownersOn = store.missionTracker == .list
+        ownersBoard = ownersOn ? ownersModel.board(store: store, sessions: sessions) : nil
+        followFocus(snap, board: ownersBoard)
+        owners.isHidden = !ownersOn
+        if ownersOn {
+            let width = min(z(344), max(z(280), bounds.width * 0.34))
+            owners.frame = NSRect(x: main.maxX - width, y: 0, width: width, height: main.height)
+            let context = MissionOwnersModel.Context(store: store, sessions: sessions, selectedKey: selectedItemKey,
+                                                     focusedPin: snap.focusedPin,
+                                                     hasFocusedPane: terminal.activePaneId != nil, now: Date())
+            owners.update(ownersModel.sidebar(board: ownersBoard, context), theme: t, reveal: pendingReveal)
+            pendingReveal = nil
+            main.size.width -= width
+        }
+        bar.frame = NSRect(x: 0, y: 0, width: main.width, height: barH)
+        var area = NSRect(x: 0, y: barH, width: main.width, height: max(0, main.height - barH))
 
         let attention = snap.tiles.filter { $0.activity == .attention }
         banner.isHidden = attention.isEmpty
@@ -275,13 +383,6 @@ final class MissionControlView: FlippedView {
             area.size.height -= bannerH
         }
         let trackerStyle = store.missionTracker
-        tracker.isHidden = trackerStyle != .list
-        if trackerStyle == .list {
-            let width = min(z(280), area.width * 0.32)
-            tracker.frame = NSRect(x: area.maxX - width, y: area.minY, width: width, height: area.height)
-            tracker.update(snap: snap, selectedKey: selectedItemKey, repoKey: repoKey, detail: store.selectedItem, theme: t)
-            area.size.width -= width
-        }
         board.isHidden = trackerStyle != .board
         if trackerStyle == .board {
             let height = min(z(220), area.height * 0.4)
@@ -291,7 +392,8 @@ final class MissionControlView: FlippedView {
         }
         let hero = view == .focus ? MissionTilePolicy.focusAfterFilter(
             current: terminal.activePaneId?.uuidString, visible: snap.visible.map(\.id)).flatMap(UUID.init(uuidString:)) : nil
-        cards.isHidden = view != .focus || snap.visible.count < 2
+        // Focus view's session list sits where the sidebar is, so it gives way while the sidebar shows.
+        cards.isHidden = view != .focus || snap.visible.count < 2 || ownersOn
         if !cards.isHidden {
             let width = min(z(260), area.width * 0.3)
             cards.frame = NSRect(x: area.maxX - width, y: area.minY, width: width, height: area.height)
@@ -299,7 +401,7 @@ final class MissionControlView: FlippedView {
             area.size.width -= width
         }
         grid.frame = area.insetBy(dx: z(8), dy: z(8))
-        let page = layoutTiles(snap, hero: hero, theme: t)
+        let page = layoutTiles(snap, hero: hero, sessions: sessions, theme: t)
 
         let counts = MissionTilePolicy.counts(snap.tiles)
         let pageCount = MissionPagePolicy.pageCount(count: snap.visible.count, perPage: perPage)
@@ -308,11 +410,13 @@ final class MissionControlView: FlippedView {
                                         page: page, pageCount: pageCount, cramped: crampedPresets(),
                                         repoTitle: repoKey,
                                         themeKey: t.key, scale: uiScale), theme: t)
-        status.update(position: positionText(snap, page: page, pageCount: pageCount, hero: hero),
+        let ownersCounts = ownersBoard.map(ownersModel.statusSuffix) ?? ""
+        status.update(position: positionText(snap, page: page, pageCount: pageCount, hero: hero) + ownersCounts,
                       hints: view == .grid
-                          ? "⌃⌘←→ tile · ⌃⌘↑↓ page · ⌃⌘= − tiles · double-click header focus · ⌃⌘T tracker · ⌃⌘M classic"
-                          : "⌃⌘←→ session · ⌃⌘1 / double-click header grid · ⌃⌘T tracker · ⌃⌘M classic",
+                          ? "⌃⌘←→ tile · ⌃⌘↑↓ page · ⌃⌘= − tiles · double-click header focus · ⌃⌘T owners · ⌃⌘M classic"
+                          : "⌃⌘←→ session · ⌃⌘1 / double-click header grid · ⌃⌘T owners · ⌃⌘M classic",
                       theme: t)
+        flashOwnersFailure()
         ensureKeyboardFocus()
     }
 
@@ -365,21 +469,20 @@ final class MissionControlView: FlippedView {
         if store.missionGroupByRepo {
             visible = MissionTilePolicy.orderedByRepo(visible, repoOrder: store.allOrgRepos.map { "\($0.owner)/\($0.name)" })
         }
-        let focusedTitle = terminal.activePaneId.flatMap { id in panes.first { $0.id == id }?.title }
         // A pane's `tint` is its connection's color, kept current by `syncConnectionTints`.
         let colors = Dictionary(panes.compactMap { pane in pane.tint.map { (pane.id, $0) } },
                                 uniquingKeysWith: { first, _ in first })
         return MissionSnapshot(panes: panes, tiles: domainTiles, links: links, linkReasons: reasons,
                                focusedPin: terminal.activePaneId.flatMap { manualLinks[$0] },
                                colors: colors, items: items,
-                               visible: visible, focusedTitle: focusedTitle, highlightActivity: highlight,
+                               visible: visible, highlightActivity: highlight,
                                highlightAttention: store.missionHighlightAttention)
     }
 
     // MARK: Tiles
 
     /// Place the tiles for the current view and return the page shown.
-    private func layoutTiles(_ snap: MissionSnapshot, hero: UUID?, theme t: Theme) -> Int {
+    private func layoutTiles(_ snap: MissionSnapshot, hero: UUID?, sessions: [OwnersSession], theme t: Theme) -> Int {
         let live = Set(snap.panes.map(\.id))
         for (id, tile) in tiles where !live.contains(id) {   // pane closed; the dock freed its surface
             tile.removeFromSuperview()
@@ -422,7 +525,7 @@ final class MissionControlView: FlippedView {
             if !shownSet.contains(pane.id), pane.id != drag?.pane, !tile.isHidden { tile.isHidden = true }
         }
         let focusedPane = terminal.activePaneId
-        let emphasis = tileEmphasis(snap)
+        let emphasis = tileEmphasis(snap, sessions: sessions)
         let tilesById = Dictionary(snap.visible.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for id in shown {
             guard let tile = tiles[id], let frame = frames[id], let domain = tilesById[id.uuidString] else { continue }
@@ -435,7 +538,7 @@ final class MissionControlView: FlippedView {
                 linkTooltip: reason.map(Self.linkTooltip),
                 repoLabel: store.missionGroupByRepo ? (domain.repoKey.map { $0.split(separator: "/").last.map(String.init) ?? $0 } ?? "unlinked") : nil,
                 emphasis: emphasis.emphasis(forSession: id.uuidString),
-                blockedLabel: nil,
+                blockedLabel: ownersBoard.flatMap { ownersModel.blockedLabel(itemKey: link, board: $0) },
                 focused: id == focusedPane,
                 color: snap.colors[id],
                 highlightActivity: snap.highlightActivity,
@@ -453,8 +556,12 @@ final class MissionControlView: FlippedView {
         return page
     }
 
-    /// Which tiles stand out for the selected item: the sessions linked to it.
-    private func tileEmphasis(_ snap: MissionSnapshot) -> OwnersTileEmphasisMap {
+    /// Which tiles stand out for the selected item: with the Owners sidebar, its sessions and those on
+    /// related items (Domain's `OwnersRelation`); on the board, the sessions linked to it.
+    private func tileEmphasis(_ snap: MissionSnapshot, sessions: [OwnersSession]) -> OwnersTileEmphasisMap {
+        if let ownersBoard {
+            return ownersModel.tileEmphasis(board: ownersBoard, selectedKey: selectedItemKey, sessions: sessions)
+        }
         let own = selectedItemKey.map { key in Set(snap.panes.filter { snap.links[$0.id] == key }.map(\.id.uuidString)) }
         return OwnersTileEmphasisMap(ownSessions: own ?? [], relatedSessions: [])
     }

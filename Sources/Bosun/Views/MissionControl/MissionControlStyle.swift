@@ -268,21 +268,6 @@ func missionItemRow(_ item: Item, sessions: Int, selected: Bool, width: CGFloat,
     return row
 }
 
-func missionActionButton(_ text: String, width: CGFloat, primary: Bool, theme t: Theme,
-                         action: @escaping () -> Void) -> ClickRow {
-    let row = ClickRow(bg: primary ? t.accentbg2 : t.card, radius: z(6))
-    row.hoverColor = t.hover
-    row.frame = NSRect(x: 0, y: 0, width: width, height: z(24))
-    row.layer?.borderWidth = 1
-    row.layer?.borderColor = (primary ? t.accent.withAlphaComponent(0.4) : t.cardbr).cgColor
-    let l = label(text, mono(9.5, .semibold), primary ? t.accent : t.txt3, align: .center)
-    l.sizeToFit()
-    l.frame = NSRect(x: 0, y: (z(24) - l.frame.height) / 2, width: width, height: l.frame.height)
-    row.addSubview(l)
-    row.onClick = action
-    return row
-}
-
 func missionSectionTitle(_ text: String, width: CGFloat, theme t: Theme) -> NSTextField {
     let l = label(text, mono(8.5, .bold), t.txt4)
     l.frame = NSRect(x: z(13), y: 0, width: width - z(26), height: z(13))
