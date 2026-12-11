@@ -249,6 +249,15 @@ public protocol GitHubMineSearch: Sendable {
     func items(ids: [String]) async throws -> [OwnerItem]
 }
 
+/// Writes GitHub's issue dependencies by node id: the issue `issueID` gains or loses
+/// `blockingIssueID` as a blocker (GitHub's `addBlockedBy` / `removeBlockedBy`). A port of its own so
+/// `GitHubAPI` and its fakes stay untouched. GitHub refusing the edit throws `GitHubAPIError.graphQL`
+/// with its message.
+public protocol GitHubBlockerEditing: Sendable {
+    func addBlockedBy(issueID: String, blockingIssueID: String) async throws
+    func removeBlockedBy(issueID: String, blockingIssueID: String) async throws
+}
+
 /// Persistence seam for a local copy of the viewer's GitHub data, so the UI hydrates instantly on
 /// launch and a refresh applies a `GitHubDelta` instead of a full replace. Deliberately non-throwing
 /// and best-effort like `PreferencesStore`: a cache miss or corrupt file reads as empty and a failed
