@@ -24,6 +24,8 @@ final class MissionOwnersModel {
     var filter: OwnersFilter = .all
     /// Folded owners, by lowercased login.
     var collapsed: Set<String> = []
+    /// The blocker picked in each item's "Add blocker" popup (target key → candidate key).
+    var chosenBlocker: [String: String] = [:]
 
     private struct BoardInputs: Equatable {
         let items: [OwnerItem]
@@ -89,6 +91,8 @@ final class MissionOwnersModel {
         /// The item the focused session is pinned to, if any.
         let focusedPin: String?
         let hasFocusedPane: Bool
+        /// Whether the panel offers blocker edits (a write path exists in this app mode).
+        let canEditBlockers: Bool
         let now: Date
     }
 
@@ -211,6 +215,9 @@ final class MissionOwnersModel {
                                        rows: keys.compactMap(board.item).map { relationRow($0, repo: repo, board: board) })
         }
         let pin = c.focusedPin == item.key ? "unpin focused session" : "pin focused session"
+        let note = c.store.ownersEditNote.flatMap { note in
+            note.itemKey == item.key ? OwnersFormNote(text: note.text, isError: note.isError) : nil
+        }
         return OwnersDetailSpec(key: item.key, depth: depth, explanation: text,
                                 strongPrefix: Self.strongPrefix(explanation, text: text),
                                 ownSessions: own.count, sessions: own + related,
@@ -219,7 +226,23 @@ final class MissionOwnersModel {
                                 blocks: item.isEpic ? nil : item.openBlocking.map { row($0, .issue) },
                                 subIssues: item.isEpic ? subIssues : nil,
                                 partOf: item.parent.map { row($0, .issue) },
-                                linked: item.closes.map { row($0, item.closesKind) })
+                                linked: item.closes.map { row($0, item.closesKind) },
+                                canEditBlockers: c.canEditBlockers,
+                                editing: c.store.ownersPendingEdits.contains { $0.target.key == item.key },
+                                blockerForm: c.canEditBlockers ? blockerForm(item, repo: repo, board: board) : nil,
+                                note: note)
+    }
+
+    /// The "Add blocker" choices (`BlockerEditPolicy.candidates`, in board order) and the one picked,
+    /// or nil when the item can't take a blocker. Loop-making candidates stay: adding one explains why not.
+    private func blockerForm(_ item: OwnerItem, repo: String, board: OwnersBoard) -> OwnersBlockerFormSpec? {
+        let keys = board.ranked(BlockerEditPolicy.candidates(for: item.key, in: board.items))
+        guard let first = keys.first else { return nil }
+        let options = keys.compactMap(board.item).map {
+            OwnersBlockerOption(key: $0.key, text: OwnersKeyFormat.short($0.key, inRepo: repo) + "  " + $0.title)
+        }
+        let picked = chosenBlocker[item.key].flatMap { keys.contains($0) ? $0 : nil }
+        return OwnersBlockerFormSpec(options: options, chosen: picked ?? first)
     }
 
     /// A related item: drawn from the board when it is there, else from the ref (with `kind` for its badge).

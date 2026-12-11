@@ -59,6 +59,11 @@ final class MissionControlView: FlippedView {
     private var lastFocusedPane: UUID?? = .none
     /// The Owners failure last flashed in the status bar, so each new one shows once.
     private var lastFlashedFailure: GitHubAPIError?
+    /// The blocker-edit note last flashed (`OwnersEditNote.id`).
+    private var lastFlashedNote = 0
+    /// Makes a blocker edit (action, blocker key, target key); set by `BosunView` when this app mode
+    /// can write. Nil hides the panel's blocker controls.
+    var onBlockerEdit: ((BlockerEdit.Action, String, String) -> Void)?
 
     private var tiles: [UUID: MissionTileView] = [:]
     /// Placeholders for a page's empty slots (pooled; "New session" on click).
@@ -140,6 +145,19 @@ final class MissionControlView: FlippedView {
         }
         owners.onFocusSession = { [weak self] id in self?.jump(to: id) }
         owners.onPin = { [weak self] in self?.attachFocusedSession() }
+        // An edit can move the item (a new blocker folds it elsewhere), so keep it in view.
+        owners.onRemoveBlocker = { [weak self] blocker, target in
+            self?.pendingReveal = target
+            self?.onBlockerEdit?(.remove, blocker, target)
+        }
+        owners.onAddBlocker = { [weak self] blocker, target in
+            self?.pendingReveal = target
+            self?.onBlockerEdit?(.add, blocker, target)
+        }
+        owners.onChooseBlocker = { [weak self] blocker, target in
+            self?.ownersModel.chosenBlocker[target] = blocker
+            self?.needsLayout = true
+        }
         owners.onOpenOnGitHub = { key in Self.openOnGitHub(key) }
     }
 
@@ -281,6 +299,8 @@ final class MissionControlView: FlippedView {
     /// Select an Owners item (nil clears): unfold its owner, turn the filter chip to one that shows it,
     /// and scroll its card into view. The tiles' emphasis follows on the next layout.
     private func selectOwnersItem(_ key: String?) {
+        // The message line belongs to the item an edit was made on; picking another lets it go.
+        if store.ownersEditNote.map({ $0.itemKey != key }) == true { store.ownersEditNote = nil }
         selectedItemKey = key
         if let key, let board = ownersBoard, let item = board.item(key), let status = board.status(key) {
             ownersModel.filter = ownersModel.filter.revealing(status)
@@ -333,12 +353,18 @@ final class MissionControlView: FlippedView {
         }
     }
 
-    /// Show each new Owners refresh failure once in the status bar (the footer keeps a short note).
+    /// Show each new Owners refresh failure once in the status bar (the footer keeps a short note), and
+    /// each blocker edit GitHub turned down (the panel's line keeps it too).
     private func flashOwnersFailure() {
         let failure = store.ownersSnapshot.failure
-        guard failure != lastFlashedFailure else { return }
-        lastFlashedFailure = failure
-        if let failure { status.flash("Owners: " + GitHubDataController.message(for: failure)) }
+        if failure != lastFlashedFailure {
+            lastFlashedFailure = failure
+            if let failure { status.flash("Owners: " + GitHubDataController.message(for: failure)) }
+        }
+        if let note = store.ownersEditNote, note.flash, note.id != lastFlashedNote {
+            lastFlashedNote = note.id
+            status.flash(note.text)
+        }
     }
 
     // MARK: Layout
@@ -366,7 +392,8 @@ final class MissionControlView: FlippedView {
             owners.frame = NSRect(x: main.maxX - width, y: 0, width: width, height: main.height)
             let context = MissionOwnersModel.Context(store: store, sessions: sessions, selectedKey: selectedItemKey,
                                                      focusedPin: snap.focusedPin,
-                                                     hasFocusedPane: terminal.activePaneId != nil, now: Date())
+                                                     hasFocusedPane: terminal.activePaneId != nil,
+                                                     canEditBlockers: onBlockerEdit != nil, now: Date())
             owners.update(ownersModel.sidebar(board: ownersBoard, context), theme: t, reveal: pendingReveal)
             pendingReveal = nil
             main.size.width -= width

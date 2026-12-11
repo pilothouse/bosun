@@ -230,6 +230,12 @@ final class BosunView: NSView {
             self.store.splitAxis = self.store.splitAxis.toggled
         }
         titlebar.onSwapSides = { [weak self] in self?.store.terminalLeading.toggle() }
+        // Blocker edits from the Owners panel go through the controller (only where it can write).
+        if owners?.canEditBlockers == true {
+            missionControl.onBlockerEdit = { [weak owners] action, blocker, target in
+                owners?.editBlocker(action, blocker: blocker, target: target)
+            }
+        }
         // ⟳ also forces an Owners refresh (a no-op unless the sidebar shows).
         titlebar.onRefresh = { [weak self, weak owners] in
             self?.data.refresh()

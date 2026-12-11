@@ -21,8 +21,11 @@ final class OwnersSidebarView: FlippedView {
     var onFocusSession: ((UUID) -> Void)?
     var onPin: (() -> Void)?
     var onOpenOnGitHub: ((String) -> Void)?
-    /// Stage 5 sets this to offer a × on each blocker.
-    var onRemoveBlocker: ((String) -> Void)?
+    /// Blocker edits from the detail, as (blocker key, target key): the ×, "Add blocker", and the
+    /// popup's pick (kept across rebuilds by the owner).
+    var onRemoveBlocker: ((String, String) -> Void)?
+    var onAddBlocker: ((String, String) -> Void)?
+    var onChooseBlocker: ((String, String) -> Void)?
 
     private struct Built: Equatable {
         let model: OwnersSidebarModel
@@ -280,7 +283,9 @@ final class OwnersSidebarView: FlippedView {
                 openOnGitHub: { [weak self] key in self?.onOpenOnGitHub?(key) },
                 focusSession: { [weak self] id in self?.onFocusSession?(id) },
                 pin: { [weak self] in self?.onPin?() },
-                removeBlocker: onRemoveBlocker)
+                removeBlocker: { [weak self] blocker, target in self?.onRemoveBlocker?(blocker, target) },
+                addBlocker: { [weak self] blocker, target in self?.onAddBlocker?(blocker, target) },
+                chooseBlocker: { [weak self] blocker, target in self?.onChooseBlocker?(blocker, target) })
             let panel = OwnersDetailPanel(spec, width: w - indent(spec.depth) - z(8), theme: t, actions: actions)
             return (panel, indent(spec.depth), z(5), spec.depth)
         }

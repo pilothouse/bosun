@@ -11,20 +11,25 @@ struct OwnersDetailActions {
     let focusSession: (UUID) -> Void
     /// Pin the focused session to this item, or unpin it.
     let pin: () -> Void
-    /// Stage 5 (blocker edits): when set, each "Blocked by" row gets a × that removes that blocker
-    /// (its key), and the "Add blocker" control goes at the end of that section (`blockedBySection`).
-    var removeBlocker: ((String) -> Void)?
+    /// Blocker edits, (blocker key, target key): remove a blocker (the × on a "Blocked by" row), add
+    /// the one picked in the popup, and remember the popup's pick across rebuilds.
+    let removeBlocker: (String, String) -> Void
+    let addBlocker: (String, String) -> Void
+    let chooseBlocker: (String, String) -> Void
 }
 
 /// The selected card's detail (the demo's `.expand`): whose move it is and why, the sessions on it and
-/// on related items, what blocks it and what it blocks (or an epic's sub-issues), its epic, its linked
-/// items, and where the links are stored. Sizes itself to its content for `width`.
+/// on related items, what blocks it (with × to remove a blocker and a control to add one) and what it
+/// blocks — or an epic's sub-issues — its epic, its linked items, and where the links are stored.
+/// Sizes itself to its content for `width`.
 final class OwnersDetailPanel: FlippedView {
     private let spec: OwnersDetailSpec
     private let theme: Theme
     private let actions: OwnersDetailActions
     private let inner: CGFloat
     private var y: CGFloat = 0
+    /// The "Add blocker" popup, read when its button is clicked.
+    private weak var blockerPopup: NSPopUpButton?
 
     init(_ spec: OwnersDetailSpec, width: CGFloat, theme t: Theme, actions: OwnersDetailActions) {
         self.spec = spec
@@ -124,9 +129,72 @@ final class OwnersDetailPanel: FlippedView {
     private func blockedBySection(_ rows: [OwnersRelationRowSpec]) {
         heading("Blocked by", count: rows.count)
         if rows.isEmpty { note("Nothing blocks it.") }
-        for row in rows { place(relationRow(row, remove: actions.removeBlocker), x: -z(4), gapAfter: z(2)) }
-        // Stage 5: the "Add blocker" control goes here.
+        let target = spec.key
+        let remove: ((String) -> Void)? = spec.canEditBlockers ? { [actions] blocker in
+            actions.removeBlocker(blocker, target)
+        } : nil
+        for row in rows { place(relationRow(row, remove: remove), x: -z(4), gapAfter: z(2)) }
+        if let form = spec.blockerForm {
+            y += z(2)
+            place(addBlockerRow(form), gapAfter: z(4))
+        }
+        if let message = spec.note { formNote(message) }
         endSection()
+    }
+
+    /// The popup of candidates and the "Add blocker" button (`.add-blocker`). Both wait while an edit on
+    /// this item is on its way to GitHub.
+    private func addBlockerRow(_ form: OwnersBlockerFormSpec) -> NSView {
+        let h = z(26)
+        let row = FlippedView(frame: NSRect(x: 0, y: 0, width: inner, height: h))
+        let target = spec.key
+        let add = button("Add blocker", primary: true) { [weak self, actions] in
+            guard let key = self?.blockerPopup?.selectedItem?.representedObject as? String else { return }
+            actions.addBlocker(key, target)
+        }
+        add.frame.origin = NSPoint(x: inner - add.frame.width, y: 0)
+        let box = BoxView(bg: theme.panel, radius: z(5), border: theme.line2)
+        box.frame = NSRect(x: 0, y: 0, width: max(0, add.frame.minX - z(5)), height: h)
+        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+        popup.isBordered = false
+        popup.font = sys(11.5)
+        popup.appearance = NSAppearance(named: theme.isLight ? .aqua : .darkAqua)
+        for option in form.options {
+            popup.addItem(withTitle: option.text)
+            popup.lastItem?.representedObject = option.key
+        }
+        if let chosen = form.chosen, let index = form.options.firstIndex(where: { $0.key == chosen }) {
+            popup.selectItem(at: index)
+        }
+        popup.target = self
+        popup.action = #selector(pickBlocker(_:))
+        popup.toolTip = "Pick the item that has to close first"
+        popup.sizeToFit()
+        popup.frame = NSRect(x: z(2), y: ((h - popup.frame.height) / 2).rounded(), width: box.frame.width - z(4),
+                             height: popup.frame.height)
+        box.addSubview(popup)
+        row.addSubview(box)
+        row.addSubview(add)
+        blockerPopup = popup
+        if spec.editing {
+            popup.isEnabled = false
+            add.onClick = nil
+            add.alphaValue = 0.5
+        }
+        return row
+    }
+
+    @objc private func pickBlocker(_ sender: NSPopUpButton) {
+        guard let key = sender.selectedItem?.representedObject as? String else { return }
+        actions.chooseBlocker(key, spec.key)
+    }
+
+    /// The message line under the control (`.form-msg`): what the last edit did, or why it didn't.
+    private func formNote(_ message: OwnersFormNote) {
+        let l = label(message.text, sys(11.5), message.isError ? theme.swatch(.red) : theme.txt3, lines: 0)
+        l.preferredMaxLayoutWidth = inner
+        l.frame.size = NSSize(width: inner, height: ceil(l.fittingSize.height))
+        place(l, gapAfter: z(4))
     }
 
     private func section(_ title: String, count: Int?, rows: [OwnersRelationRowSpec], none: String) {
@@ -228,24 +296,32 @@ final class OwnersDetailPanel: FlippedView {
             x.hoverColor = theme.hover
             x.frame = NSRect(x: w - removeW, y: (h - z(22)) / 2, width: z(22), height: z(22))
             x.toolTip = "Remove this blocker"
-            x.onClick = { remove(rel.key) }
-            x.addSubview(centeredGlyph("×", sys(14), theme.txt4, in: x.frame.size))
+            let glyph = centeredGlyph("×", sys(14), theme.txt4, in: x.frame.size)
+            x.addSubview(glyph)
+            // The demo's `.rel-x:hover` turns red: this removes a link on GitHub.
+            let red = theme.swatch(.red), quiet = theme.txt4
+            x.onHoverChange = { [weak glyph] hovering in glyph?.textColor = hovering ? red : quiet }
+            if spec.editing {
+                x.alphaValue = 0.5
+            } else {
+                x.onClick = { remove(rel.key) }
+            }
             container.addSubview(x)
         }
         return container
     }
 
-    /// The demo's `.btn`: bordered, on the bar color.
-    private func button(_ title: String, action: @escaping () -> Void) -> ClickRow {
-        let font = sys(11.5)
+    /// The demo's `.btn`: bordered, on the bar color; `primary` is the accent `.btn.primary`.
+    private func button(_ title: String, primary: Bool = false, action: @escaping () -> Void) -> ClickRow {
+        let font = sys(11.5, primary ? .semibold : .regular)
         let w = fitW(title, font) + z(14), h = z(26)
-        let button = ClickRow(bg: theme.bar, radius: z(5))
-        button.hoverColor = theme.hover
-        button.layer?.borderWidth = 1
+        let button = ClickRow(bg: primary ? theme.accent : theme.bar, radius: z(5))
+        button.hoverColor = primary ? theme.accent.withAlphaComponent(0.85) : theme.hover
+        button.layer?.borderWidth = primary ? 0 : 1
         button.layer?.borderColor = theme.line2.cgColor
         button.frame = NSRect(x: 0, y: 0, width: w, height: h)
         button.onClick = action
-        let l = label(title, font, theme.txt, align: .center)
+        let l = label(title, font, primary ? theme.onacc : theme.txt, align: .center)
         l.sizeToFit()
         l.frame = NSRect(x: 0, y: ((h - l.frame.height) / 2).rounded(), width: w, height: l.frame.height)
         button.addSubview(l)

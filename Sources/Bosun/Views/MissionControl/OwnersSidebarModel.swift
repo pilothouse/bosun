@@ -134,6 +134,25 @@ struct OwnersSubIssuesSpec: Equatable {
     let rows: [OwnersRelationRowSpec]
 }
 
+/// One choice in the "Add blocker" popup: the item's key and how it reads ("#480  Worker OOMs …").
+struct OwnersBlockerOption: Equatable {
+    let key: String
+    let text: String
+}
+
+/// The "Add blocker" control (the demo's `.add-blocker`): the candidates in board order, and the one
+/// chosen in the popup.
+struct OwnersBlockerFormSpec: Equatable {
+    let options: [OwnersBlockerOption]
+    let chosen: String?
+}
+
+/// The panel's message line after a blocker edit ("#468 is now blocked by #480.", a loop, GitHub's no).
+struct OwnersFormNote: Equatable {
+    let text: String
+    let isError: Bool
+}
+
 /// The selected card's detail (the demo's `.expand`).
 struct OwnersDetailSpec: Equatable {
     let key: String
@@ -151,4 +170,11 @@ struct OwnersDetailSpec: Equatable {
     let subIssues: OwnersSubIssuesSpec?
     let partOf: OwnersRelationRowSpec?
     let linked: [OwnersRelationRowSpec]
+    /// Blocker edits are offered (a write path exists): a × on each blocker, and the add control.
+    let canEditBlockers: Bool
+    /// An edit on this item is on its way to GitHub; its controls wait for it.
+    let editing: Bool
+    /// Nil when nothing can be added (a pull request or an epic, or no candidates) or edits aren't offered.
+    let blockerForm: OwnersBlockerFormSpec?
+    let note: OwnersFormNote?
 }
