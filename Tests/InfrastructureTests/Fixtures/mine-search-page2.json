@@ -15,6 +15,7 @@
           "parent": { "id": "I_beacon_305", "number": 305, "title": "Offline mode", "state": "OPEN",
                       "repository": { "nameWithOwner": "lighthouse-labs/beacon" } },
           "subIssuesSummary": { "total": 0, "completed": 0 },
+          "issueDependenciesSummary": { "blockedBy": 3, "blocking": 0 },
           "blockedBy": { "nodes": [
             { "id": "I_beacon_312", "number": 312, "title": "Coalesce reconnect heartbeats", "state": "OPEN",
               "repository": { "nameWithOwner": "lighthouse-labs/beacon" } }
@@ -31,6 +32,7 @@
           "comments": { "nodes": [] },
           "parent": null,
           "subIssuesSummary": { "total": 5, "completed": 2 },
+          "issueDependenciesSummary": { "blockedBy": 0, "blocking": 0 },
           "blockedBy": { "nodes": [] },
           "blocking": { "nodes": [] },
           "closedByPullRequestsReferences": { "nodes": [] }

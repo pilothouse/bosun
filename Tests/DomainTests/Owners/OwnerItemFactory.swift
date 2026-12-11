@@ -26,7 +26,8 @@ func ownerItem(_ key: String, kind: GitHubItemKind = .issue, title: String = "",
                lastCommitAt: Date? = nil, recentComments: [OwnerComment] = [],
                blockedBy: [OwnerItemRef] = [], blocking: [OwnerItemRef] = [],
                parent: OwnerItemRef? = nil, subIssues: OwnerSubIssueSummary? = nil,
-               closes: [OwnerItemRef] = [], matches: Set<MineSearch> = []) -> OwnerItem {
+               closes: [OwnerItemRef] = [], matches: Set<MineSearch> = [],
+               openBlockedByCount: Int? = nil, openBlockingCount: Int? = nil) -> OwnerItem {
     let base = ref(key)
     let path = kind == .pullRequest ? "pull" : "issues"
     return OwnerItem(nodeID: "node-\(key)", repo: base.repo, number: base.number, kind: kind,
@@ -37,5 +38,6 @@ func ownerItem(_ key: String, kind: GitHubItemKind = .issue, title: String = "",
                      requestedReviewers: requestedReviewers, reviewDecision: reviewDecision,
                      checks: checks, lastCommitAt: lastCommitAt, recentComments: recentComments,
                      blockedBy: blockedBy, blocking: blocking, parent: parent, subIssues: subIssues,
-                     closes: closes, matches: matches)
+                     closes: closes, matches: matches, openBlockedByCount: openBlockedByCount,
+                     openBlockingCount: openBlockingCount)
 }

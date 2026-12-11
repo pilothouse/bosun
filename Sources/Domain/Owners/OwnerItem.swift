@@ -90,6 +90,11 @@ public struct OwnerItem: Sendable, Equatable {
     public let subIssues: OwnerSubIssueSummary?
     public let closes: [OwnerItemRef]
     public internal(set) var matches: Set<MineSearch>
+    /// GitHub's count of OPEN blockers and of OPEN items this one blocks (`issueDependenciesSummary`).
+    /// The `blockedBy` / `blocking` lists are capped and include closed items, so these counts are what
+    /// says an item is still blocked when its open blockers didn't fit. Nil when unknown (pull requests).
+    public let openBlockedByCount: Int?
+    public let openBlockingCount: Int?
 
     public init(nodeID: String, repo: String, number: Int, kind: GitHubItemKind, title: String,
                 url: URL, createdAt: Date, updatedAt: Date, isDraft: Bool = false,
@@ -99,7 +104,7 @@ public struct OwnerItem: Sendable, Equatable {
                 recentComments: [OwnerComment] = [], blockedBy: [OwnerItemRef] = [],
                 blocking: [OwnerItemRef] = [], parent: OwnerItemRef? = nil,
                 subIssues: OwnerSubIssueSummary? = nil, closes: [OwnerItemRef] = [],
-                matches: Set<MineSearch> = []) {
+                matches: Set<MineSearch> = [], openBlockedByCount: Int? = nil, openBlockingCount: Int? = nil) {
         self.nodeID = nodeID
         self.repo = repo
         self.number = number
@@ -122,6 +127,8 @@ public struct OwnerItem: Sendable, Equatable {
         self.subIssues = subIssues
         self.closes = closes
         self.matches = matches
+        self.openBlockedByCount = openBlockedByCount
+        self.openBlockingCount = openBlockingCount
     }
 
     /// `owner/repo#n`, the same key a session link uses.

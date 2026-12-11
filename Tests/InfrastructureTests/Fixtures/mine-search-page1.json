@@ -19,6 +19,7 @@
           ] },
           "parent": null,
           "subIssuesSummary": { "total": 0, "completed": 0 },
+          "issueDependenciesSummary": { "blockedBy": 0, "blocking": 1 },
           "blockedBy": { "nodes": [] },
           "blocking": { "nodes": [
             { "id": "I_atlas_api_480", "number": 480, "title": "Worker OOMs on dispatch runs over ~50k lines",

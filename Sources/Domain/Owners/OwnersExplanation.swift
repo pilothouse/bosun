@@ -22,7 +22,8 @@ public enum OwnersBlockerNote: Sendable, Equatable {
 /// a view may style parts of it from the cases instead.
 public enum OwnersExplanation: Sendable, Equatable {
     case epic(done: Int, total: Int)
-    case blocked(notes: [OwnersBlockerNote])
+    /// `unlisted`: open blockers GitHub counts that weren't loaded (no note for them).
+    case blocked(unlisted: Int, notes: [OwnersBlockerNote])
     case yours(reason: OwnersBallReason, age: TimeInterval)
     case theirs(reason: OwnersBallReason, owner: String, isPersonal: Bool, age: TimeInterval, isStale: Bool)
     case draft(frees: Int)
@@ -36,7 +37,8 @@ public enum OwnersExplanation: Sendable, Equatable {
         case .epic:
             return .epic(done: item.subIssues?.completed ?? 0, total: item.subIssues?.total ?? 0)
         case .blocked:
-            return .blocked(notes: status.openBlockers.map { note(for: $0.key, board: board) })
+            return .blocked(unlisted: status.unlistedBlockers,
+                            notes: status.openBlockers.map { note(for: $0.key, board: board) })
         case .waiting, .ready:
             break
         }
@@ -65,9 +67,10 @@ public enum OwnersExplanation: Sendable, Equatable {
         switch self {
         case .epic(let done, let total):
             return "An epic isn't counted on its own. It's done when its sub-issues are: \(done) of \(total) so far."
-        case .blocked(let notes):
-            let held = "Held by \(notes.map { short($0.key) }.joined(separator: " and "))."
-            return ([held] + notes.map { Self.sentence(for: $0, short: short) }).joined(separator: " ")
+        case .blocked(let unlisted, let notes):
+            return ([Self.held(notes.map { short($0.key) }, unlisted: unlisted)]
+                    + notes.map { Self.sentence(for: $0, short: short) }
+                    + (unlisted > 0 ? [Self.unlistedSentence(unlisted)] : [])).joined(separator: " ")
         case .yours(let reason, let age):
             return "Yours: \(Self.phrase(reason, age: age))."
         case .theirs(let reason, let owner, let isPersonal, let age, let isStale):
@@ -79,6 +82,17 @@ public enum OwnersExplanation: Sendable, Equatable {
         case .ready(let frees):
             return "Nobody waits on anyone and nothing blocks it, so it's ready to pick up." + Self.freesSentence(frees)
         }
+    }
+
+    /// "Held by #1 and #2." / "Held by #1 and 2 more." / "Held by 2 issues."
+    private static func held(_ keys: [String], unlisted: Int) -> String {
+        if keys.isEmpty { return "Held by \(unlisted) \(unlisted == 1 ? "issue" : "issues")." }
+        let more = unlisted > 0 ? ["\(unlisted) more"] : []
+        return "Held by \((keys + more).joined(separator: " and "))."
+    }
+
+    private static func unlistedSentence(_ count: Int) -> String {
+        "GitHub counts \(count) more open \(count == 1 ? "blocker" : "blockers") than were loaded, so check it there."
     }
 
     private static func sentence(for note: OwnersBlockerNote, short: (String) -> String) -> String {

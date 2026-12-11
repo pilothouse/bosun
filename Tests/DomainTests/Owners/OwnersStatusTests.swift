@@ -67,6 +67,35 @@ final class OwnersStatusTests: XCTestCase {
         XCTAssertEqual(status(ownerItem("acme/api#1", updatedAt: OwnersClock.hoursAgo(5))).age, 5 * 3_600, accuracy: 1)
     }
 
+    // MARK: Blockers GitHub counts but didn't list
+
+    func testOpenBlockersPastTheLoadedListStillBlock() {
+        let item = ownerItem("acme/api#480", blockedBy: [ref("acme/api#1", isOpen: false)], openBlockedByCount: 2)
+        let result = status(item)
+        XCTAssertEqual(result.state, .blocked)
+        XCTAssertEqual(result.openBlockerCount, 2)
+        XCTAssertEqual(pills(item), ["blocked by 2 issues"])
+    }
+
+    func testPillNamesTheLoadedBlockersAndCountsTheRest() {
+        let item = ownerItem("acme/api#480", blockedBy: [ref("acme/api#1")], openBlockedByCount: 3)
+        XCTAssertEqual(OwnersStatus.pills(for: item, status: status(item)), [.blockedBy(["acme/api#1"], more: 2)])
+        XCTAssertEqual(pills(item), ["blocked by #1 and 2 more"])
+    }
+
+    func testFreesUsesGitHubsOpenCountWhenTheListIsCutShort() {
+        let item = ownerItem("acme/api#468", blocking: [ref("acme/api#480")], openBlockingCount: 25)
+        XCTAssertEqual(status(item).frees, 25)
+    }
+
+    func testAnOlderCountNeverHidesListedBlockers() {
+        let item = ownerItem("acme/api#480", blockedBy: [ref("acme/api#1"), ref("acme/api#2")],
+                             blocking: [ref("acme/api#9")], openBlockedByCount: 0, openBlockingCount: 0)
+        XCTAssertEqual(status(item).openBlockerCount, 2)
+        XCTAssertEqual(status(item).frees, 1)
+        XCTAssertEqual(pills(item), ["blocked by #1, #2", "frees 1"])
+    }
+
     // MARK: Pills
 
     func testBlockedPillListsOpenBlockersRelativeToTheGroup() {

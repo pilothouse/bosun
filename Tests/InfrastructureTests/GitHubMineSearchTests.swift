@@ -119,6 +119,30 @@ final class GitHubMineSearchTests: XCTestCase {
         XCTAssertNil(epic.author, "a deleted account")
     }
 
+    func testDecodesGitHubsOpenDependencyCounts() async throws {
+        let first = try await firstPage().items
+        XCTAssertEqual(first[0].openBlockedByCount, 0)
+        XCTAssertEqual(first[0].openBlockingCount, 1, "open only: #91 is closed")
+        XCTAssertNil(first[1].openBlockedByCount, "pull requests have no issue dependencies")
+
+        StubURLProtocol.handler = { (self.ok($0), try fixture("mine-search-page2")) }
+        let second = try await makeClient().search(.authoredIssues, after: "Y3Vyc29yOjM=").items
+        let child = try XCTUnwrap(second.first { $0.number == 308 })
+        XCTAssertEqual(child.blockedBy.count, 1)
+        XCTAssertEqual(child.openBlockedByCount, 3, "more open blockers than the loaded list holds")
+    }
+
+    func testAsksForTheOpenDependencyCounts() async throws {
+        let captured = RequestBox()
+        StubURLProtocol.handler = { request in
+            captured.value = request
+            return (self.ok(request), try fixture("mine-search-page1"))
+        }
+        _ = try await makeClient().search(.authoredIssues, after: nil)
+        let query = try XCTUnwrap(try sentBody(captured)["query"] as? String)
+        XCTAssertTrue(query.contains("issueDependenciesSummary { blockedBy blocking }"))
+    }
+
     // MARK: Pull requests
 
     func testDecodesAPullRequestsReviewStateChecksAndClosedIssues() async throws {

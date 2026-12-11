@@ -138,15 +138,20 @@ public enum BlockerEditPolicy {
     }
 
     /// `items` with `edit` applied to both sides: the target's `blockedBy` and the blocker's
-    /// `blocking` (when the blocker is loaded). Applying an edit that is already in place changes
-    /// nothing, so it can be laid over a fresh load that already has it.
+    /// `blocking` (when the blocker is loaded), with GitHub's open counts moved along. Applying an
+    /// edit that is already in place changes nothing, so it can be laid over a fresh load that
+    /// already has it.
     public static func applying(_ edit: BlockerEdit, to items: [OwnerItem]) -> [OwnerItem] {
         items.map { item in
             if item.nodeID == edit.target.nodeID {
-                return item.replacing(blockedBy: patched(item.blockedBy, edit.blocker, edit.action))
+                let refs = patched(item.blockedBy, edit.blocker, edit.action)
+                return item.replacing(blockedBy: refs, openBlockedByCount: shifted(
+                    item.openBlockedByCount, by: refs.count - item.blockedBy.count))
             }
             if item.nodeID == edit.blocker.nodeID {
-                return item.replacing(blocking: patched(item.blocking, edit.target, edit.action))
+                let refs = patched(item.blocking, edit.target, edit.action)
+                return item.replacing(blocking: refs, openBlockingCount: shifted(
+                    item.openBlockingCount, by: refs.count - item.blocking.count))
             }
             return item
         }
@@ -182,6 +187,11 @@ public enum BlockerEditPolicy {
         return chain
     }
 
+    /// A known count moved by `delta`; an unknown one stays unknown.
+    private static func shifted(_ count: Int?, by delta: Int) -> Int? {
+        count.map { max(0, $0 + delta) }
+    }
+
     private static func patched(_ refs: [OwnerItemRef], _ ref: OwnerItemRef,
                                 _ action: BlockerEdit.Action) -> [OwnerItemRef] {
         let without = refs.filter { $0.nodeID != ref.nodeID }
@@ -193,13 +203,16 @@ public enum BlockerEditPolicy {
 }
 
 private extension OwnerItem {
-    func replacing(blockedBy: [OwnerItemRef]? = nil, blocking: [OwnerItemRef]? = nil) -> OwnerItem {
+    func replacing(blockedBy: [OwnerItemRef]? = nil, openBlockedByCount: Int? = nil,
+                   blocking: [OwnerItemRef]? = nil, openBlockingCount: Int? = nil) -> OwnerItem {
         OwnerItem(nodeID: nodeID, repo: repo, number: number, kind: kind, title: title, url: url,
                   createdAt: createdAt, updatedAt: updatedAt, isDraft: isDraft, author: author,
                   authorIsBot: authorIsBot, requestedReviewers: requestedReviewers,
                   reviewDecision: reviewDecision, checks: checks, lastCommitAt: lastCommitAt,
                   recentComments: recentComments, blockedBy: blockedBy ?? self.blockedBy,
                   blocking: blocking ?? self.blocking, parent: parent, subIssues: subIssues,
-                  closes: closes, matches: matches)
+                  closes: closes, matches: matches,
+                  openBlockedByCount: blockedBy == nil ? self.openBlockedByCount : openBlockedByCount,
+                  openBlockingCount: blocking == nil ? self.openBlockingCount : openBlockingCount)
     }
 }

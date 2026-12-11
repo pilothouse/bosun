@@ -123,6 +123,21 @@ final class BlockerEditPolicyTests: XCTestCase {
         XCTAssertEqual(patched.first { $0.key == "acme/api#1" }?.blocking, [])
     }
 
+    func testPatchKeepsGitHubsOpenCountsInStep() throws {
+        let counted = [ownerItem("acme/api#468", blockedBy: [ref("acme/api#1")], openBlockedByCount: 25),
+                       ownerItem("acme/api#480", openBlockingCount: 0), existing]
+        let added = BlockerEditPolicy.applying(try add("acme/api#480", to: "acme/api#468", in: counted).get(),
+                                               to: counted)
+        XCTAssertEqual(added[0].openBlockedByCount, 26)
+        XCTAssertEqual(added[1].openBlockingCount, 1)
+        let removed = BlockerEditPolicy.applying(
+            try BlockerEditPolicy.remove(blocker: "acme/api#480", from: "acme/api#468", in: added).get(), to: added)
+        XCTAssertEqual(removed[0].openBlockedByCount, 25)
+        XCTAssertEqual(removed[1].openBlockingCount, 0)
+        XCTAssertEqual(BlockerEditPolicy.applying(try add("acme/api#480", to: "acme/api#468", in: counted).get(),
+                                                  to: added)[0].openBlockedByCount, 26, "applying twice counts once")
+    }
+
     func testPatchingTwiceChangesNothingMore() throws {
         let edit = try add("acme/api#480", to: "acme/api#468").get()
         let once = BlockerEditPolicy.applying(edit, to: items)

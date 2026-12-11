@@ -104,6 +104,12 @@ struct MineSubIssuesSummary: Decodable {
     let completed: Int
 }
 
+/// GitHub's OPEN dependency counts for an issue.
+struct MineDependenciesSummary: Decodable {
+    let blockedBy: Int
+    let blocking: Int
+}
+
 /// One Issue or PullRequest node from the `MineIssue` / `MinePull` fragments.
 struct MineNode: Decodable {
     let typename: String
@@ -119,6 +125,7 @@ struct MineNode: Decodable {
     // Issue only
     let parent: MineRef?
     let subIssuesSummary: MineSubIssuesSummary?
+    let issueDependenciesSummary: MineDependenciesSummary?
     let blockedBy: MineNodes<MineRef>?
     let blocking: MineNodes<MineRef>?
     let closedByPullRequestsReferences: MineNodes<MineRef>?
@@ -132,7 +139,8 @@ struct MineNode: Decodable {
     private enum CodingKeys: String, CodingKey {
         case typename = "__typename"
         case id, number, title, url, createdAt, updatedAt, repository, author, comments
-        case parent, subIssuesSummary, blockedBy, blocking, closedByPullRequestsReferences
+        case parent, subIssuesSummary, issueDependenciesSummary, blockedBy, blocking
+        case closedByPullRequestsReferences
         case isDraft, reviewDecision, reviewRequests, commits, closingIssuesReferences
     }
 
@@ -161,7 +169,9 @@ struct MineNode: Decodable {
             blocking: blocking?.present.map { $0.toDomain() } ?? [],
             parent: parent?.toDomain(),
             subIssues: subIssuesSummary.map { OwnerSubIssueSummary(completed: $0.completed, total: $0.total) },
-            closes: closes?.present.map { $0.toDomain() } ?? [])
+            closes: closes?.present.map { $0.toDomain() } ?? [],
+            openBlockedByCount: issueDependenciesSummary?.blockedBy,
+            openBlockingCount: issueDependenciesSummary?.blocking)
     }
 
     /// GitHub's `PullRequestReviewDecision`; anything else (or null) is no decision.
