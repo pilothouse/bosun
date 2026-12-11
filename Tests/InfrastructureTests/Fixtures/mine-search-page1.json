@@ -1,5 +1,6 @@
 {
   "data": {
+    "viewer": { "login": "deckhand" },
     "rateLimit": { "cost": 4, "limit": 5000, "remaining": 4812, "resetAt": "2026-12-11T13:00:00Z" },
     "search": {
       "issueCount": 4,
@@ -19,6 +20,7 @@
           ] },
           "parent": null,
           "subIssuesSummary": { "total": 0, "completed": 0 },
+          "issueDependenciesSummary": { "blockedBy": 0, "blocking": 1 },
           "blockedBy": { "nodes": [] },
           "blocking": { "nodes": [
             { "id": "I_atlas_api_480", "number": 480, "title": "Worker OOMs on dispatch runs over ~50k lines",

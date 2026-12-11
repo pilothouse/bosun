@@ -28,8 +28,9 @@ public struct OwnersSection: Sendable, Equatable {
 /// Under All, a repo group's top level is the items with no fold host, in board order, each
 /// followed by its fold (recursively). An item's fold host is its parent epic when that is on the
 /// board under the same owner; otherwise, for a blocked item, its first open blocker when that is on
-/// the board under the same owner. A fold shows in the host's group; when that is another repo,
-/// the item's own group gets a ghost row. Loops can't hide items (`GitHubItemTree` promotes one).
+/// the board under the same owner. A whole fold shows in the group of its top-level card; an item
+/// drawn that way in another repo's group gets a ghost row in its own group, naming the item it sits
+/// directly under. Loops can't hide items (`GitHubItemTree` promotes one).
 /// Any other filter is a flat, ranked list of matching items per group, with no folds or ghosts.
 ///
 /// Owners sort by ball (you, them, nobody), then by how many items are your move, then by
@@ -113,14 +114,17 @@ public enum OwnersLayout {
         for key in order { hostOf[key] = foldHost(of: key, board: board) }
         let tree = GitHubItemTree.rows(order: order, parentOf: hostOf)
 
-        // Split the tree into top-level subtrees and note where each item actually landed (a loop
-        // may have promoted one of its items, so this can differ from `hostOf`).
+        // Split the tree into top-level subtrees and note where each item actually landed: the card
+        // it sits under and the top-level card of its fold (a loop may have promoted one of its items,
+        // so this can differ from `hostOf`).
         var subtrees: [(root: String, rows: [OwnersRow])] = []
         var placedUnder: [String: String] = [:]
+        var rootOf: [String: String] = [:]
         var ancestors: [String] = []
         for row in tree {
             ancestors = Array(ancestors.prefix(row.depth))
             if let host = ancestors.last { placedUnder[row.id] = host }
+            rootOf[row.id] = ancestors.first ?? row.id
             ancestors.append(row.id)
             if row.depth == 0 { subtrees.append((row.id, [])) }
             subtrees[subtrees.count - 1].rows.append(.item(key: row.id, depth: row.depth))
@@ -129,8 +133,8 @@ public enum OwnersLayout {
         return repos(of: items).compactMap { repo in
             let cards = subtrees.filter { board.item($0.root)?.repo == repo }.flatMap(\.rows)
             let ghosts: [OwnersRow] = order.compactMap { key in
-                guard board.item(key)?.repo == repo, let host = placedUnder[key],
-                      board.item(host)?.repo != repo else { return nil }
+                guard board.item(key)?.repo == repo, let host = placedUnder[key], let root = rootOf[key],
+                      board.item(root)?.repo != repo else { return nil }
                 return .ghost(key: key, hostKey: host)
             }
             guard !cards.isEmpty || !ghosts.isEmpty else { return nil }

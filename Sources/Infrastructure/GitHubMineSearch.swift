@@ -16,7 +16,7 @@ extension GitHubAPIClient: GitHubMineSearch {
         return MineSearchPage(items: page.nodes.compactMap { $0?.toDomain() },
                               hasNextPage: page.pageInfo.hasNextPage, endCursor: page.pageInfo.endCursor,
                               total: page.issueCount, rateLimit: payload.rateLimit?.toDomain(),
-                              cost: payload.rateLimit?.cost)
+                              cost: payload.rateLimit?.cost, viewer: payload.viewer?.login)
     }
 
     public func items(ids: [String]) async throws -> [OwnerItem] {

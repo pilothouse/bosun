@@ -7,8 +7,9 @@ import Foundation
 // Inert unless `CompositionRoot.appMode == .uiTest`. Feeds the Owners sidebar through the real
 // `LoadOwnersUseCase` with items that show every state: your move (red CI on your PR, a review
 // request), blocked with its blocker on the board (also from another repo, for a ghost row), waiting
-// and stale, an epic with sub-issues, and plain ready work. Names, titles and the viewer (`UITestFixtures.login`) match the classic seed in
-// `UITestSupport.swift`, so a tile and its card say the same thing.
+// and stale, an epic with sub-issues, and plain ready work. Names, titles and the viewer
+// (`UITestFixtures.login`) match the classic seed in `UITestSupport.swift`, so a tile and its card
+// say the same thing.
 
 /// The seed items. Dates count back from the start of today (like `UITestFixtures`), so "waiting
 /// 4d" reads the same all day and the 30-day comment window always holds.
@@ -116,7 +117,7 @@ actor FakeOwnersAPI: GitHubMineSearch, GitHubBlockerEditing {
     func search(_ search: MineSearch, after cursor: String?) async throws -> MineSearchPage {
         let hits = items.filter { $0.matches.contains(search) }
         return MineSearchPage(items: hits, hasNextPage: false, endCursor: nil, total: hits.count,
-                              rateLimit: nil, cost: 0)
+                              rateLimit: nil, cost: 0, viewer: UITestFixtures.login)
     }
 
     func items(ids: [String]) async throws -> [OwnerItem] {

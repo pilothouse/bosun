@@ -10,10 +10,12 @@ enum GitHubMineQueries {
     /// `nodes(ids:)` takes at most 100 ids per request.
     static let maxIDsPerRequest = 100
 
-    /// One page of a search. Variables: `q` (the `MineSearch.query`), `first`, `after` (cursor or null).
+    /// One page of a search, with the signed-in login. Variables: `q` (the `MineSearch.query`), `first`,
+    /// `after` (cursor or null).
     static let search = """
         query($q: String!, $first: Int!, $after: String) {
           rateLimit { cost limit remaining resetAt }
+          viewer { login }
           search(query: $q, type: ISSUE, first: $first, after: $after) {
             issueCount
             pageInfo { hasNextPage endCursor }
@@ -32,7 +34,10 @@ enum GitHubMineQueries {
         """ + fragments
 
     /// The fields `MineNode` decodes. `blockedBy`/`blocking`/`parent`/`subIssuesSummary` need the
-    /// `sub_issues` GraphQL feature header, which the client's transport always sends.
+    /// `sub_issues` GraphQL feature header, which the client's transport always sends. The
+    /// `blockedBy`/`blocking` lists are capped and include closed items; `issueDependenciesSummary`
+    /// counts the OPEN ones (a plain object, so it adds no cost), which is what still says "blocked"
+    /// when the open blockers didn't fit in the list.
     private static let fragments = """
 
         fragment MineIssueRef on Issue { id number title state repository { nameWithOwner } }
@@ -44,6 +49,7 @@ enum GitHubMineQueries {
           comments(last: 10) { nodes { createdAt author { __typename login } } }
           parent { ...MineIssueRef }
           subIssuesSummary { total completed }
+          issueDependenciesSummary { blockedBy blocking }
           blockedBy(first: 20) { nodes { ...MineIssueRef } }
           blocking(first: 20) { nodes { ...MineIssueRef } }
           closedByPullRequestsReferences(first: 5) { nodes { ...MinePullRef } }

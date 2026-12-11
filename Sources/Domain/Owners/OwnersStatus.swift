@@ -16,17 +16,20 @@ public struct OwnersItemStatus: Sendable, Equatable {
     public let state: OwnersState
     /// The blockers still open, in GitHub's order (the first one hosts the fold).
     public let openBlockers: [OwnerItemRef]
+    /// How many blockers are open: GitHub's count when the loaded list fell short of it.
+    public let openBlockerCount: Int
     /// How many open items this one blocks: closing it frees them.
     public let frees: Int
     /// How long it has sat as it is: since the ball last moved when known, else since its last update.
     public let age: TimeInterval
 
     public init(key: String, ball: OwnersBallReading, state: OwnersState, openBlockers: [OwnerItemRef],
-                frees: Int, age: TimeInterval) {
+                frees: Int, age: TimeInterval, openBlockerCount: Int? = nil) {
         self.key = key
         self.ball = ball
         self.state = state
         self.openBlockers = openBlockers
+        self.openBlockerCount = max(openBlockers.count, openBlockerCount ?? 0)
         self.frees = frees
         self.age = age
     }
@@ -45,14 +48,17 @@ public struct OwnersItemStatus: Sendable, Equatable {
         }
     }
 
+    /// Open blockers GitHub counts that aren't in `openBlockers` (the loaded list was cut short).
+    public var unlistedBlockers: Int { openBlockerCount - openBlockers.count }
+
     /// Waiting this long reads as stale.
     public var isStale: Bool { age >= OwnersStatus.staleAfter }
 }
 
-/// One pill on an Owners card. `blockedBy` holds full keys; `label(inRepo:)` shortens them for the
-/// repo group the card sits in.
+/// One pill on an Owners card. `blockedBy` holds the loaded blockers' full keys and how many more
+/// GitHub counts; `label(inRepo:)` shortens the keys for the repo group the card sits in.
 public enum OwnersPill: Sendable, Equatable {
-    case blockedBy([String])
+    case blockedBy([String], more: Int)
     case yourMove
     case waiting(age: TimeInterval, isStale: Bool)
     case epic(done: Int, total: Int)
@@ -62,8 +68,11 @@ public enum OwnersPill: Sendable, Equatable {
 
     public func label(inRepo context: String) -> String {
         switch self {
-        case .blockedBy(let keys):
-            return "blocked by " + keys.map { OwnersKeyFormat.short($0, inRepo: context) }.joined(separator: ", ")
+        case .blockedBy(let keys, let more):
+            let listed = keys.map { OwnersKeyFormat.short($0, inRepo: context) }.joined(separator: ", ")
+            if more == 0 { return "blocked by " + listed }
+            if keys.isEmpty { return "blocked by \(more) \(more == 1 ? "issue" : "issues")" }
+            return "blocked by \(listed) and \(more) more"
         case .yourMove: return "your move"
         case .waiting(let age, _): return "waiting \(OwnersAge.compact(age))"
         case .epic(let done, let total): return "\(done)/\(total) done"
@@ -84,10 +93,11 @@ public enum OwnersStatus {
                               now: Date) -> OwnersItemStatus {
         let ball = OwnersBall.read(item, viewer: viewer, sessions: sessions, now: now)
         let openBlockers = item.blockedBy.filter(\.isOpen)
+        let openBlockerCount = max(openBlockers.count, item.openBlockedByCount ?? 0)
         let state: OwnersState
         if item.isEpic {
             state = .epic
-        } else if !openBlockers.isEmpty {
+        } else if openBlockerCount > 0 {
             state = .blocked
         } else if ball.ball == .them {
             state = .waiting
@@ -95,8 +105,9 @@ public enum OwnersStatus {
             state = .ready
         }
         let age = max(0, now.timeIntervalSince(ball.since ?? item.updatedAt))
+        let frees = max(item.blocking.filter(\.isOpen).count, item.openBlockingCount ?? 0)
         return OwnersItemStatus(key: item.key, ball: ball, state: state, openBlockers: openBlockers,
-                                frees: item.blocking.filter(\.isOpen).count, age: age)
+                                frees: frees, age: age, openBlockerCount: openBlockerCount)
     }
 
     /// The card's pills: one state pill (blocked > your move > waiting > epic > draft > ready), then
@@ -108,7 +119,9 @@ public enum OwnersStatus {
     }
 
     private static func statePill(for item: OwnerItem, status: OwnersItemStatus) -> OwnersPill {
-        if status.state == .blocked { return .blockedBy(status.openBlockers.map(\.key)) }
+        if status.state == .blocked {
+            return .blockedBy(status.openBlockers.map(\.key), more: status.unlistedBlockers)
+        }
         if status.isYourMove { return .yourMove }
         if status.state == .waiting { return .waiting(age: status.age, isStale: status.isStale) }
         if status.state == .epic, let summary = item.subIssues {

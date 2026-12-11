@@ -28,6 +28,7 @@
         "comments": { "nodes": [] },
         "parent": null,
         "subIssuesSummary": { "total": 0, "completed": 0 },
+        "issueDependenciesSummary": { "blockedBy": 0, "blocking": 0 },
         "blockedBy": { "nodes": [] },
         "blocking": { "nodes": [] },
         "closedByPullRequestsReferences": { "nodes": [] }

@@ -38,7 +38,7 @@ final class OwnersExplanationTests: XCTestCase {
         let item = ownerItem("acme/api#10", blockedBy: [ref("acme/api#1"), ref("acme/api#2"), ref("acme/api#3"),
                                                         ref("acme/web#4"), ref("other/x#5")])
         let items = [item, waiting, blocked, mine, ready]
-        XCTAssertEqual(explain("acme/api#10", items), .blocked(notes: [
+        XCTAssertEqual(explain("acme/api#10", items), .blocked(unlisted: 0, notes: [
             .waitsOnOwner(key: "acme/api#1", owner: "acme", age: 4 * 86_400),
             .blockedItself(key: "acme/api#2"),
             .yourMove(key: "acme/api#3"),
@@ -50,6 +50,21 @@ final class OwnersExplanationTests: XCTestCase {
                        + "#1 waits on acme (4d), so this waits too. #2 is blocked itself, so follow the chain. "
                        + "#3 is your move, so start there. web#4 is ready, so start there. "
                        + "other/x#5 isn't one of your items, so check it on GitHub.")
+    }
+
+    func testBlockersGitHubCountsButDidNotListAreMentioned() {
+        let item = ownerItem("acme/api#480", blockedBy: [ref("acme/api#468")], openBlockedByCount: 3)
+        XCTAssertEqual(explain("acme/api#480", [item, ownerItem("acme/api#468")]),
+                       .blocked(unlisted: 2, notes: [.ready(key: "acme/api#468")]))
+        XCTAssertEqual(text("acme/api#480", [item, ownerItem("acme/api#468")]),
+                       "Held by #468 and 2 more. #468 is ready, so start there. "
+                       + "GitHub counts 2 more open blockers than were loaded, so check it there.")
+    }
+
+    func testOnlyUnlistedBlockersStillExplainTheHold() {
+        let item = ownerItem("acme/api#480", openBlockedByCount: 1)
+        XCTAssertEqual(text("acme/api#480", [item]),
+                       "Held by 1 issue. GitHub counts 1 more open blocker than were loaded, so check it there.")
     }
 
     func testClosedBlockersAreLeftOut() {

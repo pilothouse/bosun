@@ -140,6 +140,38 @@ final class EditBlockersUseCaseTests: XCTestCase {
         XCTAssertEqual(calls, [.remove(issue: "node-acme/api#468", blocking: "node-acme/api#77")])
     }
 
+    func testAStaleReReadStillShowsTheEdit() async throws {
+        // A replica that hasn't seen the write yet answers the old state.
+        let (useCase, owners) = await { () async -> (EditBlockersUseCase, LoadOwnersUseCase) in
+            let harness = await setUp(loaded: [target, candidate], reread: [target, candidate])
+            return (harness.useCase, harness.owners)
+        }()
+        let edit = try addEdit("acme/api#480", to: "acme/api#468", in: [target, candidate])
+
+        let result = await useCase.apply(edit)
+
+        XCTAssertEqual(try result.get().first { $0.key == "acme/api#468" }?.blockedBy.map(\.key), ["acme/api#480"])
+        let stored = await owners.current.items
+        XCTAssertEqual(stored.first { $0.key == "acme/api#468" }?.blockedBy.map(\.key), ["acme/api#480"])
+        XCTAssertEqual(stored.first { $0.key == "acme/api#480" }?.blocking.map(\.key), ["acme/api#468"])
+    }
+
+    func testTwoEditsSharingABlockerBothStay() async throws {
+        // Each re-read is from before the other edit landed, so each knows only its own edge.
+        let other = Self.issue("acme/api#469")
+        let loaded = [target, other, candidate]
+        let harness = await setUp(loaded: loaded, reread: loaded)
+        let first = try addEdit("acme/api#480", to: "acme/api#468", in: loaded)
+        let second = try addEdit("acme/api#480", to: "acme/api#469", in: loaded)
+
+        _ = await harness.useCase.apply(first)
+        _ = await harness.useCase.apply(second)
+
+        let stored = await harness.owners.current.items
+        let blocking = stored.first { $0.key == "acme/api#480" }?.blocking.map(\.key) ?? []
+        XCTAssertEqual(Set(blocking), ["acme/api#468", "acme/api#469"])
+    }
+
     func testAFailedReReadFallsBackToTheOptimisticPatch() async throws {
         let harness = await setUp(loaded: [target, candidate])
         let (useCase, search, owners) = (harness.useCase, harness.search, harness.owners)

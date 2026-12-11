@@ -11,10 +11,11 @@ public enum EditBlockersError: Error, Sendable, Equatable {
 
 /// Adds or removes a "blocked by" link from the Owners panel. The edit is checked again against the
 /// loaded items (they may have changed since the panel built it), so a refused edit never reaches
-/// GitHub. After the write both issues are re-read by id and swapped into the Owners list; if that
-/// re-read fails the write still happened, so the list takes the optimistic patch until the next
-/// refresh. A sign-out during the write keeps the result out of the new account's list. Three
-/// collaborators: the write port, the read port (by id), and the Owners loader whose list it patches.
+/// GitHub. After the write both issues are re-read by id, the edit is laid over them (a lagging read
+/// may not show it yet), and they are swapped into the Owners list; if the re-read fails the write
+/// still happened, so the list takes the optimistic patch until the next refresh. A sign-out during
+/// the write keeps the result out of the new account's list. Three collaborators: the write port,
+/// the read port (by id), and the Owners loader whose list it patches.
 public struct EditBlockersUseCase: Sendable {
     private let editing: GitHubBlockerEditing
     private let search: GitHubMineSearch
@@ -44,14 +45,17 @@ public struct EditBlockersUseCase: Sendable {
         }
 
         let ids = [checked.target.nodeID, checked.blocker.nodeID]
-        let updated: [OwnerItem]
+        let reread: [OwnerItem]
         do {
-            updated = try await search.items(ids: ids)
+            reread = try await search.items(ids: ids)
         } catch {
-            // The write went through; show it from the patch until the next refresh reconciles.
-            updated = BlockerEditPolicy.applying(checked, to: loaded).filter { ids.contains($0.nodeID) }
+            // The write went through; the patch below shows it until the next refresh reconciles.
+            reread = loaded.filter { ids.contains($0.nodeID) }
         }
-        await owners.replace(updated, generation: generation)
+        // A replica that hasn't caught up answers the old state; the patch is idempotent, so laying it
+        // over a read that already has the edit changes nothing.
+        let updated = BlockerEditPolicy.applying(checked, to: reread)
+        await owners.record(checked, reread: updated, generation: generation)
         return .success(updated)
     }
 
