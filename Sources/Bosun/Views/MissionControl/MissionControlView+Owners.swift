@@ -15,8 +15,8 @@ struct OwnersSession: Equatable {
     }
 }
 
-/// Mission Control's Owners side, kept apart from the view: builds the board from the store's
-/// snapshot and the sessions' links (memoized per minute, since layout runs on every title tick), maps
+/// Mission Control's Owners side, kept apart from the view: builds the board from the store's items
+/// (the last load with pending blocker edits laid over it) and the sessions' links (memoized per minute, since layout runs on every title tick), maps
 /// it onto `OwnersSidebarModel` for the sidebar, and answers the tiles' emphasis and "blocked by" pill.
 /// Holds the sidebar's session-only state: the filter chip and the folded owners.
 @MainActor
@@ -46,7 +46,7 @@ final class MissionOwnersModel {
     func board(store: Store, sessions: [OwnersSession], now: Date = Date()) -> OwnersBoard? {
         guard let viewer = store.currentUser?.login else { return nil }
         let minute = Int(now.timeIntervalSince1970 / 60)
-        let inputs = BoardInputs(items: store.ownersSnapshot.items, viewer: viewer,
+        let inputs = BoardInputs(items: store.ownersItems, viewer: viewer,
                                  followed: followedOwners(store, viewer: viewer),
                                  sessions: sessions.compactMap(\.link), minute: minute)
         if let memo, memo.inputs == inputs { return memo.board }

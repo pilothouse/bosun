@@ -142,6 +142,17 @@ final class Store {
     /// never persisted, never touches `prs` / `issues` or the classic selection; cleared on sign-out.
     var ownersSnapshot: OwnersSnapshot = .empty { didSet { if oldValue != ownersSnapshot { notify() } } }
     var ownersLoading = false { didSet { if oldValue != ownersLoading { notify() } } }
+    /// Blocker edits on their way to GitHub, laid over the last load until it answers (then dropped:
+    /// the loader's list holds the result, or nothing changed). The panel's message line after an edit.
+    /// Both session-only, set by `OwnersController`.
+    var ownersPendingEdits: [BlockerEdit] = [] { didSet { if oldValue != ownersPendingEdits { notify() } } }
+    var ownersEditNote: OwnersEditNote? { didSet { if oldValue != ownersEditNote { notify() } } }
+
+    /// The Owners items as the sidebar shows them: the last load with the pending blocker edits laid
+    /// over it. `BlockerEditPolicy.applying` changes nothing when the load already has the edit.
+    var ownersItems: [OwnerItem] {
+        ownersPendingEdits.reduce(ownersSnapshot.items) { BlockerEditPolicy.applying($1, to: $0) }
+    }
     /// Transient first-load flags: a region shows a spinner while its fetch is in flight *and* its
     /// collection is still empty, so a refresh over existing data never flashes one. Not persisted.
     var isLoadingOrgs = false { didSet { if oldValue != isLoadingOrgs { notify() } } }

@@ -59,7 +59,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.dataController = data
         let branchLinker = githubServices.branchLink.map { SessionBranchLinker(resolve: $0, store: store) }
         self.branchLinker = branchLinker
-        let owners = githubServices.owners.map { OwnersController(load: $0, store: store) }
+        let owners = githubServices.owners.map {
+            OwnersController(load: $0, blockers: githubServices.blockers, store: store)
+        }
         self.ownersController = owners
         auth.onSignedIn = { [weak data] in data?.load() }
         auth.onSignedOut = { [weak data, weak branchLinker, weak owners] in
