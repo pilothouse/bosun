@@ -1,8 +1,8 @@
 import XCTest
 @testable import Domain
 
-/// The two small rules the Owners sidebar applies when the user picks an item: which filter chip
-/// stays on, and what kind of item a `closes` link points at.
+/// The small rules the Owners sidebar applies: which filter chip stays on when the user picks an item,
+/// what kind of item a `closes` link points at, and which blocked items an item still holds up.
 final class OwnersSelectionTests: XCTestCase {
 
     private func status(_ item: OwnerItem) -> OwnersItemStatus {
@@ -38,5 +38,21 @@ final class OwnersSelectionTests: XCTestCase {
 
     func testAnIssueIsClosedByPullRequests() {
         XCTAssertEqual(ownerItem("harborworks/atlas-api#468").closesKind, .pullRequest)
+    }
+
+    // MARK: OwnerItem.openBlocking
+
+    func testOpenBlockingListsOnlyTheOpenItemsItBlocksInGitHubsOrder() {
+        let item = ownerItem("harborworks/atlas-api#480",
+                             blocking: [ref("harborworks/atlas-api#468"),
+                                        ref("harborworks/atlas-api#401", isOpen: false),
+                                        ref("harborworks/atlas-web#91")])
+        XCTAssertEqual(item.openBlocking.map(\.key), ["harborworks/atlas-api#468", "harborworks/atlas-web#91"])
+    }
+
+    func testOpenBlockingMatchesTheFreesCount() {
+        let item = ownerItem("harborworks/atlas-api#480",
+                             blocking: [ref("harborworks/atlas-api#468"), ref("harborworks/atlas-api#401", isOpen: false)])
+        XCTAssertEqual(item.openBlocking.count, status(item).frees)
     }
 }
