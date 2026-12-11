@@ -17,9 +17,9 @@ enum OwnersStubs {
 
     /// One search page; `next` is its end cursor ("c2", "c3", …) when there is more.
     static func page(_ keys: [String], next: String? = nil, total: Int? = nil,
-                     rateLimit: RateLimit? = nil, cost: Int? = 4) -> MineSearchPage {
+                     rateLimit: RateLimit? = nil, cost: Int? = 4, viewer: String? = nil) -> MineSearchPage {
         MineSearchPage(items: keys.map { item($0) }, hasNextPage: next != nil, endCursor: next,
-                       total: total ?? keys.count, rateLimit: rateLimit, cost: cost)
+                       total: total ?? keys.count, rateLimit: rateLimit, cost: cost, viewer: viewer)
     }
 }
 

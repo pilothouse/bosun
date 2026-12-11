@@ -1,5 +1,6 @@
 {
   "data": {
+    "viewer": { "login": "deckhand" },
     "rateLimit": { "cost": 4, "limit": 5000, "remaining": 4812, "resetAt": "2026-12-11T13:00:00Z" },
     "search": {
       "issueCount": 4,

@@ -10,10 +10,12 @@ enum GitHubMineQueries {
     /// `nodes(ids:)` takes at most 100 ids per request.
     static let maxIDsPerRequest = 100
 
-    /// One page of a search. Variables: `q` (the `MineSearch.query`), `first`, `after` (cursor or null).
+    /// One page of a search, with the signed-in login. Variables: `q` (the `MineSearch.query`), `first`,
+    /// `after` (cursor or null).
     static let search = """
         query($q: String!, $first: Int!, $after: String) {
           rateLimit { cost limit remaining resetAt }
+          viewer { login }
           search(query: $q, type: ISSUE, first: $first, after: $after) {
             issueCount
             pageInfo { hasNextPage endCursor }

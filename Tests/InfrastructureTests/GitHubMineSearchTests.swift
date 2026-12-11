@@ -70,6 +70,26 @@ final class GitHubMineSearchTests: XCTestCase {
         XCTAssertEqual(page.rateLimit, RateLimit(limit: 5_000, remaining: 4_812, resetAt: date("2026-12-11T13:00:00Z")))
     }
 
+    func testReadsTheViewersLoginWithTheSearch() async throws {
+        let captured = RequestBox()
+        StubURLProtocol.handler = { request in
+            captured.value = request
+            return (self.ok(request), try fixture("mine-search-page1"))
+        }
+        let page = try await makeClient().search(.authoredIssues, after: nil)
+        XCTAssertEqual(page.viewer, "deckhand")
+        let query = try XCTUnwrap(try sentBody(captured)["query"] as? String)
+        XCTAssertTrue(query.contains("viewer { login }"))
+    }
+
+    func testAPageWithoutTheViewerHasNone() async throws {
+        StubURLProtocol.handler = { (self.ok($0), json(#"""
+        {"data":{"search":{"issueCount":0,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}
+        """#)) }
+        let page = try await makeClient().search(.authoredIssues, after: nil)
+        XCTAssertNil(page.viewer)
+    }
+
     // MARK: Issues
 
     func testDecodesAnIssueWithItsBlockersAndClosingPullRequest() async throws {

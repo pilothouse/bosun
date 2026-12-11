@@ -6,10 +6,13 @@ import Foundation
 /// dropped. Every item field is optional so a node of another type (`nodes(ids:)` with a repo id)
 /// still decodes, then maps to nil.
 
-/// `{ rateLimit, search { issueCount pageInfo nodes } }`.
+/// `{ rateLimit, viewer { login }, search { issueCount pageInfo nodes } }`.
 struct MineSearchResponse: Decodable {
     let rateLimit: MineRateLimit?
+    let viewer: Viewer?
     let search: Search
+
+    struct Viewer: Decodable { let login: String }
 
     struct Search: Decodable {
         let issueCount: Int

@@ -220,7 +220,8 @@ public protocol GitHubBranchLookup: Sendable {
 }
 
 /// One page of a "Mine" search. `total` is GitHub's match count for the whole search; `rateLimit` is
-/// the GraphQL budget after this page and `cost` the points it spent, when GitHub reported them.
+/// the GraphQL budget after this page and `cost` the points it spent, when GitHub reported them;
+/// `viewer` is the signed-in login, read with the search.
 public struct MineSearchPage: Sendable, Equatable {
     public let items: [OwnerItem]
     public let hasNextPage: Bool
@@ -228,15 +229,17 @@ public struct MineSearchPage: Sendable, Equatable {
     public let total: Int
     public let rateLimit: RateLimit?
     public let cost: Int?
+    public let viewer: String?
 
     public init(items: [OwnerItem], hasNextPage: Bool, endCursor: String?, total: Int,
-                rateLimit: RateLimit?, cost: Int?) {
+                rateLimit: RateLimit?, cost: Int?, viewer: String? = nil) {
         self.items = items
         self.hasNextPage = hasNextPage
         self.endCursor = endCursor
         self.total = total
         self.rateLimit = rateLimit
         self.cost = cost
+        self.viewer = viewer
     }
 }
 

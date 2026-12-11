@@ -17,6 +17,7 @@ public actor LoadOwnersUseCase {
         var totals: [MineSearch: Int] = [:]
         var cost = 0
         var rateLimit: RateLimit?
+        var viewer: String?
         var failure: GitHubAPIError?
     }
 
@@ -109,7 +110,8 @@ public actor LoadOwnersUseCase {
             editsSinceLoad.removeFirst(min(editsBefore, editsSinceLoad.count))
             publish(OwnersSnapshot(items: layingEdits(over: MineSearch.merge(fetched.results)),
                                    fetchedAt: lastAttemptAt, truncated: fetched.truncated,
-                                   totals: fetched.totals, cost: fetched.cost, failure: nil))
+                                   totals: fetched.totals, cost: fetched.cost, failure: nil,
+                                   viewer: fetched.viewer ?? snapshot.viewer))
         }
         return snapshot
     }
@@ -133,6 +135,7 @@ public actor LoadOwnersUseCase {
                 fetched.totals[kind] = page.total
                 fetched.cost += page.cost ?? 0
                 fetched.rateLimit = page.rateLimit ?? fetched.rateLimit
+                fetched.viewer = fetched.viewer ?? page.viewer
                 if MineSearch.isTruncated(pagesFetched: pagesFetched, hasNextPage: page.hasNextPage) {
                     fetched.truncated.insert(kind)
                 }
