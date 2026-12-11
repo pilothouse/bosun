@@ -1,0 +1,60 @@
+{
+  "data": {
+    "rateLimit": { "cost": 4, "limit": 5000, "remaining": 4812, "resetAt": "2026-12-11T13:00:00Z" },
+    "search": {
+      "issueCount": 4,
+      "pageInfo": { "hasNextPage": true, "endCursor": "Y3Vyc29yOjM=" },
+      "nodes": [
+        {
+          "__typename": "Issue", "id": "I_atlas_api_468", "number": 468,
+          "title": "Stream logs instead of buffering",
+          "url": "https://github.com/harborworks/atlas-api/issues/468", "state": "OPEN",
+          "createdAt": "2026-12-01T09:00:00Z", "updatedAt": "2026-12-10T09:00:00Z",
+          "repository": { "nameWithOwner": "harborworks/atlas-api" },
+          "author": { "__typename": "User", "login": "deckhand" },
+          "comments": { "nodes": [
+            { "createdAt": "2026-12-08T10:00:00Z", "author": { "__typename": "User", "login": "mara-o" } },
+            { "createdAt": "2026-12-09T10:00:00Z", "author": { "__typename": "Bot", "login": "github-actions" } },
+            { "createdAt": "2026-12-09T11:00:00Z", "author": null }
+          ] },
+          "parent": null,
+          "subIssuesSummary": { "total": 0, "completed": 0 },
+          "blockedBy": { "nodes": [] },
+          "blocking": { "nodes": [
+            { "id": "I_atlas_api_480", "number": 480, "title": "Worker OOMs on dispatch runs over ~50k lines",
+              "state": "OPEN", "repository": { "nameWithOwner": "harborworks/atlas-api" } },
+            { "id": "I_atlas_web_91", "number": 91, "title": "Show the dispatch log tail on the run page",
+              "state": "CLOSED", "repository": { "nameWithOwner": "harborworks/atlas-web" } }
+          ] },
+          "closedByPullRequestsReferences": { "nodes": [
+            { "id": "PR_atlas_api_482", "number": 482, "title": "Stream large dispatch logs instead of buffering",
+              "state": "OPEN", "repository": { "nameWithOwner": "harborworks/atlas-api" } }
+          ] }
+        },
+        null,
+        {
+          "__typename": "PullRequest", "id": "PR_atlas_api_482", "number": 482,
+          "title": "Stream large dispatch logs instead of buffering",
+          "url": "https://github.com/harborworks/atlas-api/pull/482", "state": "OPEN",
+          "createdAt": "2026-12-09T09:00:00Z", "updatedAt": "2026-12-11T08:20:00Z",
+          "isDraft": false, "reviewDecision": "CHANGES_REQUESTED",
+          "repository": { "nameWithOwner": "harborworks/atlas-api" },
+          "author": { "__typename": "User", "login": "deckhand" },
+          "comments": { "nodes": [] },
+          "reviewRequests": { "nodes": [
+            { "requestedReviewer": { "__typename": "User", "login": "dana-k" } },
+            { "requestedReviewer": { "__typename": "Team", "slug": "core-reviewers" } },
+            { "requestedReviewer": null }
+          ] },
+          "commits": { "nodes": [
+            { "commit": { "committedDate": "2026-12-11T08:15:00Z", "statusCheckRollup": { "state": "FAILURE" } } }
+          ] },
+          "closingIssuesReferences": { "nodes": [
+            { "id": "I_atlas_api_468", "number": 468, "title": "Stream logs instead of buffering",
+              "state": "OPEN", "repository": { "nameWithOwner": "harborworks/atlas-api" } }
+          ] }
+        }
+      ]
+    }
+  }
+}
