@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 #
-# focuslist-verify.sh — end-to-end GUI test for Focus view's session list (issue #110), in every theme.
+# focuslist-verify.sh — end-to-end GUI test for Focus view's session list (issue #110), in every theme,
+# with the tracker off and with the Owners sidebar on (the list must show beside the sidebar too).
 #
-# For each theme it launches the app in UI-test mode (BOSUN_UI_TEST=1) into Mission Control's Focus
-# view, opens three more local tabs (4 sessions), and checks through the accessibility tree and real
-# pixels:
+# For each tracker style and theme it launches the app in UI-test mode (BOSUN_UI_TEST=1) into Mission
+# Control's Focus view, opens three more local tabs (4 sessions), and checks through the accessibility
+# tree and real pixels:
 #   1. the list keeps the focused session: "SESSIONS · 4", four cards;
 #   2. exactly one card looks selected (its background differs from the rest), and it is the hero
 #      named in the status line ("Focus · session N of 4");
@@ -12,7 +13,7 @@
 #   4. a card's × asks first: Escape (Cancel) keeps the session and the hero;
 #   5. confirming closes that session and leaves the hero alone;
 #   6. closing the hero's own card makes another session the hero, selected in the list.
-# Screenshots land in .build/focuslist-verify-<theme>.png.
+# Screenshots land in .build/focuslist-verify-<theme>-<tracker>.png.
 #
 # Isolation: the run uses a copy of the binary, `.build/debug/BosunFocusListVerify`, so it gets its own
 # UserDefaults domain (seeded per theme, deleted afterwards) and its own process name. Your real
@@ -21,8 +22,8 @@
 #
 # Usage:
 #   swift build --disable-sandbox           # once, so .build/debug/Bosun exists
-#   bash scripts/focuslist-verify.sh        # all four themes
-#   THEMES="nord" bash scripts/focuslist-verify.sh
+#   bash scripts/focuslist-verify.sh        # all four themes, tracker off and Owners on
+#   THEMES="nord" TRACKERS="list" bash scripts/focuslist-verify.sh
 #
 # Needs a real, unlocked GUI session plus Accessibility + Automation permission for the controlling
 # terminal — same as activity-verify.sh.
@@ -34,6 +35,8 @@ SRC_BIN="${BOSUN_APP_PATH:-$REPO/.build/debug/Bosun}"
 BIN="$REPO/.build/debug/BosunFocusListVerify"
 DOMAIN="BosunFocusListVerify"
 THEMES="${THEMES:-operator carbon nord light}"
+# missionTracker values: "off" (no tracker) and "list" (the Owners sidebar).
+TRACKERS="${TRACKERS:-off list}"
 . "$REPO/scripts/lib/tools.sh"
 # shellcheck source=lib/ax.sh
 . "$REPO/scripts/lib/ax.sh"     # MC_* geometry shared with the other Mission Control scripts
@@ -57,9 +60,9 @@ trap cleanup EXIT INT TERM
 
 pause() { python3 -c "import time; time.sleep($1)"; }
 fail() {
-  echo "✗ [$THEME] $*" >&2
-  [ -n "${WX:-}" ] && screencapture -x -o -R"$WX,$WY,$WW,$WH" "$REPO/.build/focuslist-verify-$THEME-fail.png" \
-    && echo "  screenshot: .build/focuslist-verify-$THEME-fail.png" >&2
+  echo "✗ [$TAG] $*" >&2
+  [ -n "${WX:-}" ] && screencapture -x -o -R"$WX,$WY,$WW,$WH" "$REPO/.build/focuslist-verify-$THEME-$TRACKER-fail.png" \
+    && echo "  screenshot: .build/focuslist-verify-$THEME-$TRACKER-fail.png" >&2
   exit 1
 }
 
@@ -120,8 +123,12 @@ sample() {
   rm -f "$png"
 }
 
-# list_texts — the labels inside the session list (the rightmost scroll area), as "value|x|y|w|h".
+# list_texts — the labels inside the session list, as "value|x|y|w|h". The list is the scroll area
+# under the "SESSIONS · N" heading: the rightmost one that starts at or left of the heading. "Rightmost"
+# alone would pick the Owners sidebar, which sits further right while it shows.
 list_texts() {
+  local hx; hx="$(texts | awk -F'|' '$1 ~ /^SESSIONS · /{print int($2); exit}')"
+  [ -n "$hx" ] || return 0
   osascript <<OSA 2>/dev/null || true
 tell application "System Events"
   tell (first process whose unix id is $APP_PID)
@@ -129,7 +136,7 @@ tell application "System Events"
     set bestX to -1
     repeat with sa in (scroll areas of window 1)
       set p to position of sa
-      if (item 1 of p) > bestX then
+      if (item 1 of p) is less than or equal to $hx and (item 1 of p) > bestX then
         set bestX to item 1 of p
         set best to sa
       end if
@@ -198,14 +205,16 @@ close_row() { local cx cy; read -r cx cy _ <<<"$(cards | sed -n "${1}p")"; click
 
 caffeinate -dis & CAF=$!                 # keep the display awake so Metal surfaces can be created
 
+for TRACKER in $TRACKERS; do
 for THEME in $THEMES; do
+  TAG="$THEME, tracker $TRACKER"
   stop_app
   # A fresh file each time: copying over a binary that just ran keeps its inode, and macOS then kills
   # the next launch for an invalid code signature.
   rm -f "$BIN"
   cp "$SRC_BIN" "$BIN"
-  PREFS='{"themeKey":"%s","workspaceLayout":"missionControl","missionMode":"focus","missionLayout":"2x2","missionTracker":"off"}'
-  defaults write "$DOMAIN" bosun.preferences -data "$(printf "$PREFS" "$THEME" | xxd -p | tr -d '\n')"
+  PREFS='{"themeKey":"%s","workspaceLayout":"missionControl","missionMode":"focus","missionLayout":"2x2","missionTracker":"%s"}'
+  defaults write "$DOMAIN" bosun.preferences -data "$(printf "$PREFS" "$THEME" "$TRACKER" | xxd -p | tr -d '\n')"
 
   BOSUN_UI_TEST=1 "$BIN" >/dev/null 2>&1 &
   APP_PID=$!
@@ -219,7 +228,7 @@ for THEME in $THEMES; do
   done
   [ "$main_up" = 1 ] || fail "main window never appeared"
   if pgrep -x SecurityAgent >/dev/null; then fail "SecurityAgent (Keychain dialog) is up"; fi
-  echo "── $THEME (pid $APP_PID)"
+  echo "── $TAG (pid $APP_PID)"
   pause 1.5
   for _ in 1 2 3; do key 'keystroke "t" using {command down}'; pause 1.3; done
   pause 1.0
@@ -228,19 +237,19 @@ for THEME in $THEMES; do
   # 1. the hero stays listed.
   [ "$(heading)" = "SESSIONS · 4" ] || fail "the list should hold all 4 sessions, heading reads '$(heading)'"
   [ "$(cards | grep -c .)" = 4 ] || fail "expected 4 cards, found $(cards | grep -c .)"
-  echo "✓ [$THEME] list keeps the focused session: '$(heading)', 4 cards"
+  echo "✓ [$TAG] list keeps the focused session: '$(heading)', 4 cards"
 
   # 2. exactly one selected card, and it is the hero.
   HERO="$(hero_index)"
   [ "$(selected_row)" = "$HERO" ] || fail "selected card should be row $HERO (the hero), looks like row $(selected_row)"
-  screencapture -x -o -R"$WX,$WY,$WW,$WH" "$REPO/.build/focuslist-verify-$THEME.png"
-  echo "✓ [$THEME] card $HERO looks selected and is the hero ('$(status)')"
+  screencapture -x -o -R"$WX,$WY,$WW,$WH" "$REPO/.build/focuslist-verify-$THEME-$TRACKER.png"
+  echo "✓ [$TAG] card $HERO looks selected and is the hero ('$(status)')"
 
   # 3. the selection follows the hero.
   key 'key code 123 using {control down, command down}'; pause 1.0   # ⌃⌘←
   HERO="$(hero_index)"
   [ "$(selected_row)" = "$HERO" ] || fail "after ⌃⌘← the selected card should be row $HERO, looks like row $(selected_row)"
-  echo "✓ [$THEME] ⌃⌘← moves the selection to card $HERO"
+  echo "✓ [$TAG] ⌃⌘← moves the selection to card $HERO"
 
   # 4. × asks first; Cancel keeps everything as it was.
   OTHER=1; [ "$HERO" = 1 ] && OTHER=2
@@ -248,7 +257,7 @@ for THEME in $THEMES; do
   key 'key code 53'; pause 1.0   # Escape = Cancel
   [ "$(total)" = 4 ] || fail "Cancel should keep all 4 sessions, status reads '$(status)'"
   [ "$(hero_index)" = "$HERO" ] || fail "× + Cancel should not switch the hero ('$(status)')"
-  echo "✓ [$THEME] × asks first; Cancel keeps the session and the hero"
+  echo "✓ [$TAG] × asks first; Cancel keeps the session and the hero"
 
   # 5. confirming closes that session; the hero stays the hero.
   close_row "$OTHER"
@@ -257,7 +266,7 @@ for THEME in $THEMES; do
   [ "$(heading)" = "SESSIONS · 3" ] || fail "heading should read 'SESSIONS · 3', reads '$(heading)'"
   HERO="$(hero_index)"
   [ "$(selected_row)" = "$HERO" ] || fail "after closing another card the hero's card should stay selected"
-  echo "✓ [$THEME] Close removes that session; the hero stays selected ('$(status)')"
+  echo "✓ [$TAG] Close removes that session; the hero stays selected ('$(status)')"
 
   # 6. closing the hero's own card hands focus to another session, selected in the list.
   close_row "$HERO"
@@ -265,7 +274,8 @@ for THEME in $THEMES; do
   [ "$(total)" = 2 ] || fail "closing the hero should leave 2 sessions, status reads '$(status)'"
   HERO="$(hero_index)"
   [ "$(selected_row)" = "$HERO" ] || fail "the new hero's card should be selected (row $HERO), looks like row $(selected_row)"
-  echo "✓ [$THEME] closing the hero's card makes session $HERO the hero, selected"
+  echo "✓ [$TAG] closing the hero's card makes session $HERO the hero, selected"
+done
 done
 
-echo "PASS: Focus session list (hero kept + selected, follows focus, × confirms, close) in: $THEMES"
+echo "PASS: Focus session list (hero kept + selected, follows focus, × confirms, close) in: $THEMES; trackers: $TRACKERS"
