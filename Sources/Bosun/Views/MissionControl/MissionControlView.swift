@@ -449,8 +449,9 @@ final class MissionControlView: FlippedView {
         }
         let hero = view == .focus ? MissionTilePolicy.focusAfterFilter(
             current: terminal.activePaneId?.uuidString, visible: snap.visible.map(\.id)).flatMap(UUID.init(uuidString:)) : nil
-        // Focus view's session list sits where the sidebar is, so it gives way while the sidebar shows.
-        cards.isHidden = view != .focus || snap.visible.count < 2 || ownersOn
+        // Focus view's session list sits at the right edge of `area`, which already ends left of the Owners
+        // sidebar, so the two show side by side.
+        cards.isHidden = view != .focus || snap.visible.count < 2
         if !cards.isHidden {
             let width = min(z(260), area.width * 0.3)
             cards.frame = NSRect(x: area.maxX - width, y: area.minY, width: width, height: area.height)
