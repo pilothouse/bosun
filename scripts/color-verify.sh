@@ -173,9 +173,9 @@ menu_pick() {
   pause 1.0
 }
 
-# stripe_check <label> <colored|plain> — compare the 2pt leading stripe with the row just right of it.
-# A colored row's stripe is the solid swatch over a faint wash (far apart); a plain row has no stripe,
-# so both samples are the same panel color.
+# stripe_check <label> <colored|plain> — compare the leading stripe with the row just right of it (before
+# the icon box). A colored row's stripe is the solid swatch next to the plain panel (far apart); a plain
+# row has no stripe, so both samples are the same panel color. Offsets: RAIL_* in lib/ax.sh.
 stripe_check() {
   local geom rx cy stripe inner d
   geom="$(row_geom "$1")"
@@ -184,8 +184,8 @@ stripe_check() {
   front
   park
   # The scroll area reports its frame 1pt left of the row's first column, so start 1pt in.
-  stripe="$(sample "$((rx + 1)),$((cy - 4)),2,12")"
-  inner="$(sample "$((rx + 6)),$((cy - 4)),4,12")"
+  stripe="$(sample "$((rx + RAIL_STRIPE_X)),$((cy - 4)),2,12")"
+  inner="$(sample "$((rx + RAIL_PLAIN_X)),$((cy - 4)),4,12")"
   d="$(dist "$stripe" "$inner")"
   if [ "$2" = colored ] && [ "$d" -lt 40 ]; then
     echo "✗ [$THEME] '$1' should show a color stripe (stripe $stripe vs row $inner, distance $d)" >&2; exit 1

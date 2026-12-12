@@ -208,4 +208,25 @@ enum GitHubGraphQLQueries {
 
         return "query(\(varDecls.joined(separator: ", "))) {\n\(aliases)\n}"
     }
+
+    /// Build the branch-link lookup: one repository's canonical name, default branch, the open PRs
+    /// headed by `$branch`, and the state of each candidate number aliased as `i{k}` with its
+    /// `$n{k}` variable. A missing number comes back as a null alias (plus an `errors` entry).
+    static func branchLookup(numberCount: Int) -> String {
+        let numberDecls = (0..<numberCount).map { ", $n\($0): Int!" }.joined()
+        let numberAliases = (0..<numberCount).map { index in
+            "\n    i\(index): issueOrPullRequest(number: $n\(index)) {"
+                + " ... on Issue { number state } ... on PullRequest { number state } }"
+        }.joined()
+        return """
+        query($owner: String!, $repo: String!, $branch: String!\(numberDecls)) {
+          repository(owner: $owner, name: $repo) {
+            nameWithOwner
+            defaultBranchRef { name }
+            pullRequests(headRefName: $branch, states: [OPEN], first: 5) { nodes { number isCrossRepository } }\
+        \(numberAliases)
+          }
+        }
+        """
+    }
 }

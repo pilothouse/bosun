@@ -302,7 +302,8 @@ public actor GitHubAPIClient: GitHubAPI {
         // Opt into the sub-issues schema so `Issue.parent` resolves. Harmless once the field is GA;
         // required while it's still behind the preview flag. Additive — other queries ignore it.
         request.setValue("sub_issues", forHTTPHeaderField: "GraphQL-Features")
-        let (data, _) = try await perform(request)
+        let (data, http) = try await perform(request)
+        let budget = RateLimit.parse(headers: stringHeaders(http))
 
         // A GraphQL 200 is routinely *partially* successful: GitHub nulls out only the fields this
         // token can't read (a SAML-protected org, a missing scope) and explains why in `errors`,
@@ -315,11 +316,11 @@ public actor GitHubAPIClient: GitHubAPI {
             envelope = try decode(data)
         } catch {
             // `T` itself didn't decode. If GitHub said why, that beats a raw `DecodingError` dump.
-            if let reason = GraphQLEnvelope.errorMessage(in: data) { throw GitHubAPIError.graphQL(reason) }
+            if let failure = GraphQLEnvelope.apiError(in: data, rateLimit: budget) { throw failure }
             throw error
         }
         if let payload = envelope.data { return payload }
-        if let reason = GraphQLEnvelope.errorMessage(in: data) { throw GitHubAPIError.graphQL(reason) }
+        if let failure = GraphQLEnvelope.apiError(in: data, rateLimit: budget) { throw failure }
         throw GitHubAPIError.decoding("graphql: empty data")
     }
 

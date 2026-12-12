@@ -85,6 +85,12 @@ public enum MissionTrackerStyle: String, Sendable, Codable, CaseIterable {
     public func toggled(lastVisible: MissionTrackerStyle) -> MissionTrackerStyle {
         self == .off ? (lastVisible == .off ? .list : lastVisible) : .off
     }
+
+    /// What ⌃⌘T and the titlebar's right icon switch to now that `.list` is the Owners sidebar: off from
+    /// Owners, Owners from anything else (the board included; it stays in the options menu).
+    public var ownersToggled: MissionTrackerStyle {
+        self == .list ? .off : .list
+    }
 }
 
 /// Which tiles Mission Control shows by activity. Session-only (not persisted).

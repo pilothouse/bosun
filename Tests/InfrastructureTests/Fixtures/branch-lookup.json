@@ -1,0 +1,24 @@
+{
+  "data": {
+    "repository": {
+      "nameWithOwner": "acme-corp/api-gateway",
+      "defaultBranchRef": { "name": "main" },
+      "pullRequests": {
+        "nodes": [
+          { "number": 15, "isCrossRepository": true },
+          { "number": 12, "isCrossRepository": false }
+        ]
+      },
+      "i0": { "number": 482, "state": "OPEN" },
+      "i1": { "number": 7, "state": "MERGED" },
+      "i2": null
+    }
+  },
+  "errors": [
+    {
+      "type": "NOT_FOUND",
+      "path": ["repository", "i2"],
+      "message": "Could not resolve to an issue or pull request with the number of 999."
+    }
+  ]
+}

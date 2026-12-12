@@ -1,0 +1,56 @@
+{
+  "data": {
+    "viewer": { "login": "deckhand" },
+    "rateLimit": { "cost": 4, "limit": 5000, "remaining": 4808, "resetAt": "2026-12-11T13:00:00Z" },
+    "search": {
+      "issueCount": 4,
+      "pageInfo": { "hasNextPage": false, "endCursor": "Y3Vyc29yOjQ=" },
+      "nodes": [
+        {
+          "__typename": "Issue", "id": "I_beacon_308", "number": 308, "title": "Queue writes while offline",
+          "url": "https://github.com/lighthouse-labs/beacon/issues/308", "state": "OPEN",
+          "createdAt": "2026-11-20T09:00:00Z", "updatedAt": "2026-12-05T09:00:00Z",
+          "repository": { "nameWithOwner": "lighthouse-labs/beacon" },
+          "author": { "__typename": "User", "login": "deckhand" },
+          "comments": { "nodes": [] },
+          "parent": { "id": "I_beacon_305", "number": 305, "title": "Offline mode", "state": "OPEN",
+                      "repository": { "nameWithOwner": "lighthouse-labs/beacon" } },
+          "subIssuesSummary": { "total": 0, "completed": 0 },
+          "issueDependenciesSummary": { "blockedBy": 3, "blocking": 0 },
+          "blockedBy": { "nodes": [
+            { "id": "I_beacon_312", "number": 312, "title": "Coalesce reconnect heartbeats", "state": "OPEN",
+              "repository": { "nameWithOwner": "lighthouse-labs/beacon" } }
+          ] },
+          "blocking": { "nodes": [] },
+          "closedByPullRequestsReferences": { "nodes": [] }
+        },
+        {
+          "__typename": "Issue", "id": "I_beacon_305", "number": 305, "title": "Offline mode",
+          "url": "https://github.com/lighthouse-labs/beacon/issues/305", "state": "OPEN",
+          "createdAt": "2026-11-01T09:00:00Z", "updatedAt": "2026-12-04T09:00:00Z",
+          "repository": { "nameWithOwner": "lighthouse-labs/beacon" },
+          "author": null,
+          "comments": { "nodes": [] },
+          "parent": null,
+          "subIssuesSummary": { "total": 5, "completed": 2 },
+          "issueDependenciesSummary": { "blockedBy": 0, "blocking": 0 },
+          "blockedBy": { "nodes": [] },
+          "blocking": { "nodes": [] },
+          "closedByPullRequestsReferences": { "nodes": [] }
+        },
+        {
+          "__typename": "PullRequest", "id": "PR_dotfiles_7", "number": 7, "title": "Bump starship to 1.21",
+          "url": "https://github.com/deckhand/dotfiles/pull/7", "state": "OPEN",
+          "createdAt": "2026-12-10T06:00:00Z", "updatedAt": "2026-12-10T06:00:00Z",
+          "isDraft": true, "reviewDecision": null,
+          "repository": { "nameWithOwner": "deckhand/dotfiles" },
+          "author": { "__typename": "Bot", "login": "renovate" },
+          "comments": { "nodes": [] },
+          "reviewRequests": { "nodes": [] },
+          "commits": { "nodes": [] },
+          "closingIssuesReferences": { "nodes": [] }
+        }
+      ]
+    }
+  }
+}

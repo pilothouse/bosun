@@ -13,14 +13,56 @@ public struct MissionItemRef: Sendable, Equatable {
     public var key: String { "\(repo)#\(number)" }
 }
 
+/// Why a session is linked to its item — shown in the tile chip's tooltip.
+public enum SessionLinkReason: Sendable, Equatable {
+    /// The user attached (pinned) the session to the item.
+    case pinned
+    /// The session's git branch links to the item; the value is the branch name.
+    case branch(String)
+    /// The tab title names the item.
+    case title
+}
+
+/// A session's linked item key (`owner/name#123`) and why it's linked.
+public struct SessionLink: Sendable, Equatable {
+    public let key: String
+    public let reason: SessionLinkReason
+
+    public init(key: String, reason: SessionLinkReason) {
+        self.key = key
+        self.reason = reason
+    }
+}
+
 /// Links a terminal session to the issue/PR it works on. A manual link (the user attached the
-/// session) always wins; otherwise the tab title is scanned for `owner/name#123` (exact) or a bare
-/// `#123` (only when exactly one known item has that number — ambiguity links nothing).
+/// session) always wins; then the session's git branch (see `BranchItemLink`); otherwise the tab
+/// title is scanned for `owner/name#123` (exact) or a bare `#123` (only when exactly one known item
+/// has that number — ambiguity links nothing).
 public enum SessionItemLink {
 
     public static func resolve(manual: String?, title: String, items: [MissionItemRef]) -> String? {
-        if let manual { return manual }
-        return autoLink(title: title, items: items)
+        resolve(manual: manual, branch: nil, title: title, items: items)?.key
+    }
+
+    /// The first of pin, branch link, and tab title that links, with which one it was.
+    public static func resolve(manual: String?, branch: BranchLink?, title: String,
+                               items: [MissionItemRef]) -> SessionLink? {
+        if let manual { return SessionLink(key: manual, reason: .pinned) }
+        if let branch { return SessionLink(key: branch.item.key, reason: .branch(branch.branch)) }
+        return autoLink(title: title, items: items).map { SessionLink(key: $0, reason: .title) }
+    }
+
+    /// Like `resolve(manual:branch:title:items:)`, with a second list the title may link to when
+    /// `items` give nothing: `items` keep priority, and a `fallback` item that is also in `items` is
+    /// left out, so a second copy can't make a bare `#123` ambiguous. Mission Control passes the
+    /// classic panel's items, then the Owners items.
+    public static func resolve(manual: String?, branch: BranchLink?, title: String, items: [MissionItemRef],
+                               fallback: [MissionItemRef]) -> SessionLink? {
+        if let link = resolve(manual: manual, branch: branch, title: title, items: items) { return link }
+        let known = Set(items.map(\.key))
+        var seen = Set<String>()
+        let extra = fallback.filter { !known.contains($0.key) && seen.insert($0.key).inserted }
+        return autoLink(title: title, items: extra).map { SessionLink(key: $0, reason: .title) }
     }
 
     /// The `owner/name` part of an item key (`owner/name#123`), or nil when the key has no `#`.

@@ -23,6 +23,16 @@ extension NSColor {
     static func whiteA(_ a: CGFloat) -> NSColor { NSColor(srgbRed: 1, green: 1, blue: 1, alpha: a) }
     static func blackA(_ a: CGFloat) -> NSColor { NSColor(srgbRed: 0, green: 0, blue: 0, alpha: a) }
 
+    /// This (usually translucent) color laid over an opaque `base`, as one opaque color. For a fill
+    /// that must look like "hover over the panel" while something else sits underneath the view.
+    func flattened(over base: NSColor) -> NSColor {
+        guard let top = usingColorSpace(.sRGB), let bottom = base.usingColorSpace(.sRGB) else { return self }
+        let a = top.alphaComponent
+        return NSColor(srgbRed: top.redComponent * a + bottom.redComponent * (1 - a),
+                       green: top.greenComponent * a + bottom.greenComponent * (1 - a),
+                       blue: top.blueComponent * a + bottom.blueComponent * (1 - a), alpha: 1)
+    }
+
     /// `rrggbb` for a libghostty config line. Resolves through sRGB (the space `.hex` builds in)
     /// and drops alpha — terminal palette entries are opaque.
     var ghosttyHex: String {
@@ -66,7 +76,12 @@ struct Theme {
     var isLight: Bool { key == "light" }
 
     /// The solid shade of a connection color in this theme — the rail stripe, tab stripe, menu swatch.
+    /// Also this theme's status hue (`swatch(.green)` = ready / idle, `.yellow` = needs you), which
+    /// unlike the fixed `Status` colors stays legible on Daylight.
     func swatch(_ color: ConnectionColor) -> NSColor { connectionSwatches.color(color) }
+
+    /// The stripes of a "waiting too long" pill: this theme's yellow, faint (the demo's `--hatch`).
+    var hatch: NSColor { swatch(.yellow).withAlphaComponent(isLight ? 0.18 : 0.22) }
 
     /// A connection's color laid over `surface` at the strength `ConnectionColorPolicy` gives it, or
     /// nil for an uncolored connection — callers draw nothing then, so it looks exactly as before #102.

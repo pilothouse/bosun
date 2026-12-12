@@ -1,0 +1,38 @@
+{
+  "data": {
+    "rateLimit": { "cost": 1, "limit": 5000, "remaining": 4807, "resetAt": "2026-12-11T13:00:00Z" },
+    "nodes": [
+      {
+        "__typename": "PullRequest", "id": "PR_atlas_api_479", "number": 479,
+        "title": "Add a retry budget to the SSH agent runner",
+        "url": "https://github.com/harborworks/atlas-api/pull/479", "state": "OPEN",
+        "createdAt": "2026-12-08T09:00:00Z", "updatedAt": "2026-12-10T12:00:00Z",
+        "isDraft": false, "reviewDecision": "REVIEW_REQUIRED",
+        "repository": { "nameWithOwner": "harborworks/atlas-api" },
+        "author": { "__typename": "User", "login": "mara-o" },
+        "comments": { "nodes": [
+          { "createdAt": "2026-12-10T11:00:00Z", "author": { "__typename": "User", "login": "dependabot[bot]" } }
+        ] },
+        "reviewRequests": { "nodes": [ { "requestedReviewer": { "__typename": "User", "login": "deckhand" } } ] },
+        "commits": { "nodes": [ { "commit": { "committedDate": "2026-12-10T10:00:00Z", "statusCheckRollup": null } } ] },
+        "closingIssuesReferences": { "nodes": [] }
+      },
+      null,
+      { "__typename": "Repository" },
+      {
+        "__typename": "Issue", "id": "I_dotfiles_3", "number": 3, "title": "Move the zsh prompt to starship",
+        "url": "https://github.com/deckhand/dotfiles/issues/3", "state": "OPEN",
+        "createdAt": "2026-11-15T09:00:00Z", "updatedAt": "2026-12-01T09:00:00Z",
+        "repository": { "nameWithOwner": "deckhand/dotfiles" },
+        "author": { "__typename": "User", "login": "deckhand" },
+        "comments": { "nodes": [] },
+        "parent": null,
+        "subIssuesSummary": { "total": 0, "completed": 0 },
+        "issueDependenciesSummary": { "blockedBy": 0, "blocking": 0 },
+        "blockedBy": { "nodes": [] },
+        "blocking": { "nodes": [] },
+        "closedByPullRequestsReferences": { "nodes": [] }
+      }
+    ]
+  }
+}

@@ -137,6 +137,21 @@ final class Store {
     /// The authenticated viewer, set by `GitHubDataController.load()` and cleared on sign-out. Not
     /// persisted (recomputed from the token at launch, like `authState`). Drives the composer avatar.
     var currentUser: Domain.GitHubUser? { didSet { if oldValue != currentUser { notify() } } }
+    /// The Owners sidebar's items as `OwnersController` last loaded them (every owner, unfiltered, with
+    /// when and whether the last refresh failed). Session-only: never persisted, never touches `prs` /
+    /// `issues` or the classic selection; cleared on sign-out.
+    var ownersSnapshot: OwnersSnapshot = .empty { didSet { if oldValue != ownersSnapshot { notify() } } }
+    /// Blocker edits on their way to GitHub, laid over the last load until it answers (then dropped:
+    /// the loader's list holds the result, or nothing changed). The panel's message line after an edit.
+    /// Both session-only, set by `OwnersController`.
+    var ownersPendingEdits: [BlockerEdit] = [] { didSet { if oldValue != ownersPendingEdits { notify() } } }
+    var ownersEditNote: OwnersEditNote? { didSet { if oldValue != ownersEditNote { notify() } } }
+
+    /// The Owners items as the sidebar shows them: the last load with the pending blocker edits laid
+    /// over it. `BlockerEditPolicy.applying` changes nothing when the load already has the edit.
+    var ownersItems: [OwnerItem] {
+        ownersPendingEdits.reduce(ownersSnapshot.items) { BlockerEditPolicy.applying($1, to: $0) }
+    }
     /// Transient first-load flags: a region shows a spinner while its fetch is in flight *and* its
     /// collection is still empty, so a refresh over existing data never flashes one. Not persisted.
     var isLoadingOrgs = false { didSet { if oldValue != isLoadingOrgs { notify() } } }
@@ -216,15 +231,7 @@ final class Store {
     var missionHighlightActivity = false { didSet { if oldValue != missionHighlightActivity { changed() } } }
     /// Highlight "needs you" (#112): a waiting session's tile gets an amber outline. Opt-in, persisted.
     var missionHighlightAttention = false { didSet { if oldValue != missionHighlightAttention { changed() } } }
-    var missionTracker: Domain.MissionTrackerStyle = .default {
-        didSet {
-            guard oldValue != missionTracker else { return }
-            if oldValue != .off { missionTrackerLastVisible = oldValue }
-            changed()
-        }
-    }
-    /// The tracker style ⌃⌘T restores when turning the tracker back on. Session-only.
-    private(set) var missionTrackerLastVisible: Domain.MissionTrackerStyle = .list
+    var missionTracker: Domain.MissionTrackerStyle = .default { didSet { if oldValue != missionTracker { changed() } } }
 
     /// Whether a background console tab raises an activity badge when it rings/notifies (#74).
     /// Global, persisted; the dock reads it in `bellRang` via `TerminalBellPolicy`. On by default.
@@ -429,7 +436,7 @@ final class Store {
             let ordered = RepoOrdering.order(org.repos, by: mode, name: \.name, open: \.open)
             let shown = RepoVisibility.visible(ordered, skipEmpty: skip, open: \.open)
             return Org(id: org.id, name: org.name, color: org.color, avatarURL: org.avatarURL,
-                       repos: shown)
+                       repos: shown, login: org.login)
         }
         // Then order the orgs themselves. `.manual` keeps the `OrgFollowing` order above; the sorted
         // modes use the org's total open issues+PRs for activity (hidden empty repos contribute 0).

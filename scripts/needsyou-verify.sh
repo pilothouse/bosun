@@ -34,6 +34,8 @@ BIN="$REPO/.build/debug/BosunNeedsYouVerify"
 DOMAIN="BosunNeedsYouVerify"
 THEMES="${THEMES:-operator carbon nord light}"
 . "$REPO/scripts/lib/tools.sh"
+# shellcheck source=lib/ax.sh
+. "$REPO/scripts/lib/ax.sh"     # MC_* geometry shared with the other Mission Control scripts
 CLICKER="$(build_tool clicks)" || exit 1
 PIXELAVG="$(build_tool pixelavg)" || exit 1
 
@@ -120,19 +122,20 @@ OSA
 has_text() { texts | cut -d'|' -f1 | grep -qx "$1"; }
 
 # tiles — "minX headerMidY maxX" per tile, sorted top-left → bottom-right. A tile header lays out its
-# close "×" before its title, so the label right after each "×" is that tile's title, drawn 20pt in
-# from the tile's left edge; the "×" sits 20pt in from the right edge.
+# close "×" before its title, so the label right after each "×" is that tile's title, drawn
+# MC_TILE_TITLE_X in from the tile's left edge; the "×" sits MC_TILE_CLOSE_INSET in from the right edge.
 tiles() {
   texts | python3 -c '
 import sys
+title_x, close_inset = int(sys.argv[1]), int(sys.argv[2])
 rows = [l.rstrip("\n").split("|") for l in sys.stdin if l.count("|") == 4]
 out = []
 for i, r in enumerate(rows[:-1]):
     if r[0] == "×":
         t = rows[i + 1]
-        out.append((int(t[2]) + int(t[4]) // 2, int(t[1]) - 20, int(r[1]) + 20))
+        out.append((int(t[2]) + int(t[4]) // 2, int(t[1]) - title_x, int(r[1]) + close_inset))
 for y, x, mx in sorted(out):
-    print(x, y, mx)'
+    print(x, y, mx)' "$MC_TILE_TITLE_X" "$MC_TILE_CLOSE_INSET"
 }
 
 caffeinate -dis & CAF=$!
@@ -193,7 +196,8 @@ for THEME in $THEMES; do
   # 3. Focus view (⌃⌘2): C's card carries the amber outline (A is the hero, C is in the list).
   key 'keystroke "2" using {control down, command down}'; pause 1.5
   screencapture -x -o -R"$WX,$WY,$WW,$WH" "$REPO/.build/needsyou-verify-$THEME-focus.png"
-  # The waiting card's meta line reads "needs you"; the card's left edge (its outline) is 22pt left of it.
+  # The waiting card's meta line reads "needs you"; the card's left edge (its outline) is MC_CARD_TEXT_X
+  # left of it, and the sample starts 10pt below the card's top (lib/ax.sh).
   META="$(osascript <<OSA 2>/dev/null || true
 tell application "System Events"
   tell (first process whose unix id is $APP_PID)
@@ -213,7 +217,7 @@ OSA
 )"
   [ -n "$META" ] || fail "Focus view's list has no 'needs you' card"
   read -r MX MY <<<"$META"
-  EDGE="$(sample "$((MX - 22)),$((MY - 15)),1,12")"
+  EDGE="$(sample "$((MX - MC_CARD_TEXT_X)),$((MY - MC_CARD_META_Y + 10)),1,12")"
   is_amber "$EDGE" || fail "the waiting card's outline $EDGE should be amber"
   echo "✓ [$THEME] Focus view: the waiting card has an amber outline ($EDGE)"
   key 'keystroke "1" using {control down, command down}'; pause 1.5

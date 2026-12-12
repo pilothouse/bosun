@@ -10,8 +10,15 @@ enum ItemKind { case issue, pr }
 struct Repo: Equatable { let id, name: String; let open: Int; var owner = ""; var stars = 0; var isPrivate = false }
 
 /// `color` is the deterministic placeholder tint; `avatarURL` (when present) is the real org icon
-/// the `AvatarView` async-loads over it.
-struct Org: Equatable { let id, name: String; let color: NSColor; let avatarURL: URL?; let repos: [Repo] }
+/// the `AvatarView` async-loads over it. `login` is the GitHub owner login (the viewer's own for the
+/// personal group) — what the Owners sidebar scopes and names its owners by.
+struct Org: Equatable {
+    let id, name: String
+    let color: NSColor
+    let avatarURL: URL?
+    let repos: [Repo]
+    var login = ""
+}
 
 struct Connection: Equatable {
     let id, name: String
@@ -20,7 +27,6 @@ struct Connection: Equatable {
     var isFavorite = false
     /// The connection's color (#102), or nil — drives the rail row's tint and stripe.
     var color: ConnectionColor?
-    var glyph: String { kind == .ssh ? "⧉" : "▦" }
     var kindLabel: String { kind == .ssh ? "SSH" : "FOLDER" }
 }
 

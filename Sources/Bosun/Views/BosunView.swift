@@ -191,7 +191,8 @@ final class BosunView: NSView {
     override var isFlipped: Bool { true }
 
     init(store: Store, ghostty: GhosttyApp, connections: ConnectionServices,
-         auth: GitHubAuthController, data: GitHubDataController) {
+         auth: GitHubAuthController, data: GitHubDataController, branchLinker: SessionBranchLinker?,
+         owners: OwnersController?) {
         self.store = store
         self.ghostty = ghostty
         self.connections = connections
@@ -219,13 +220,27 @@ final class BosunView: NSView {
         missionControl.isHidden = true
 
         titlebar.onToggleSidebar = { [weak self] in self?.store.railCollapsed.toggle() }
-        titlebar.onTogglePanel = { [weak self] in self?.store.repoPanelCollapsed.toggle() }
+        // The right icon: the Owners sidebar in Mission Control, the organizations panel otherwise.
+        titlebar.onTogglePanel = { [weak self] in
+            guard let self else { return }
+            if self.isMissionControl { self.toggleMissionTracker() } else { self.store.repoPanelCollapsed.toggle() }
+        }
         titlebar.onToggleSplitAxis = { [weak self] in
             guard let self else { return }
             self.store.splitAxis = self.store.splitAxis.toggled
         }
         titlebar.onSwapSides = { [weak self] in self?.store.terminalLeading.toggle() }
-        titlebar.onRefresh = { [weak self] in self?.data.refresh() }
+        // Blocker edits from the Owners panel go through the controller (only where it can write).
+        if owners?.canEditBlockers == true {
+            missionControl.onBlockerEdit = { [weak owners] action, blocker, target in
+                owners?.editBlocker(action, blocker: blocker, target: target)
+            }
+        }
+        // ⟳ also forces an Owners refresh (a no-op unless the sidebar shows).
+        titlebar.onRefresh = { [weak self, weak owners] in
+            self?.data.refresh()
+            owners?.refresh(force: true)
+        }
 
         rail.onAdd = { [weak self] in self?.openSheet(editingId: nil) }
         rail.onEdit = { [weak self] id in self?.openSheet(editingId: id) }
@@ -266,6 +281,9 @@ final class BosunView: NSView {
             self?.missionControl.needsLayout = true   // the focus ring follows the active pane
         }
         center.terminal.onSessionsChanged = { [weak self] in self?.missionControl.needsLayout = true }
+        // Branch links (Mission Control): the linker re-checks a pane whenever it settles.
+        branchLinker?.terminals = center.terminal
+        center.terminal.onPaneSettled = { [weak branchLinker] id in branchLinker?.paneSettled(id) }
 
         store.observe { [weak self] in self?.onChange() }
         applyTheme()
@@ -622,9 +640,11 @@ final class BosunView: NSView {
     func cycleMissionFocus(_ delta: Int) { if isMissionControl { missionControl.cycleFocus(delta) } }
     func flipMissionPage(_ delta: Int) { if isMissionControl { missionControl.flipPage(delta) } }
     func stepMissionLayout(_ delta: Int) { if isMissionControl { missionControl.stepLayout(delta) } }
+    /// ⌃⌘T ("Toggle Owners") and the titlebar's right icon in Mission Control: the Owners sidebar on or
+    /// off. The board is picked from the options menu.
     func toggleMissionTracker() {
         guard isMissionControl else { return }
-        store.missionTracker = store.missionTracker.toggled(lastVisible: store.missionTrackerLastVisible)
+        store.missionTracker = store.missionTracker.ownersToggled
     }
 
     func focusTerminal() {

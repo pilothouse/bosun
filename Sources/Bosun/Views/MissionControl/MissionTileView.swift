@@ -1,8 +1,9 @@
 import AppKit
 import Domain
 
-/// Tile chrome sizes (unscaled points) for a grid of `columns`: denser grids get slimmer headers.
-/// Pure styling, so it lives here rather than in Domain.
+/// Tile chrome sizes (unscaled points) for a grid of `columns`: denser grids get slimmer headers. Two
+/// columns or fewer match the Owners demo (30pt header, mono 11.5). Pure styling, so it lives here
+/// rather than in Domain.
 struct MissionTileMetrics: Equatable {
     let headerHeight: Double
     let nameFontSize: Double
@@ -11,14 +12,17 @@ struct MissionTileMetrics: Equatable {
 
     static func forColumns(_ columns: Int) -> MissionTileMetrics {
         switch columns {
-        case 4...: return MissionTileMetrics(headerHeight: 20, nameFontSize: 9.5, cornerRadius: 6, gap: 5)
-        case 3: return MissionTileMetrics(headerHeight: 22, nameFontSize: 10, cornerRadius: 7, gap: 6)
-        default: return MissionTileMetrics(headerHeight: 24, nameFontSize: 10.5, cornerRadius: 8, gap: 8)
+        case 4...: return MissionTileMetrics(headerHeight: 22, nameFontSize: 10.5, cornerRadius: 6, gap: 5)
+        case 3: return MissionTileMetrics(headerHeight: 26, nameFontSize: 11, cornerRadius: 7, gap: 6)
+        default: return MissionTileMetrics(headerHeight: 30, nameFontSize: 11.5, cornerRadius: 8, gap: 8)
         }
     }
+
+    /// The tallest header, which the smallest usable tile (Auto's minimum) has to make room for.
+    static let tallestHeader = forColumns(1).headerHeight
 }
 
-/// One Mission Control tile: a slim header (activity, session title, linked item badge) over the
+/// One Mission Control tile: a slim header (activity, session title, linked item, close) over the
 /// session's live terminal surface, which the tile hosts while Mission Control borrows it from the
 /// dock. Tiles are pooled per session, so a surface is reparented once when the layout switches in.
 ///
@@ -32,22 +36,28 @@ final class MissionTileView: FlippedView {
         let title: String
         let activity: MissionTileActivity
         let linkLabel: String?
+        /// The linked item's full key (`owner/repo#n`), shown after the title as "· owner/repo#n".
+        let linkRef: String?
+        /// Why the session is linked ("follows branch …", "pinned", "tab title"), on hover of the chip.
+        let linkTooltip: String?
         /// The linked repo's name, shown when tiles are grouped by repo.
         let repoLabel: String?
-        /// The tile's session is linked to the tracker's selected item.
-        let highlighted: Bool
+        /// How the tile shows against the selected item (Owners demo): its own session gets a solid
+        /// accent outline, a related item's session a dashed one, the rest dim. Plain when nothing is
+        /// selected or the selection has no sessions.
+        let emphasis: OwnersTileEmphasis
+        /// "blocked by #480" when the tile's item is blocked: a red pill in the header.
+        let blockedLabel: String?
         /// The tile holds the active pane (keyboard focus goes here).
         let focused: Bool
-        /// Another item is selected and this tile isn't on it.
-        let dimmed: Bool
-        /// The session's connection color (#102): tints the header, border and background. Nil for a
-        /// local or uncolored session, which looks exactly as before.
+        /// The session's connection color (#102): a stripe at the header's leading edge, and the
+        /// background around the surface takes the surface's tint. Nil for a local or uncolored session.
         let color: ConnectionColor?
         /// "Highlight activity" is on (#103): quiet sessions show a gray dot, so green means "done".
         let highlightActivity: Bool
         /// The activity outline and body dim from `MissionHighlightPolicy` (#103).
         let treatment: MissionTileTreatment
-        /// The session's connection dropped and it is reconnecting (#109): a faded spinner replaces the
+        /// The session's connection dropped and it is reconnecting (#109): a faded ring replaces the
         /// status dot; the overlay inside the terminal says the rest.
         var reconnecting = false
     }
@@ -90,6 +100,8 @@ final class MissionTileView: FlippedView {
     /// the header (which stays readable) and the ring. Clicks pass through to the terminal.
     private let scrim = PassThroughView()
     private let ring = PaneFocusRingView()
+    /// The "related to the selection" outline: dashed, so it reads apart from the solid highlight.
+    private var relatedOutline: DashedOutlineView?
     private weak var hosted: NSView?
     private var style: Style?
     private var theme = Theme.operatorTheme
@@ -143,24 +155,31 @@ final class MissionTileView: FlippedView {
         // The tile's own background shows around the hosted surface; match the surface's tint.
         layer?.backgroundColor = t.connectionTerminalBackground(content.color).cgColor
         applyBorder()
-        alphaValue = content.dimmed ? 0.55 : 1
+        alphaValue = content.emphasis == .dimmed ? 0.45 : 1
         // The scrim is never an ancestor of the terminal (first responder), so hiding it is safe.
         scrim.layer?.backgroundColor = t.win.withAlphaComponent(0.55).cgColor
         scrim.isHidden = !content.treatment.dimmed
         ring.layer?.cornerRadius = radius
         ring.layer?.borderWidth = content.focused ? 1.6 : 0
         ring.layer?.borderColor = t.accent.cgColor
-        // Linked to the tracker selection → tinted header; the accent ring is reserved for keyboard focus.
-        header.colors = content.highlighted ? (t.accentbg2, t.accentbg2) : (t.bar, t.hover)
+        // Opaque fills: the tile's own background (the surface's tint) must not show through the header.
+        header.colors = (t.panel, t.hover.flattened(over: t.panel))
+        updateRelatedOutline(radius: radius)
         needsLayout = true
     }
 
-    /// Outline precedence: drop target, then "needs you" (#112), then the activity outline (#103), then
-    /// the connection color (#102), then the plain card border. The focus ring is a separate overlay and
-    /// draws on top.
+    /// Outline precedence: drop target, then "needs you" (#112), then the Owners highlight (the tile
+    /// works on the selected item), then the activity outline (#103), then the plain tile border (the
+    /// demo's `line2`, none under the dashed "related" outline; the connection color is the header
+    /// stripe). The focus ring is a separate overlay and draws on top.
     private func applyBorder() {
         guard let content = style?.content else { return }
+        relatedOutline?.isHidden = !showsRelatedOutline
         if isDropTarget {
+            setBorder(width: 2, color: theme.accent, pulsing: false)
+            return
+        }
+        if content.emphasis == .highlighted, content.treatment.border != .attention {
             setBorder(width: 2, color: theme.accent, pulsing: false)
             return
         }
@@ -174,9 +193,27 @@ final class MissionTileView: FlippedView {
         case .done:
             setBorder(width: 2, color: Status.green, pulsing: false)
         case .standard:
-            setBorder(width: 1, color: theme.connectionTint(content.color, on: .tileBorder) ?? theme.cardbr,
-                      pulsing: false)
+            setBorder(width: showsRelatedOutline ? 0 : 1, color: theme.line2, pulsing: false)
         }
+    }
+
+    /// The dashed outline stands in for the plain border only; an activity outline or a drop target wins.
+    private var showsRelatedOutline: Bool {
+        guard let content = style?.content else { return false }
+        return content.emphasis == .related && content.treatment.border == .standard && !isDropTarget
+    }
+
+    /// (Re)build the dashed outline for the current theme and corner radius, above everything but the
+    /// focus ring. It never takes clicks.
+    private func updateRelatedOutline(radius: CGFloat) {
+        relatedOutline?.removeFromSuperview()
+        relatedOutline = nil
+        guard style?.content.emphasis == .related else { return }
+        let outline = DashedOutlineView(color: theme.accent, lineWidth: 1, cornerRadius: radius)
+        outline.frame = bounds
+        outline.isHidden = !showsRelatedOutline
+        addSubview(outline, positioned: .below, relativeTo: ring)
+        relatedOutline = outline
     }
 
     /// Set the outline, starting or stopping the slow working pulse. Reduce Motion keeps it static.
@@ -211,94 +248,123 @@ final class MissionTileView: FlippedView {
         if let hosted, hosted.superview === body, hosted.frame != body.bounds { hosted.frame = body.bounds }
         scrim.frame = body.frame
         ring.frame = bounds
+        relatedOutline?.frame = bounds
         if let style, headerBuiltFor.map({ $0.0 != style || $0.1 != bounds.width }) ?? true {
             headerBuiltFor = (style, bounds.width)
             buildHeader(style, height: headerHeight)
         }
     }
 
+    /// The demo's tile header, left to right: the connection stripe, status (8pt dot, ring while
+    /// working, check when done), the title, "· owner/repo#n" when linked, then — from the right edge —
+    /// ×, the key chip ("#n" / "pin #n") and the repo label when grouping by repo.
     private func buildHeader(_ style: Style, height h: CGFloat) {
         header.subviews.forEach { $0.removeFromSuperview() }
         let t = theme
         let content = style.content
-        // A colored connection's header gets a faint wash beneath its contents (#102), so the header's
-        // hover fill still shows through; the tracker-link highlight wins over it.
-        if !content.highlighted, let tint = t.connectionTint(content.color, on: .tileHeader) {
-            let wash = BoxView(bg: tint)
-            wash.frame = NSRect(x: 0, y: 0, width: bounds.width, height: h)
-            header.addSubview(wash)
-        }
+        let w = bounds.width
         // A waiting tile under Highlight "needs you" (#112) also gets a faint amber header.
         if content.treatment.border == .attention {
             let wash = BoxView(bg: Status.yellow.withAlphaComponent(0.16))
-            wash.frame = NSRect(x: 0, y: 0, width: bounds.width, height: h)
+            wash.frame = NSRect(x: 0, y: 0, width: w, height: h)
             header.addSubview(wash)
         }
-        let nameFont = mono(style.geometry.nameFontSize, .semibold)
-        var x = z(8)
-        let dotSize = z(6)
+        // The connection's color (#102) marks the tile like its rail row: a solid leading stripe.
+        if let color = content.color {
+            let stripe = BoxView(bg: t.swatch(color))
+            stripe.frame = NSRect(x: 0, y: 0, width: z(3), height: h)
+            header.addSubview(stripe)
+        }
+        let bottomLine = BoxView(bg: t.line)
+        bottomLine.frame = NSRect(x: 0, y: h - 1, width: w, height: 1)
+        header.addSubview(bottomLine)
+
+        let mid = (h - 1) / 2   // the content row's centre, above the bottom line
+        let dotX = z(10), dotSize = z(8)
         switch content.reconnecting ? .working : content.activity {
         case .working:
-            let spinner = makeSpinner(size: z(10))
-            spinner.alphaValue = content.reconnecting ? 0.45 : 1
-            spinner.frame.origin = NSPoint(x: x - z(2), y: (h - z(10)) / 2)
-            header.addSubview(spinner)
+            let ring = RingSpinnerView(size: dotSize, lineWidth: z(1.5), color: t.txt3)
+            ring.alphaValue = content.reconnecting ? 0.45 : 1
+            ring.frame.origin = NSPoint(x: dotX, y: (mid - dotSize / 2).rounded())
+            header.addSubview(ring)
         case .done:
             let check = NSImageView()
             check.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: "Done")
             check.contentTintColor = Status.green
             check.imageScaling = .scaleProportionallyUpOrDown
-            check.frame = NSRect(x: x - z(2), y: (h - z(10)) / 2, width: z(10), height: z(10))
+            check.frame = NSRect(x: dotX - z(1), y: (mid - z(5)).rounded(), width: z(10), height: z(10))
             header.addSubview(check)
         case .attention, .idle:
-            let quiet = content.highlightActivity ? Status.dim : Status.green
-            let dot = Dot(content.activity == .attention ? Status.yellow : quiet, dotSize)
-            dot.frame.origin = NSPoint(x: x, y: (h - dotSize) / 2)
+            let quiet = content.highlightActivity ? Status.dim : t.swatch(.green)
+            let dot = Dot(content.activity == .attention ? t.swatch(.yellow) : quiet, dotSize)
+            dot.frame.origin = NSPoint(x: dotX, y: (mid - dotSize / 2).rounded())
             header.addSubview(dot)
         }
-        x += dotSize + z(6)
 
-        // Close (×) at the far right — the tab strip's × isn't visible in Mission Control.
-        let closeSize = min(z(18), h - z(2))
+        // Close (×) at the far right — the tab strip's × isn't visible in Mission Control. Added before
+        // the title on purpose: the GUI scripts find a tile's title as the label right after its "×".
+        let closeSize = min(z(18), h - z(4))
         let close = ClickRow(radius: z(4))
         close.hoverColor = t.hover
         close.toolTip = "Close session (⌘W)"
-        close.frame = NSRect(x: bounds.width - z(4) - closeSize, y: (h - closeSize) / 2, width: closeSize, height: closeSize)
-        let glyph = label("×", sys(12), t.txt3, align: .center)
+        close.frame = NSRect(x: w - z(8) - closeSize, y: (mid - closeSize / 2).rounded(), width: closeSize,
+                             height: closeSize)
+        let glyph = label("×", sys(14), t.txt4, align: .center)
         glyph.sizeToFit()
-        glyph.frame = NSRect(x: 0, y: (closeSize - glyph.frame.height) / 2, width: closeSize, height: glyph.frame.height)
+        glyph.frame = NSRect(x: 0, y: ((closeSize - glyph.frame.height) / 2).rounded(), width: closeSize,
+                             height: glyph.frame.height)
         close.addSubview(glyph)
+        close.onHoverChange = { [weak glyph] hovering in glyph?.textColor = hovering ? t.txt2 : t.txt4 }
         close.onClick = { [weak self] in self?.onClose?() }
         header.addSubview(close)
+
+        // Right to left before ×: the key chip, the "blocked by" pill, then the repo label. Added after
+        // the title.
         var trailing = close.frame.minX - z(6)
-        if let repo = content.repoLabel {
-            let font = mono(max(7, style.geometry.nameFontSize - 1.5))
-            let l = label(repo, font, t.txt3, align: .right)
-            l.sizeToFit()
-            let w = min(l.frame.width, bounds.width * 0.35)
-            l.frame = NSRect(x: trailing - w, y: (h - l.frame.height) / 2, width: w, height: l.frame.height)
-            header.addSubview(l)
-            trailing -= w + z(8)
-        }
+        var trailingViews: [NSView] = []
         if let link = content.linkLabel {
-            let font = mono(max(7, style.geometry.nameFontSize - 1.5))
-            let w = fitW(link, font) + z(6)
-            let chipH = min(z(14), h - z(4))
-            let chip = BoxView(bg: content.highlighted ? t.accentbg2 : t.accentbg, radius: z(3))
-            chip.frame = NSRect(x: trailing - w, y: (h - chipH) / 2, width: w, height: chipH)
-            let l = label(link, font, t.accent, align: .center)
+            let chip = missionChip(link, font: mono(10.5, .semibold), color: t.accent, fill: t.accentbg2,
+                                   padding: z(6), height: min(z(15), h - z(6)), radius: z(4))
+            chip.frame.origin = NSPoint(x: trailing - chip.frame.width, y: (mid - chip.frame.height / 2).rounded())
+            chip.toolTip = content.linkTooltip
+            chip.subviews.forEach { $0.toolTip = content.linkTooltip }
+            trailingViews.append(chip)
+            trailing = chip.frame.minX - z(8)
+        }
+        if let blocked = content.blockedLabel {
+            let red = t.swatch(.red)
+            let pill = ownersPill(blocked, color: red, fill: red.withAlphaComponent(0.12))
+            pill.frame.origin = NSPoint(x: trailing - pill.frame.width, y: (mid - pill.frame.height / 2).rounded())
+            trailingViews.append(pill)
+            trailing = pill.frame.minX - z(6)
+        }
+        if let repo = content.repoLabel {
+            let l = label(repo, mono(max(7, style.geometry.nameFontSize - 1)), t.txt3, align: .right)
             l.sizeToFit()
-            l.frame = NSRect(x: 0, y: (chipH - l.frame.height) / 2, width: w, height: l.frame.height)
-            chip.addSubview(l)
-            header.addSubview(chip)
-            trailing -= w + z(6)
+            let lw = min(l.frame.width, w * 0.35)
+            l.frame = NSRect(x: trailing - lw, y: (mid - l.frame.height / 2).rounded(), width: lw,
+                             height: l.frame.height)
+            trailingViews.append(l)
+            trailing = l.frame.minX - z(8)
         }
 
-        let name = label(content.title, nameFont, content.focused ? t.txt : t.txt2)
+        // Title in txt, then the linked item's key in txt2 (the demo's 7pt gap, less the labels' insets).
+        let titleX = dotX + dotSize + z(5)
+        let name = label(content.title, mono(style.geometry.nameFontSize, .semibold), t.txt)
         name.sizeToFit()
-        name.frame = NSRect(x: x, y: (h - name.frame.height) / 2, width: max(0, trailing - x),
+        let nameW = min(fitW(name), max(0, trailing - titleX))
+        name.frame = NSRect(x: titleX, y: (mid - name.frame.height / 2).rounded(), width: nameW,
                             height: name.frame.height)
         header.addSubview(name)
+        if let key = content.linkRef, trailing - name.frame.maxX > z(40) {
+            let ref = label("· " + key, mono(style.geometry.nameFontSize, .medium), t.txt2)
+            ref.sizeToFit()
+            let refX = name.frame.maxX + z(2)
+            ref.frame = NSRect(x: refX, y: (mid - ref.frame.height / 2).rounded(), width: min(fitW(ref), trailing - refX),
+                               height: ref.frame.height)
+            header.addSubview(ref)
+        }
+        trailingViews.forEach(header.addSubview)
     }
 }
 

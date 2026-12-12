@@ -31,6 +31,8 @@ final class TitlebarView: FlippedView {
         let title: String
         let railCollapsed: Bool
         let panelCollapsed: Bool
+        /// In Mission Control the right icon toggles the Owners sidebar instead of the repo panel.
+        let missionControl: Bool
         let refreshing: Bool
         let splitAxis: SplitAxis
         let terminalLeading: Bool
@@ -40,11 +42,18 @@ final class TitlebarView: FlippedView {
     override func layout() {
         super.layout()
         let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, size: bounds.size, title: consoleTitle,
-                            railCollapsed: store.railCollapsed, panelCollapsed: store.repoPanelCollapsed,
+                            railCollapsed: store.railCollapsed, panelCollapsed: rightPanelCollapsed,
+                            missionControl: store.workspaceLayout == .missionControl,
                             refreshing: store.isRefreshing, splitAxis: store.splitAxis,
                             terminalLeading: store.terminalLeading)
         guard gate.shouldRebuild(for: inputs) else { return }
         rebuild()
+    }
+
+    /// The panel the right icon shows or hides: the Owners sidebar in Mission Control (hidden unless
+    /// `missionTracker` is `.list`), the organizations panel in the classic layout.
+    private var rightPanelCollapsed: Bool {
+        store.workspaceLayout == .missionControl ? store.missionTracker != .list : store.repoPanelCollapsed
     }
 
     /// The active console tab — the terminal you're in (#73) — so switching or renaming a console is
@@ -162,12 +171,19 @@ final class TitlebarView: FlippedView {
         swapToggle.toolTip = "Swap detail and terminal"
         addSubview(swapToggle)
 
-        // Organizations-panel collapse, mirror of the left sidebar toggle, pinned to the far right.
+        // Right-panel collapse, mirror of the left sidebar toggle, pinned to the far right: the
+        // organizations panel, or the Owners sidebar in Mission Control. An icon only — the title bar
+        // keeps exactly one label.
+        let collapsed = rightPanelCollapsed
         let panelToggle = iconButton("sidebar.right",
-                                     tint: store.repoPanelCollapsed ? t.accent : t.txt3,
+                                     tint: collapsed ? t.accent : t.txt3,
                                      frame: NSRect(x: bounds.width - z(40), y: cy - z(12), width: z(30), height: z(24)), point: z(15))
         panelToggle.onClick = { [weak self] in self?.onTogglePanel?() }
-        panelToggle.toolTip = store.repoPanelCollapsed ? "Show organizations" : "Hide organizations"
+        if store.workspaceLayout == .missionControl {
+            panelToggle.toolTip = collapsed ? "Show Owners (⌃⌘T)" : "Hide Owners (⌃⌘T)"
+        } else {
+            panelToggle.toolTip = collapsed ? "Show organizations" : "Hide organizations"
+        }
         addSubview(panelToggle)
     }
 }

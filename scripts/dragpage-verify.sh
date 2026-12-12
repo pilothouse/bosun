@@ -36,6 +36,8 @@ BIN="$REPO/.build/debug/BosunDragPageVerify"
 DOMAIN="BosunDragPageVerify"
 THEMES="${THEMES:-operator carbon nord light}"
 . "$REPO/scripts/lib/tools.sh"
+# shellcheck source=lib/ax.sh
+. "$REPO/scripts/lib/ax.sh"     # MC_* geometry shared with the other Mission Control scripts
 CLICKER="$(build_tool clicks)" || exit 1
 MOUSE="$REPO/.build/mousedrag"
 WORK="$(mktemp -d -t dragpageverify)"
@@ -184,12 +186,13 @@ shown() { shown_at | cut -d'|' -f1 | tr '\n' ' ' | sed 's/ $//'; }
 header_of() { shown_at | awk -F'|' -v n="$1" '$1==n{print $2, $3}'; }
 page_text() { status | sed -nE 's/.*page ([0-9]+\/[0-9]+).*/\1/p'; }
 
-# chip_x <page> <pages> — the screen x of a page chip mid-drag: chips sit right before the "›" arrow,
-# 22pt wide with 2pt gaps (MissionBarView), so they can be aimed at before the drag reveals them.
+# chip_x <page> <pages> — the screen x of a page chip's centre mid-drag: chips sit right before the "›"
+# arrow, MC_BAR_PAGE_CHIP_W wide with MC_BAR_BUTTON_GAP between them (lib/ax.sh), so they can be aimed at
+# before the drag reveals them.
 chip_x() {
   local next; next="$(texts | awk -F'|' '$1=="›"{print $2; exit}')"
   [ -n "$next" ] || fail "the pager is not on screen"
-  echo $(( next - 2 - ($2 - $1) * 24 + 11 ))
+  echo $(( next - MC_BAR_BUTTON_GAP - ($2 - 1 - $1) * (MC_BAR_PAGE_CHIP_W + MC_BAR_BUTTON_GAP) - MC_BAR_PAGE_CHIP_W / 2 ))
 }
 chip_y() { texts | awk -F'|' '$1=="›"{print int($3 + $5 / 2); exit}'; }
 

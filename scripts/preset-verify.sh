@@ -34,6 +34,8 @@ BIN="$REPO/.build/debug/BosunPresetVerify"
 DOMAIN="BosunPresetVerify"
 THEMES="${THEMES:-operator carbon nord light}"
 . "$REPO/scripts/lib/tools.sh"
+# shellcheck source=lib/ax.sh
+. "$REPO/scripts/lib/ax.sh"     # MC_* geometry shared with the other Mission Control scripts
 CLICKER="$(build_tool clicks)" || exit 1
 
 [ -x "$SRC_BIN" ] || { echo "✗ missing binary: $SRC_BIN — run: swift build --disable-sandbox" >&2; exit 1; }
@@ -189,12 +191,12 @@ for THEME in $THEMES; do
   step 27 "4×4"
   echo "✓ [$THEME] ⌃⌘= / ⌃⌘− step through 4×3, 5×3, 4×4, 4×5 (row pitch $P43 : $P44 : $P45) and stop at 4×5"
 
-  # 2. The dense menu: its button sits 35pt left of the "All" filter pill (2pt gap + 14pt spacer + half
-  #    of the 38pt button). Down ×2 + Return picks its second item, 5×3.
+  # 2. The dense menu: its ▾ button sits MC_BAR_DENSE_LEFT_OF_ALL left of the "All" filter pill
+  #    (lib/ax.sh). Down ×2 + Return picks its second item, 5×3.
   ALL="$(texts | awk -F'|' '$1 ~ /^All [0-9]+$/{print $2, $3+$5/2}')"
   [ -n "$ALL" ] || fail "the All filter pill is not on screen"
   read -r ALLX ALLY <<<"$ALL"
-  click 1 "$((ALLX - 35))" "${ALLY%.*}"
+  click 1 "$((ALLX - MC_BAR_DENSE_LEFT_OF_ALL))" "${ALLY%.*}"
   screencapture -x -o -R"$WX,$WY,$WW,300" "$REPO/.build/preset-verify-$THEME-menu.png"
   key 'key code 125'; key 'key code 125'; key 'key code 36'; pause 1.2
   [ "$(layout)" = "5×3" ] || fail "picking 5×3 from the dense menu should apply it, status reads '$(status)'"

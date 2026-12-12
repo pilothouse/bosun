@@ -43,6 +43,8 @@ BIN="$REPO/.build/debug/BosunActivityVerify"
 DOMAIN="BosunActivityVerify"
 THEMES="${THEMES:-operator carbon nord light}"
 . "$REPO/scripts/lib/tools.sh"
+# shellcheck source=lib/ax.sh
+. "$REPO/scripts/lib/ax.sh"     # MC_* geometry shared with the other Mission Control scripts
 CLICKER="$(build_tool clicks)" || exit 1
 PIXELAVG="$(build_tool pixelavg)" || exit 1
 
@@ -129,19 +131,20 @@ OSA
 has_text() { texts | cut -d'|' -f1 | grep -qx "$1"; }
 
 # tiles — "minX headerMidY maxX" per tile, sorted top-left → bottom-right. A tile header lays out its
-# close "×" before its title, so the label right after each "×" is that tile's title, drawn 20pt in
-# from the tile's left edge; the "×" sits 20pt in from the right edge.
+# close "×" before its title, so the label right after each "×" is that tile's title, drawn
+# MC_TILE_TITLE_X in from the tile's left edge; the "×" sits MC_TILE_CLOSE_INSET in from the right edge.
 tiles() {
   texts | python3 -c '
 import sys
+title_x, close_inset = int(sys.argv[1]), int(sys.argv[2])
 rows = [l.rstrip("\n").split("|") for l in sys.stdin if l.count("|") == 4]
 out = []
 for i, r in enumerate(rows[:-1]):
     if r[0] == "×":
         t = rows[i + 1]
-        out.append((int(t[2]) + int(t[4]) // 2, int(t[1]) - 20, int(r[1]) + 20))
+        out.append((int(t[2]) + int(t[4]) // 2, int(t[1]) - title_x, int(r[1]) + close_inset))
 for y, x, mx in sorted(out):
-    print(x, y, mx)'
+    print(x, y, mx)' "$MC_TILE_TITLE_X" "$MC_TILE_CLOSE_INSET"
 }
 
 caffeinate -dis & CAF=$!
@@ -182,8 +185,8 @@ for THEME in $THEMES; do
   read -r CX CY _ <<<"$(echo "$TILES" | sed -n 3p)"
   # Probes: the left outline (2pt, mid-body), the header activity badge, and the first lines of text.
   border() { echo "$1,$(($2 + 60)),2,40"; }
-  badge() { echo "$(($1 + 6)),$(($2 - 4)),9,8"; }
-  textrect() { echo "$(($1 + 4)),$(($2 + 16)),300,60"; }
+  badge() { echo "$(($1 + MC_TILE_STATUS_X)),$(($2 - 4)),9,8"; }
+  textrect() { echo "$(($1 + 4)),$(($2 + MC_TILE_TEXT_BELOW_TITLE)),300,60"; }
 
   # Roles. W (working) is C, the newest tab, which has focus now. L (looking) is A, where focus moves
   # while W runs. Q (quiet) is B, idle and unfocused. The launch tab (A) is not used for the run: it is
