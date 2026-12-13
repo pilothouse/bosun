@@ -137,8 +137,8 @@ click() {
   pause 1.0
 }
 
-# texts — every window-level label as "value|x|y|w|h", one per line, in view order (bar, banner,
-# tile headers, the sidebar's header and chips, the status bar).
+# texts — every window-level label as "value|x|y|w|h", one per line, in view order (tile headers,
+# the sidebar's header and chips, the bar, the status bar).
 texts() {
   osascript <<OSA 2>/dev/null || true
 tell application "System Events"
