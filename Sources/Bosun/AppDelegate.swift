@@ -550,6 +550,7 @@ extension AppDelegate: NSMenuItemValidation {
         addLayoutItem(to: menu, "Previous Tile", #selector(focusPreviousTile), key(NSLeftArrowFunctionKey))
         addLayoutItem(to: menu, "Next Page", #selector(nextPage), key(NSDownArrowFunctionKey))
         addLayoutItem(to: menu, "Previous Page", #selector(previousPage), key(NSUpArrowFunctionKey))
+        addLayoutItem(to: menu, "Next Waiting Session", #selector(jumpToNextWaiting), "j")
         menu.addItem(.separator())
         addLayoutItem(to: menu, "Toggle Owners", #selector(toggleMissionTracker), "t")
         layoutItem.submenu = menu
@@ -572,6 +573,7 @@ extension AppDelegate: NSMenuItemValidation {
     @objc private func previousPage() { root.flipMissionPage(-1) }
     @objc private func focusNextTile() { root.cycleMissionFocus(1) }
     @objc private func focusPreviousTile() { root.cycleMissionFocus(-1) }
+    @objc private func jumpToNextWaiting() { root.jumpToNextWaiting() }
     @objc private func toggleMissionTracker() { root.toggleMissionTracker() }
 
     /// Check the Mission Control item while it's the active layout; the mode / focus / tracker items
@@ -586,7 +588,8 @@ extension AppDelegate: NSMenuItemValidation {
             return root.isMissionControl
         case #selector(moreTiles), #selector(fewerTiles), #selector(nextPage), #selector(previousPage):
             return root.isMissionControl && root.store.missionView == .grid
-        case #selector(focusNextTile), #selector(focusPreviousTile), #selector(toggleMissionTracker):
+        case #selector(focusNextTile), #selector(focusPreviousTile), #selector(toggleMissionTracker),
+             #selector(jumpToNextWaiting):
             return root.isMissionControl
         default:
             return true

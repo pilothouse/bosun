@@ -3,11 +3,20 @@ import Domain
 
 /// Mission Control's control bar (the Owners demo's `.mc-bar`). Left to right: view (Grid · Focus) in
 /// a segmented control, layout presets drawn as outlined grid glyphs (Grid only), the activity filter
-/// with live counts, then — right-aligned — the repo scope chip (when narrowed), the pager (only when
-/// there's more than one page) and the options menu. Built once; `update` re-styles in place and is a
-/// no-op when nothing changed. When the bar is too narrow for every preset it folds them all into the
-/// ▾ menu (compact), so the left and right groups never collide.
+/// with live counts and the "Needs you" ▾ menu, the waiting sessions as amber chips (#135), then —
+/// right-aligned — the repo scope chip (when narrowed), the pager (only when there's more than one
+/// page) and the options menu. Built once; `update` re-styles in place and is a no-op when nothing
+/// changed. When the bar is too narrow for every preset it folds them all into the ▾ menu (compact),
+/// so the left and right groups never collide. The waiting chips only take the space left between the
+/// two groups; the ones that don't fit fold into a "+N" that opens the "Needs you" menu. They live here
+/// rather than in a strip of their own so a bell never moves or resizes a tile.
 final class MissionBarView: FlippedView {
+
+    /// A session that rang the bell, as its chip and menu item show it.
+    struct Waiting: Equatable {
+        let id: UUID
+        let title: String
+    }
 
     struct State: Equatable {
         let view: MissionView
@@ -16,6 +25,8 @@ final class MissionBarView: FlippedView {
         let resolved: MissionLayoutPreset
         let filter: MissionFilter
         let counts: [Int]   // all, working, attention
+        /// Every session waiting for the user, in tile order (also when the filter or scope hides it).
+        let waiting: [Waiting]
         let page: Int
         let pageCount: Int
         /// Fixed presets whose tiles would be narrower/shorter than a usable terminal in this area.
@@ -32,6 +43,10 @@ final class MissionBarView: FlippedView {
     var onClearRepo: (() -> Void)?
     /// Asks the owner to show the options menu anchored under the given view.
     var onOptions: ((NSView) -> Void)?
+    /// Jump to a waiting session (its chip or its "Needs you" menu item was clicked).
+    var onJump: ((UUID) -> Void)?
+    /// Jump to the next waiting session (the menu's "Next Waiting Session", same as ⌃⌘J).
+    var onJumpNext: (() -> Void)?
 
     /// Unscaled spacing, from the demo's CSS: bar padding and gap between groups, and the gap between
     /// buttons inside a group.
@@ -42,6 +57,10 @@ final class MissionBarView: FlippedView {
     /// The segmented control is 1pt border + 2pt padding around its buttons.
     private static let segmentHeight: CGFloat = 26
     private static let segmentInset: CGFloat = 3
+    /// Waiting chips: height, gap between them, and the widest one (a long title truncates).
+    private static let chipHeight: CGFloat = 20
+    private static let chipGap: CGFloat = 6
+    private static let chipMaxWidth: CGFloat = 220
 
     private let segment = BoxView()
     private let viewPills = MissionView.allCases.map { _ in MissionPill(style: .segment) }
@@ -55,6 +74,12 @@ final class MissionBarView: FlippedView {
     /// While compact it shows the layout on screen and its menu holds every preset.
     private let denseButton = MissionPresetButton(preset: .fourByThree, showsMenu: true)
     private let filterPills = MissionFilter.allCases.map { _ in MissionPill(style: .bar) }
+    /// The ▾ right after "Needs you N": a menu of every waiting session (the pill itself filters).
+    private let needsYouMenu = MissionPill(style: .bar)
+    /// One amber chip per waiting session, rebuilt only when the sessions, theme or zoom change.
+    private var waitingChips: [ClickRow] = []
+    /// "+N" after the chips that fit; opens the same menu as the ▾.
+    private let moreChip = MissionPill(style: .bar)
     private let repoChip = MissionPill(style: .bar)
     private let previousPage = MissionPill(style: .bar)
     private let pageLabel = label("", mono(11.5, .medium), .gray, align: .center)
@@ -88,6 +113,17 @@ final class MissionBarView: FlippedView {
         for (pill, filter) in zip(filterPills, MissionFilter.allCases) {
             pill.onClick = { [weak self] in self?.onFilter?(filter) }
         }
+        needsYouMenu.onClick = { [weak self] in
+            guard let self else { return }
+            self.showNeedsYouMenu(from: self.needsYouMenu)
+        }
+        needsYouMenu.toolTip = "Sessions waiting for you (⌃⌘J jumps to the next)"
+        moreChip.onClick = { [weak self] in
+            guard let self else { return }
+            self.showNeedsYouMenu(from: self.moreChip)
+        }
+        moreChip.toolTip = "More sessions waiting for you"
+        moreChip.isHidden = true
         repoChip.onClick = { [weak self] in self?.onClearRepo?() }
         repoChip.toolTip = "Click to show all repos"
         previousPage.onClick = { [weak self] in self?.onPage?(-1) }
@@ -103,7 +139,7 @@ final class MissionBarView: FlippedView {
         (viewPills + filterPills).forEach(addSubview)
         presetButtons.forEach(addSubview)
         addSubview(denseButton)
-        [repoChip, previousPage, pageLabel, nextPage, optionsPill, line].forEach(addSubview)
+        [needsYouMenu, moreChip, repoChip, previousPage, pageLabel, nextPage, optionsPill, line].forEach(addSubview)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -158,6 +194,8 @@ final class MissionBarView: FlippedView {
 
     func update(_ next: State, theme t: Theme) {
         guard next != state else { return }
+        let rebuildChips = next.waiting != state?.waiting || next.themeKey != state?.themeKey
+            || next.scale != state?.scale
         state = next
         theme = t
         layer?.backgroundColor = t.win.cgColor
@@ -175,6 +213,9 @@ final class MissionBarView: FlippedView {
         }
         // "Needs you" always reads amber, as in the demo, unless it is the active filter (accent).
         if next.filter != .attention { filterPills[2].tint(t.swatch(.yellow)) }
+        set(needsYouMenu, "▾", false)
+        needsYouMenu.tint(next.waiting.isEmpty ? t.txt4 : t.swatch(.yellow))
+        if rebuildChips { buildWaitingChips(next.waiting, theme: t) }
         for button in presetButtons {
             let cramped = next.cramped.contains(button.preset)
             button.update(active: next.preset == button.preset,
@@ -247,6 +288,70 @@ final class MissionBarView: FlippedView {
         onPreset?(preset)
     }
 
+    // MARK: Waiting sessions (#135)
+
+    /// One amber chip per waiting session (dot + title, like a tile's "needs you" mark); a click jumps
+    /// there. Sized here, placed by `layoutWaiting`.
+    private func buildWaitingChips(_ waiting: [Waiting], theme t: Theme) {
+        waitingChips.forEach { $0.removeFromSuperview() }
+        let yellow = t.swatch(.yellow)
+        let font = mono(11, .medium)
+        let height = z(Self.chipHeight)
+        waitingChips = waiting.map { session in
+            // 8pt padding, a 6pt dot and a 4pt gap before the text; the label's own inset is in fitW.
+            let width = min(fitW(session.title, font) + z(24), z(Self.chipMaxWidth))
+            let chip = ClickRow(bg: yellow.withAlphaComponent(0.14), radius: z(5))
+            chip.hoverColor = yellow.withAlphaComponent(0.24)
+            chip.frame = NSRect(x: 0, y: 0, width: width, height: height)
+            let dot = Dot(yellow, z(6))
+            dot.frame.origin = NSPoint(x: z(8), y: ((height - z(6)) / 2).rounded())
+            chip.addSubview(dot)
+            let title = label(session.title, font, t.txt)
+            title.sizeToFit()
+            title.frame = NSRect(x: z(18), y: ((height - title.frame.height) / 2).rounded(), width: width - z(24),
+                                 height: title.frame.height)
+            chip.addSubview(title)
+            chip.toolTip = "\(session.title) needs you — click to go there"
+            chip.onClick = { [weak self] in self?.onJump?(session.id) }
+            addSubview(chip)
+            return chip
+        }
+        needsLayout = true
+    }
+
+    /// The waiting sessions as a menu under `anchor` (the ▾ or the "+N"): every one of them, then
+    /// "Next Waiting Session" with its ⌃⌘J shortcut.
+    private func showNeedsYouMenu(from anchor: NSView) {
+        let waiting = state?.waiting ?? []
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let head = NSMenuItem(title: waiting.isEmpty ? "Nobody is waiting for you" : "Waiting for you",
+                              action: nil, keyEquivalent: "")
+        head.isEnabled = false
+        menu.addItem(head)
+        for session in waiting {
+            let item = NSMenuItem(title: session.title, action: #selector(pickWaiting(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = session.id
+            menu.addItem(item)
+        }
+        if !waiting.isEmpty {
+            menu.addItem(.separator())
+            let next = NSMenuItem(title: "Next Waiting Session", action: #selector(pickNextWaiting), keyEquivalent: "j")
+            next.keyEquivalentModifierMask = [.control, .command]
+            next.target = self
+            menu.addItem(next)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.maxY + z(4)), in: anchor)
+    }
+
+    @objc private func pickWaiting(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        onJump?(id)
+    }
+
+    @objc private func pickNextWaiting() { onJumpNext?() }
+
     // MARK: Layout
 
     private func width(of view: NSView, or fallback: CGFloat) -> CGFloat { widths[ObjectIdentifier(view)] ?? z(fallback) }
@@ -262,8 +367,9 @@ final class MissionBarView: FlippedView {
         return shown.reduce(denseButton.preferredWidth) { $0 + $1.preferredWidth + z(Self.buttonGap) }
     }
 
+    /// The filter pills plus the "Needs you" ▾ after them.
     private var filtersWidth: CGFloat {
-        filterPills.reduce(-z(Self.buttonGap)) { $0 + width(of: $1, or: 50) + z(Self.buttonGap) }
+        filterPills.reduce(width(of: needsYouMenu, or: 22)) { $0 + width(of: $1, or: 50) + z(Self.buttonGap) }
     }
 
     override func layout() {
@@ -271,6 +377,7 @@ final class MissionBarView: FlippedView {
         line.frame = NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1)
         let grid = state?.view == .grid
         let rightStart = layoutRight()
+        // The waiting chips are left out on purpose: they take what's left and never fold the presets.
         let full = z(Self.edge) + segmentWidth + z(Self.groupGap) + presetsWidth(compact: false) + z(Self.groupGap)
             + filtersWidth + z(Self.groupGap)
         let fold = grid && full > rightStart
@@ -280,14 +387,39 @@ final class MissionBarView: FlippedView {
         }
         presetButtons.forEach { $0.isHidden = !grid || compact }
         denseButton.isHidden = !grid
-        layoutLeft(grid: grid)
+        let leftEnd = layoutLeft(grid: grid)
+        layoutWaiting(from: leftEnd + z(Self.groupGap), to: rightStart - z(Self.groupGap))
+    }
+
+    /// The waiting chips that fit between `start` and `end`, in order, then "+N" for the rest
+    /// (`MissionAttentionPolicy` decides how many). Nothing here can move the left or right group.
+    private func layoutWaiting(from start: CGFloat, to end: CGFloat) {
+        let gap = z(Self.chipGap)
+        // Room for the widest "+N" it could need, so the count never outgrows its slot.
+        let moreWidth = fitW("+\(waitingChips.count)", MissionPill.Style.bar.font) + z(MissionPill.Style.bar.padding * 2)
+        let fit = MissionAttentionPolicy.chipsThatFit(widths: waitingChips.map { Double($0.frame.width) },
+                                                      available: Double(end - start), gap: Double(gap),
+                                                      moreWidth: Double(moreWidth))
+        var x = start
+        for (index, chip) in waitingChips.enumerated() {
+            chip.isHidden = index >= fit.shown
+            guard !chip.isHidden else { continue }
+            chip.frame.origin = NSPoint(x: x, y: centredY(chip.frame.height))
+            x += chip.frame.width + gap
+        }
+        moreChip.isHidden = !fit.showsMore
+        guard fit.showsMore else { return }
+        let width = moreChip.update(title: "+\(waitingChips.count - fit.shown)", active: false, theme: theme)
+        moreChip.tint(theme.swatch(.yellow))
+        moreChip.frame = NSRect(x: x, y: centredY(z(Self.pillHeight)), width: width, height: z(Self.pillHeight))
     }
 
     /// The vertical origin that centres `height` in the bar above its bottom line.
     private func centredY(_ height: CGFloat) -> CGFloat { ((bounds.height - 1 - height) / 2).rounded() }
 
-    /// Grid · Focus, then the presets (Grid only), then the filters, from the left edge.
-    private func layoutLeft(grid: Bool) {
+    /// Grid · Focus, then the presets (Grid only), then the filters and the "Needs you" ▾, from the left
+    /// edge. Returns where the left group ends (its rightmost x).
+    private func layoutLeft(grid: Bool) -> CGFloat {
         let h = z(Self.pillHeight), y = centredY(h)
         var x = z(Self.edge)
         segment.frame = NSRect(x: x, y: centredY(z(Self.segmentHeight)), width: segmentWidth, height: z(Self.segmentHeight))
@@ -309,6 +441,8 @@ final class MissionBarView: FlippedView {
             x += z(Self.groupGap) - z(Self.buttonGap)
         }
         for pill in filterPills { place(pill, width: width(of: pill, or: 50)) }
+        place(needsYouMenu, width: width(of: needsYouMenu, or: 22))
+        return needsYouMenu.frame.maxX
     }
 
     /// Options, the pager (or the drag's page chips) and the repo chip, from the right edge. Returns
@@ -525,52 +659,5 @@ final class MissionStatusView: FlippedView {
         let w = max(0, min(hints.frame.width, right - x))
         hints.frame = NSRect(x: right - w, y: ((bounds.height - hints.frame.height) / 2).rounded(), width: w,
                              height: hints.frame.height)
-    }
-}
-
-/// A strip that appears only while sessions need the user (they rang the bell): one chip per session,
-/// in any view (the demo's `.banner`). A click jumps to that session — flipping the page if it's
-/// elsewhere.
-final class MissionAttentionBanner: FlippedView {
-    var onFocus: ((UUID) -> Void)?
-    private var signature: [String] = []
-
-    func update(tiles attention: [MissionTile], theme t: Theme) {
-        let next = attention.map { "\($0.id)|\($0.title)" } + [t.key, "\(uiScale)", "\(bounds.width)"]
-        guard next != signature else { return }
-        signature = next
-        subviews.forEach { $0.removeFromSuperview() }
-        wantsLayer = true
-        let yellow = t.swatch(.yellow)
-        layer?.backgroundColor = yellow.withAlphaComponent(0.08).cgColor
-        let border = BoxView(bg: yellow.withAlphaComponent(0.22))
-        border.frame = NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1)
-        addSubview(border)
-        let midY = (bounds.height - 1) / 2
-        let head = trackedLabel("▲ NEEDS YOU", mono(10.5, .semibold), yellow, kern: z(0.63))
-        head.sizeToFit()
-        head.frame.origin = NSPoint(x: z(12), y: (midY - head.frame.height / 2).rounded())
-        addSubview(head)
-        var x = head.frame.maxX + z(12)
-        let chipH = z(20)
-        for tile in attention {
-            let font = mono(11, .medium)
-            // 8pt padding, a 6pt dot and a 6pt gap before the text; the label's own 2pt inset is in fitW.
-            let w = min(fitW(tile.title, font) + z(24), z(260))
-            guard x + w < bounds.width - z(8) else { break }
-            let chip = ClickRow(bg: yellow.withAlphaComponent(0.14), radius: z(5))
-            chip.hoverColor = yellow.withAlphaComponent(0.22)
-            chip.frame = NSRect(x: x, y: (midY - chipH / 2).rounded(), width: w, height: chipH)
-            let dot = Dot(yellow, z(6))
-            dot.frame.origin = NSPoint(x: z(8), y: (chipH - z(6)) / 2)
-            chip.addSubview(dot)
-            let l = label(tile.title, font, t.txt)
-            l.sizeToFit()
-            l.frame = NSRect(x: z(18), y: ((chipH - l.frame.height) / 2).rounded(), width: w - z(24), height: l.frame.height)
-            chip.addSubview(l)
-            if let id = UUID(uuidString: tile.id) { chip.onClick = { [weak self] in self?.onFocus?(id) } }
-            addSubview(chip)
-            x += w + z(12)
-        }
     }
 }
