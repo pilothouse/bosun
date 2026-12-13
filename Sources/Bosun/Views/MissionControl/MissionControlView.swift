@@ -91,7 +91,6 @@ final class MissionControlView: FlippedView {
     private weak var dropSlot: MissionEmptySlotView?
 
     private let bar = MissionBarView()
-    private let banner = MissionAttentionBanner()
     private let grid = MissionGridView()
     private let cards = MissionFocusCardsView()
     private let board = MissionBoardView()
@@ -104,7 +103,7 @@ final class MissionControlView: FlippedView {
         self.data = data
         super.init(frame: .zero)
         wantsLayer = true
-        [grid, cards, board, owners, banner, bar, status].forEach(addSubview)
+        [grid, cards, board, owners, bar, status].forEach(addSubview)
         wireRegions()
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -118,7 +117,8 @@ final class MissionControlView: FlippedView {
         bar.onPage = { [weak self] delta in self?.flipPage(delta) }
         bar.onClearRepo = { [weak self] in self?.setRepo(nil) }
         bar.onOptions = { [weak self] anchor in self?.showOptionsMenu(from: anchor) }
-        banner.onFocus = { [weak self] id in self?.jump(to: id) }
+        bar.onJump = { [weak self] id in self?.jump(to: id) }
+        bar.onJumpNext = { [weak self] in self?.jumpToNextWaiting() }
         cards.onFocus = { [weak self] id in self?.focusTile(id) }
         cards.onClose = { [weak self] id in self?.terminal.requestCloseLentPane(id, alwaysConfirm: true) }
         board.onSelect = { [weak self] item in self?.selectItem(item) }
@@ -180,6 +180,15 @@ final class MissionControlView: FlippedView {
         focusTile(visibleOrder[MissionTilePolicy.cycle(focus: current, delta: delta, count: visibleOrder.count)])
     }
 
+    /// ⌃⌘J (#135): focus the next session waiting for the user after the focused one, in tile order —
+    /// flipping the page or widening the filter/scope as needed. Does nothing while nobody waits.
+    func jumpToNextWaiting() {
+        let tiles = makeSnapshot().tiles
+        guard let next = MissionAttentionPolicy.nextWaiting(after: terminal.activePaneId?.uuidString, in: tiles),
+              let id = UUID(uuidString: next) else { return }
+        jump(to: id)
+    }
+
     /// Show the next / previous page: focus its first tile (the page follows focus). Stops at the ends.
     func flipPage(_ delta: Int) {
         guard store.missionView == .grid else { return }
@@ -219,7 +228,8 @@ final class MissionControlView: FlippedView {
         store.missionView = store.missionView.afterHeaderDoubleClick
     }
 
-    /// Jump to a session from the attention banner — widening the filter/scope first if it hides it.
+    /// Jump to a session (a waiting chip, the "Needs you" menu, ⌃⌘J, the Owners sidebar) — widening
+    /// the filter/scope first if it hides it.
     private func jump(to paneId: UUID) {
         if !visibleOrder.contains(paneId) {
             filter = .all
@@ -387,6 +397,14 @@ final class MissionControlView: FlippedView {
         }
     }
 
+    /// Every session waiting for the user, in tile order, for the bar's chips and "Needs you" menu —
+    /// including ones the filter, the repo scope or the page hides (a click jumps there anyway).
+    private static func waiting(_ tiles: [MissionTile]) -> [MissionBarView.Waiting] {
+        tiles.filter { $0.activity == .attention }.compactMap { tile in
+            UUID(uuidString: tile.id).map { MissionBarView.Waiting(id: $0, title: tile.title.isEmpty ? "session" : tile.title) }
+        }
+    }
+
     /// Show each new Owners refresh failure once in the status bar (the footer keeps a short note), and
     /// each blocker edit GitHub turned down (the panel's line keeps it too).
     private func flashOwnersFailure() {
@@ -411,11 +429,11 @@ final class MissionControlView: FlippedView {
         layer?.backgroundColor = t.win.cgColor
         let snap = makeSnapshot()
         let view = store.missionView
-        let barH = z(40), statusH = z(28), bannerH = z(32)
+        let barH = z(40), statusH = z(28)
         status.frame = NSRect(x: 0, y: bounds.height - statusH, width: bounds.width, height: statusH)
         var main = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - statusH))
 
-        // The Owners sidebar runs full height beside the bar, banner and tiles; the status bar spans both.
+        // The Owners sidebar runs full height beside the bar and tiles; the status bar spans both.
         let sessions = Self.ownersSessions(snap)
         let ownersOn = store.missionTracker == .list
         ownersBoard = ownersOn ? ownersModel.board(store: store, sessions: sessions) : nil
@@ -431,14 +449,6 @@ final class MissionControlView: FlippedView {
         bar.frame = NSRect(x: 0, y: 0, width: main.width, height: barH)
         var area = NSRect(x: 0, y: barH, width: main.width, height: max(0, main.height - barH))
 
-        let attention = snap.tiles.filter { $0.activity == .attention }
-        banner.isHidden = attention.isEmpty
-        if !attention.isEmpty {
-            banner.frame = NSRect(x: area.minX, y: area.minY, width: area.width, height: bannerH)
-            banner.update(tiles: attention, theme: t)
-            area.origin.y += bannerH
-            area.size.height -= bannerH
-        }
         let trackerStyle = store.missionTracker
         board.isHidden = trackerStyle != .board
         if trackerStyle == .board {
@@ -465,14 +475,15 @@ final class MissionControlView: FlippedView {
         let pageCount = MissionPagePolicy.pageCount(count: snap.visible.count, perPage: perPage)
         bar.update(MissionBarView.State(view: view, preset: store.missionLayout, resolved: resolvedPreset,
                                         filter: filter, counts: [counts.all, counts.working, counts.attention],
+                                        waiting: Self.waiting(snap.tiles),
                                         page: page, pageCount: pageCount, cramped: crampedPresets(),
                                         repoTitle: repoKey,
                                         themeKey: t.key, scale: uiScale), theme: t)
         let ownersCounts = ownersBoard.map(ownersModel.statusSuffix) ?? ""
         status.update(position: positionText(snap, page: page, pageCount: pageCount, hero: hero) + ownersCounts,
                       hints: view == .grid
-                          ? "⌃⌘←→ tile · ⌃⌘↑↓ page · ⌃⌘= − tiles · double-click header focus · ⌃⌘T owners · ⌃⌘M classic"
-                          : "⌃⌘←→ session · ⌃⌘1 / double-click header grid · ⌃⌘T owners · ⌃⌘M classic",
+                          ? "⌃⌘←→ tile · ⌃⌘↑↓ page · ⌃⌘J needs you · ⌃⌘= − tiles · double-click header focus · ⌃⌘T owners · ⌃⌘M classic"
+                          : "⌃⌘←→ session · ⌃⌘J needs you · ⌃⌘1 / double-click header grid · ⌃⌘T owners · ⌃⌘M classic",
                       theme: t)
         flashOwnersFailure()
         ensureKeyboardFocus()

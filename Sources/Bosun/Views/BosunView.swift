@@ -639,6 +639,7 @@ final class BosunView: NSView {
     }
     func cycleMissionFocus(_ delta: Int) { if isMissionControl { missionControl.cycleFocus(delta) } }
     func flipMissionPage(_ delta: Int) { if isMissionControl { missionControl.flipPage(delta) } }
+    func jumpToNextWaiting() { if isMissionControl { missionControl.jumpToNextWaiting() } }
     func stepMissionLayout(_ delta: Int) { if isMissionControl { missionControl.stepLayout(delta) } }
     /// ⌃⌘T ("Toggle Owners") and the titlebar's right icon in Mission Control: the Owners sidebar on or
     /// off. The board is picked from the options menu.
