@@ -171,6 +171,9 @@ for THEME in $THEMES; do
   rm -f "$BIN"
   cp "$SRC_BIN" "$BIN"
   PREFS='{"themeKey":"%s","workspaceLayout":"missionControl","missionMode":"grid","missionLayout":"2x2","missionTracker":"off"}'
+  # A clean domain per theme: step 4 shrinks the window, and its saved frame would leave the next theme
+  # too narrow for even one chip.
+  defaults delete "$DOMAIN" >/dev/null 2>&1 || true
   defaults write "$DOMAIN" bosun.preferences -data "$(printf "$PREFS" "$THEME" | xxd -p | tr -d '\n')"
 
   BOSUN_UI_TEST=1 "$BIN" >/dev/null 2>&1 &
