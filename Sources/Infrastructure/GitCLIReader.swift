@@ -2,6 +2,9 @@ import Application
 import Domain
 import Foundation
 
+// `Process` exists only on macOS; on iOS there is no local git to run.
+#if os(macOS)
+
 /// `GitWorkspaceReader` over the `git` CLI: `symbolic-ref` for the attached branch (fails on a
 /// detached HEAD) and `remote get-url origin` for the remote. The CLI understands worktrees, nested
 /// folders, and `insteadOf` rewrites, so nothing here parses `.git` by hand.
@@ -77,3 +80,4 @@ public actor GitCLIReader: GitWorkspaceReader {
         }
     }
 }
+#endif
