@@ -84,6 +84,23 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # The `BosunCore` library (Domain + Application + Infrastructure) also builds for iOS, so a
+  # phone client can reuse the connection model, iCloud sync and terminal-activity rules. This
+  # job keeps that promise: a macOS-only API leaking into an inner layer fails here, not in the
+  # client. A simulator build needs no signing. `-skipPackagePluginValidation` trusts the
+  # SwiftLint build-tool plugin non-interactively (xcodebuild otherwise asks).
+  ios-core:
+    name: BosunCore builds for iOS
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build BosunCore for the iOS Simulator
+        run: >-
+          xcodebuild -scheme BosunCore
+          -destination 'generic/platform=iOS Simulator'
+          -skipPackagePluginValidation
+          build
+
   # Build the full app and ship a ready-to-run Bosun.dmg as a workflow artifact, so a pre-v1
   # build can be downloaded and run on another Mac. Runs only AFTER `test` passes (needs: test),
   # and only on master pushes + manual dispatch — never on PRs (keeps PR CI fast and avoids the

@@ -9,9 +9,14 @@ import PackageDescription
 // Network, …) in the inner layers, and catching transitive skip-imports.
 let package = Package(
     name: "Bosun",
-    platforms: [.macOS(.v13)],
+    // iOS is declared for the `BosunCore` library only: a phone client reuses the connection model,
+    // iCloud sync and terminal-activity rules. The Bosun app target stays macOS-only (AppKit, libghostty).
+    platforms: [.macOS(.v13), .iOS(.v17)],
     products: [
         .executable(name: "Bosun", targets: ["Bosun"]),
+        // The three inner layers, for other Apple-platform clients. Domain/Application are pure
+        // Foundation; Infrastructure's one macOS-only adapter (`GitCLIReader`) is compiled out on iOS.
+        .library(name: "BosunCore", targets: ["Domain", "Application", "Infrastructure"]),
     ],
     dependencies: [
         // Dedicated plugins repo: avoids pulling SwiftLint's full dependency tree into the
