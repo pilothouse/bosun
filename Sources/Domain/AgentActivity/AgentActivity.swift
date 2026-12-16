@@ -17,18 +17,22 @@ public struct AgentActivity: Equatable, Sendable {
     /// Newest last.
     public private(set) var recentTools: [AgentToolCall]
     public private(set) var toolCalls: Int
+    /// True once part of the transcript was never read — a first read that started at the tail, or a gap
+    /// over the cap between polls — so `toolCalls` is a lower bound ("37+ tool calls").
+    public private(set) var countIsPartial: Bool
     public private(set) var contextTokens: Int?
 
     public static let none = AgentActivity(sessionId: nil, offset: -1, atLineStart: false,
-                                           recentTools: [], toolCalls: 0, contextTokens: nil)
+                                           recentTools: [], toolCalls: 0, countIsPartial: false, contextTokens: nil)
 
     init(sessionId: String?, offset: Int, atLineStart: Bool, recentTools: [AgentToolCall],
-         toolCalls: Int, contextTokens: Int?) {
+         toolCalls: Int, countIsPartial: Bool, contextTokens: Int?) {
         self.sessionId = sessionId
         self.offset = offset
         self.atLineStart = atLineStart
         self.recentTools = recentTools
         self.toolCalls = toolCalls
+        self.countIsPartial = countIsPartial
         self.contextTokens = contextTokens
     }
 
@@ -47,10 +51,13 @@ public struct AgentActivity: Equatable, Sendable {
         // stopped (a tail read, a new session, a skipped line) starts mid-line unless it starts the file.
         var lineStart = 0
         let resumes = chunk.start == next.offset && next.atLineStart
+        // Bytes before this chunk that no poll read: the count can only be a lower bound from here.
+        if chunk.start > max(next.offset, 0) { next.countIsPartial = true }
         if !resumes && chunk.start > 0 {
             guard let newline = bytes.firstIndex(of: 0x0A) else {
                 next.offset = full ? chunk.end : chunk.start
                 next.atLineStart = false
+                if full { next.countIsPartial = true }
                 return next
             }
             lineStart = newline + 1
@@ -59,6 +66,7 @@ public struct AgentActivity: Equatable, Sendable {
             let oversized = full && lineStart == 0
             next.offset = oversized ? chunk.end : chunk.start + lineStart
             next.atLineStart = !oversized
+            if oversized { next.countIsPartial = true }   // the skipped line may hold a tool call
             return next
         }
         for line in bytes[lineStart...lastNewline].split(separator: 0x0A) {
@@ -91,7 +99,8 @@ public struct AgentActivity: Equatable, Sendable {
         var lines = recentTools.reversed().map(Self.describe)
         var totals: [String] = []
         if let contextTokens { totals.append("context \(Self.compact(contextTokens)) tokens") }
-        totals.append(toolCalls == 1 ? "1 tool call" : "\(toolCalls) tool calls")
+        let count = countIsPartial ? "\(toolCalls)+" : "\(toolCalls)"
+        totals.append(toolCalls == 1 && !countIsPartial ? "1 tool call" : "\(count) tool calls")
         lines.append(totals.joined(separator: " · "))
         return lines.joined(separator: "\n")
     }

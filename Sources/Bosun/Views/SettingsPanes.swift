@@ -396,8 +396,9 @@ final class TerminalPane: SettingsPane, NSComboBoxDelegate {
         // What turning it on changes (#137): the ssh command line, and a read-only poll on the host.
         let claudeActivityNote = NSTextField(wrappingLabelWithString:
             "A tile shows the session's latest tool call; hover for recent calls and context size. "
-            + "SSH tabs opened from now on let Bosun read the host's Claude Code session files over "
-            + "the tab's own connection every few seconds. Nothing is installed on the host.")
+            + "Applies to tabs opened after turning it on. For SSH tabs, Bosun reads the host's "
+            + "Claude Code session files over the tab's own connection every few seconds; nothing "
+            + "is installed on the host.")
         claudeActivityNote.font = .systemFont(ofSize: 11)
         claudeActivityNote.textColor = .secondaryLabelColor
         claudeActivityNote.translatesAutoresizingMaskIntoConstraints = false

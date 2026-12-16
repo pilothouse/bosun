@@ -11,7 +11,9 @@ import Foundation
 ///
 /// Unlike `GitCLIReader.run`, stdout is drained while the process runs: a transcript chunk is up to
 /// 256 KB, and a child blocked on a full 64 KB pipe would never exit. A poll is killed after `timeout`
-/// because a mux client waits forever on a master whose link died but hasn't timed out yet.
+/// because a mux client waits forever on a master whose link died but hasn't timed out yet — and the
+/// call returns at that deadline even if a grandchild (a `tail` stuck on a dead mount) still holds the
+/// pipe open, so the caller's "one poll in flight" never sticks. The stranded read ends with it.
 public struct ProcessAgentTapRunner: AgentTapRunner {
     private let timeout: TimeInterval
 
@@ -34,16 +36,38 @@ public struct ProcessAgentTapRunner: AgentTapRunner {
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         try process.run()
-        let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
         return await withCheckedContinuation { continuation in
+            let once = ResumeOnce(continuation)
             DispatchQueue.global(qos: .utility).async {
                 let data = output.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
-                deadline.cancel()
-                continuation.resume(returning: data)
+                once.resume(data)
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                if process.isRunning { process.terminate() }
+                // Give the pipe a moment to close after the kill, then return whatever arrived: empty
+                // here, so `AgentTap.parse` rejects it as a failed poll.
+                DispatchQueue.global().asyncAfter(deadline: .now() + 1) { once.resume(Data()) }
             }
         }
+    }
+}
+
+/// Resumes a continuation the first time only: the read finishing and the deadline race.
+private final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Data, Never>?
+
+    init(_ continuation: CheckedContinuation<Data, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(_ data: Data) {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(returning: data)
     }
 }
 #endif

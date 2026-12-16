@@ -54,11 +54,13 @@ public struct AgentTapPoll: Equatable, Sendable {
 /// Claude Code process started in a given pane and prints its transcript since the last offset.
 ///
 /// How a pane is found: every pane's environment carries `LC_BOSUN_PANE=<pane id>`, inherited by
-/// whatever runs in it. Claude Code registers each running process in
-/// `$CLAUDE_CONFIG_DIR/sessions/<pid>.json` (sessionId, cwd, …), so the script walks those files
-/// newest first and keeps the first whose process environment has the tag (`/proc/<pid>/environ` on
-/// Linux, `ps -E` on macOS). The transcript is `projects/*/<sessionId>.jsonl`. Both are Claude Code's
-/// internal files, not an API: everything that knows their shape lives here and in `ClaudeTranscript`.
+/// whatever runs in it. The script lists the tagged processes in one pass (one `grep` over
+/// `/proc/*/environ` on Linux, one `ps -E -A` on macOS), then keeps those Claude Code registered as
+/// `<config>/sessions/<pid>.json` (sessionId, cwd, …) — newest wins. `<config>` is
+/// `$CLAUDE_CONFIG_DIR` or `~/.claude`, and failing those the `CLAUDE_CONFIG_DIR` in the tagged
+/// process's own environment (a remote poll doesn't run the user's rc files). The transcript is
+/// `<config>/projects/*/<sessionId>.jsonl`. Both are Claude Code's internal files, not an API:
+/// everything that knows their shape lives here and in `ClaudeTranscript`.
 ///
 /// The script goes in on stdin (`sh -s`), so it needs no quoting or encoding and runs the same under
 /// any remote login shell. It writes nothing and leaves no process behind.
@@ -188,26 +190,48 @@ public enum AgentTap {
     /// `chunk <start> <end>` + exactly `end - start` transcript bytes + a newline, then `BOSUN-TAP END`.
     public static let script = """
     tag="\(paneTagVariable)=$1"; want="$2"; offset="$3"; cap=\(chunkCap)
-    dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-    tagged_session() {
-      ls -t "$dir/sessions" 2>/dev/null | while IFS= read -r f; do
-        case "$f" in (*.json) ;; (*) continue ;; esac
-        pid="${f%.json}"
-        case "$pid" in (''|*[!0-9]*) continue ;; esac
-        if [ -r "/proc/$pid/environ" ]; then
-          tr '\\000' '\\n' < "/proc/$pid/environ" | grep -qxF "$tag" || continue
-        else
-          ps -E -p "$pid" -o command= 2>/dev/null | tr ' ' '\\n' | grep -qxF "$tag" || continue
-        fi
-        echo "$f"; break
-      done
-    }
     echo "BOSUN-TAP 1"
-    name=$(tagged_session)
-    if [ -z "$name" ]; then echo "session -"; echo "BOSUN-TAP END"; exit 0; fi
-    file="$dir/sessions/$name"
-    printf 'session %s\\n' "$(tr -d '\\n' < "$file" | head -c 65536)"
-    sid=$(sed -n 's/.*"sessionId" *: *"\\([A-Za-z0-9-]*\\)".*/\\1/p' "$file" | head -n 1)
+    # Every process carrying the pane's tag, in one pass: the pane's shell, Claude, Claude's children.
+    tagged_pids() {
+      if [ -r /proc/self/environ ]; then
+        grep -l -F "$tag" /proc/[0-9]*/environ 2>/dev/null | sed 's|^/proc/||; s|/environ$||'
+      else
+        ps -E -ww -A -o pid=,command= 2>/dev/null | awk -v t="$tag" '{ for (i = 2; i <= NF; i++) if ($i == t) { print $1; break } }'
+      fi
+    }
+    # CLAUDE_CONFIG_DIR as set in a process's own environment, if it is.
+    config_dir_of() {
+      if [ -r "/proc/$1/environ" ]; then
+        tr '\\000' '\\n' < "/proc/$1/environ" | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -n 1
+      else
+        ps -E -ww -p "$1" -o command= 2>/dev/null | tr ' ' '\\n' | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -n 1
+      fi
+    }
+    # Of the tagged processes, the ones Claude Code registered (<config>/sessions/<pid>.json); newest wins.
+    pids=$(tagged_pids)
+    best=""
+    for pid in $pids; do
+      for d in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME/.claude"; do
+        f="$d/sessions/$pid.json"
+        if [ -f "$f" ]; then
+          if [ -z "$best" ] || [ "$f" -nt "$best" ]; then best="$f"; fi
+          break
+        fi
+      done
+    done
+    if [ -z "$best" ]; then
+      for pid in $pids; do
+        d=$(config_dir_of "$pid")
+        f="$d/sessions/$pid.json"
+        if [ -n "$d" ] && [ -f "$f" ]; then
+          if [ -z "$best" ] || [ "$f" -nt "$best" ]; then best="$f"; fi
+        fi
+      done
+    fi
+    if [ -z "$best" ]; then echo "session -"; echo "BOSUN-TAP END"; exit 0; fi
+    dir="${best%/sessions/*}"
+    printf 'session %s\\n' "$(tr -d '\\n' < "$best" | head -c 65536)"
+    sid=$(sed -n 's/.*"sessionId" *: *"\\([A-Za-z0-9-]*\\)".*/\\1/p' "$best" | head -n 1)
     t=""
     [ -n "$sid" ] && t=$(ls -t "$dir"/projects/*/"$sid.jsonl" 2>/dev/null | head -n 1)
     if [ -n "$t" ] && [ -f "$t" ]; then

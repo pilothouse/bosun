@@ -25,11 +25,13 @@ final class ProcessAgentTapRunnerTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    /// Start a long `sleep` carrying `LC_BOSUN_PANE=<tag>` and register it as a Claude session.
+    /// Start a long `sleep` carrying `LC_BOSUN_PANE=<tag>` (plus `extraEnvironment`) and register it as a
+    /// Claude session under `configDir` (default: the scratch config the poll is pointed at).
     ///
     /// The stand-in is an ad-hoc re-signed copy of `/bin/sleep`: macOS hides the environment of Apple
     /// platform binaries from `ps -E`, while a third-party binary like Claude Code's shows it.
-    private func startClaude(tag: UUID, session: String) throws {
+    private func startClaude(tag: UUID, session: String, configDir: URL? = nil,
+                             extraEnvironment: [String: String] = [:]) throws {
         let standIn = root.appendingPathComponent("claude-standin")
         try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: standIn.path)
         let sign = Process()
@@ -41,10 +43,10 @@ final class ProcessAgentTapRunnerTests: XCTestCase {
         let sleep = Process()
         sleep.executableURL = standIn
         sleep.arguments = ["30"]
-        sleep.environment = [AgentTap.paneTagVariable: AgentTap.paneTagValue(tag)]
+        sleep.environment = [AgentTap.paneTagVariable: AgentTap.paneTagValue(tag)].merging(extraEnvironment) { $1 }
         try sleep.run()
         tagged = sleep
-        let file = config.appendingPathComponent("sessions/\(sleep.processIdentifier).json")
+        let file = (configDir ?? config).appendingPathComponent("sessions/\(sleep.processIdentifier).json")
         try Data(#"{"pid":\#(sleep.processIdentifier),"sessionId":"\#(session)","cwd":"/w","status":"busy"}"#.utf8)
             .write(to: file)
     }
@@ -53,10 +55,13 @@ final class ProcessAgentTapRunnerTests: XCTestCase {
         try Data(text.utf8).write(to: config.appendingPathComponent("projects/-w/\(session).jsonl"))
     }
 
-    private func poll(pane: UUID, sessionId: String? = nil, offset: Int = -1) async throws -> AgentTapPoll? {
+    private func poll(pane: UUID, sessionId: String? = nil, offset: Int = -1,
+                      pollerConfigDir: String? = nil) async throws -> AgentTapPoll? {
         let base = AgentTap.invocation(target: .local, pane: pane, sessionId: sessionId, offset: offset)
         let run = AgentTapInvocation(executable: base.executable, arguments: base.arguments,
-                                     environment: ["CLAUDE_CONFIG_DIR": config.path], stdin: base.stdin)
+                                     environment: ["CLAUDE_CONFIG_DIR": pollerConfigDir ?? config.path,
+                                                   "HOME": root.path],
+                                     stdin: base.stdin)
         return AgentTap.parse(try await ProcessAgentTapRunner().run(run))
     }
 
@@ -93,6 +98,22 @@ final class ProcessAgentTapRunnerTests: XCTestCase {
         let result = try await poll(pane: pane)
         XCTAssertEqual(result?.chunk?.end, big.utf8.count)
         XCTAssertEqual(result?.chunk?.bytes.count, AgentTap.chunkCap)
+    }
+
+    /// A remote poll doesn't run the user's rc files, so a `CLAUDE_CONFIG_DIR` set there is only visible
+    /// in the Claude process's own environment.
+    func testFindsASessionUnderTheConfigDirSetOnlyInClaudesEnvironment() async throws {
+        let custom = root.appendingPathComponent("custom-claude")
+        try FileManager.default.createDirectory(at: custom.appendingPathComponent("sessions"),
+                                                withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: custom.appendingPathComponent("projects/-w"),
+                                                withIntermediateDirectories: true)
+        try startClaude(tag: pane, session: "sess-c", configDir: custom,
+                        extraEnvironment: ["CLAUDE_CONFIG_DIR": custom.path])
+        try Data(line.utf8).write(to: custom.appendingPathComponent("projects/-w/sess-c.jsonl"))
+        let result = try await poll(pane: pane, pollerConfigDir: root.appendingPathComponent("unset").path)
+        XCTAssertEqual(result?.sessionId, "sess-c")
+        XCTAssertEqual(result?.chunk?.bytes.count, line.utf8.count)
     }
 
     func testSessionWithoutTranscriptYet() async throws {

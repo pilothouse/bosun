@@ -96,6 +96,27 @@ final class AgentActivityTests: XCTestCase {
         XCTAssertEqual(activity.tooltip, "Edit b.swift\nRead a.swift\ncontext 84k tokens · 2 tool calls")
     }
 
+    func testATailReadMakesTheCountALowerBound() {
+        let text = "ial\"}\n" + tool("Read", "a.swift") + tool("Edit", "b.swift")
+        let activity = AgentActivity.none.applying(poll("s", start: 9000, text))
+        XCTAssertTrue(activity.countIsPartial)
+        XCTAssertEqual(activity.tooltip, "Edit b.swift\nRead a.swift\n2+ tool calls")
+    }
+
+    func testReadsResumedFromTheFileStartKeepAnExactCount() {
+        let first = AgentActivity.none.applying(poll("s", start: 0, tool("Read", "a.swift")))
+        let second = first.applying(poll("s", start: first.offset, tool("Edit", "b.swift")))
+        XCTAssertFalse(second.countIsPartial)
+        XCTAssertEqual(second.tooltip, "Edit b.swift\nRead a.swift\n2 tool calls")
+    }
+
+    func testAGapBetweenPollsMakesTheCountALowerBound() {
+        let first = AgentActivity.none.applying(poll("s", start: 0, tool("Read", "a.swift")))
+        let later = first.applying(poll("s", start: first.offset + 500_000, "x\"}\n" + tool("Edit", "b.swift")))
+        XCTAssertTrue(later.countIsPartial)
+        XCTAssertEqual(later.toolCalls, 2)
+    }
+
     func testCompactTokenCounts() {
         XCTAssertEqual(AgentActivity.compact(950), "950")
         XCTAssertEqual(AgentActivity.compact(84_312), "84k")
