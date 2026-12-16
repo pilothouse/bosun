@@ -305,3 +305,11 @@ public enum GitHubAPIError: Error, Sendable, Equatable {
     /// message tells the user exactly what to grant. The value is that message.
     case graphQL(String)
 }
+
+/// Runs one agent-tap poll (#137) — a local `sh` or an `ssh` riding a pane's control socket, exactly as
+/// `AgentTap.invocation` describes it — and returns everything it printed. Throws only when the process
+/// can't be started; a poll that fails or is killed returns its partial output, which `AgentTap.parse`
+/// rejects. The adapter must bound each run with a timeout: a stalled ssh master would hang a poll.
+public protocol AgentTapRunner: Sendable {
+    func run(_ invocation: AgentTapInvocation) async throws -> Data
+}

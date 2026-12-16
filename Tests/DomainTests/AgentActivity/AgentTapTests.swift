@@ -70,17 +70,20 @@ final class AgentTapTests: XCTestCase {
         XCTAssertEqual(run.arguments.last, "/bin/sh -s -- \(pane.uuidString) - 10")
     }
 
-    func testScriptIsValidPosixSh() throws {
-        let sh = Process()
-        sh.executableURL = URL(fileURLWithPath: "/bin/sh")
-        sh.arguments = ["-n"]
-        let input = Pipe()
-        sh.standardInput = input
-        try sh.run()
-        input.fileHandleForWriting.write(Data(AgentTap.script.utf8))
-        try input.fileHandleForWriting.close()
-        sh.waitUntilExit()
-        XCTAssertEqual(sh.terminationStatus, 0)
+    /// macOS `/bin/sh` is bash 3.2 (it misparses `case … )` inside `$( … )`); Debian and Ubuntu's is dash.
+    func testScriptParsesUnderBashAndDash() throws {
+        for shell in ["/bin/sh", "/bin/dash"] where FileManager.default.isExecutableFile(atPath: shell) {
+            let sh = Process()
+            sh.executableURL = URL(fileURLWithPath: shell)
+            sh.arguments = ["-n"]
+            let input = Pipe()
+            sh.standardInput = input
+            try sh.run()
+            input.fileHandleForWriting.write(Data(AgentTap.script.utf8))
+            try input.fileHandleForWriting.close()
+            sh.waitUntilExit()
+            XCTAssertEqual(sh.terminationStatus, 0, shell)
+        }
     }
 
     // MARK: Parse
