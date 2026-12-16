@@ -66,6 +66,13 @@ final class TerminalSession {
     /// The issue/PR this pane's git branch links to (`SessionBranchLinker`), shown on its Mission
     /// Control tile unless the user pinned another. Ephemeral, not persisted.
     var branchLink: BranchLink?
+    /// How the agent-tap poller reaches this pane's Claude Code session (#137): `.local`, or `.ssh` through
+    /// the control socket this pane's ssh serves. Nil when the pane was opened without the pane tag
+    /// (Claude Code activity off at launch) — there is nothing to find, so it isn't polled.
+    var agentTapTarget: AgentTapTarget?
+    /// What the pane's Claude Code session is doing, as `AgentActivityMonitor` last read it (#137).
+    /// Ephemeral, not persisted; kept across a reconnect.
+    var agentActivity: AgentActivity = .none
 
     init(id: UUID = UUID(), view: NSView, title: String, dot: NSColor, origin: TabOrigin, lockTitle: Bool = false) {
         self.id = id
@@ -492,12 +499,20 @@ final class TerminalContainerView: FlippedView {
         // way: the shim is shipped inside the `ssh` command itself (see `SSHCommand.command`, #96).
         var env: [(String, String)] = []
         var exitStatusFile: URL?
+        var tapTarget: AgentTapTarget?
         switch conn.kind {
         case let .ssh(host, port, user):
             let dial = route ?? ConnectionRoute(host: host, via: .direct, hostKeyName: host)
+            // Claude Code activity (#137): tag the pane and give its ssh a control socket of its own.
+            let controlPath = store.claudeActivity ? Self.prepareControlPath(forPane: id) : nil
+            if let controlPath {
+                env.append(Self.paneTag(id))
+                tapTarget = .ssh(controlPath: controlPath)
+            }
             let ssh = SSHCommand.command(host: dial.host, port: port, user: user, custom: conn.customCommand,
                                          busyShim: BusyShellIntegration.remoteShim(enabled: store.terminalBusySpinner),
-                                         keepAlive: store.autoReconnect, hostKeyAlias: dial.hostKeyAlias)
+                                         keepAlive: store.autoReconnect, hostKeyAlias: dial.hostKeyAlias,
+                                         controlPath: controlPath)
             if store.autoReconnect {
                 // ghostty runs commands under login(1), which hides ssh's exit status; the wrapper
                 // writes it to a per-pane file instead (#109).
@@ -514,6 +529,10 @@ final class TerminalContainerView: FlippedView {
             command = nil
             workingDirectory = (path as NSString).expandingTildeInPath
             env = BusyShellIntegration.envVars(enabled: store.terminalBusySpinner, isLocalShell: true)
+            if store.claudeActivity {
+                env.append(Self.paneTag(id))
+                tapTarget = .local
+            }
         }
         let surface = GhosttySurfaceView(app: app, command: command,
                                          workingDirectory: workingDirectory, env: env)
@@ -524,8 +543,43 @@ final class TerminalContainerView: FlippedView {
         // surface gets its tinted background right away (#102).
         session.tint = conn.color
         session.exitStatusFile = exitStatusFile
+        session.agentTapTarget = tapTarget
         pushTintedConfigs(to: [session])
         return session
+    }
+
+    /// The environment pair that tags a pane for the agent-tap poller (#137); whatever runs in the pane
+    /// inherits it, and an SSH pane forwards it to the host with `SendEnv`.
+    private static func paneTag(_ id: UUID) -> (String, String) {
+        (AgentTap.paneTagVariable, AgentTap.paneTagValue(id))
+    }
+
+    /// Where SSH panes' control sockets live (#137): a private folder under Application Support, not
+    /// `$TMPDIR`, which macOS sweeps of files older than three days — a long-lived tab would lose its socket.
+    private static let controlSocketDirectory = FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("bosun", isDirectory: true)
+        .appendingPathComponent("ssh", isDirectory: true)
+
+    /// The pane's control socket path, ready for a new ssh to listen on: the folder exists (0700) and no
+    /// stale socket from a killed ssh blocks it (ssh would quietly skip sharing). Nil when the path would
+    /// be too long for ssh (`AgentTap.controlPath`) or the folder can't be made — the pane then opens
+    /// exactly as it would with the setting off.
+    private static func prepareControlPath(forPane id: UUID) -> String? {
+        let directory = controlSocketDirectory
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+        } catch {
+            Log.ghostty.error("claude activity: can't create \(directory.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+        guard let path = AgentTap.controlPath(directory: directory.path, pane: id) else {
+            Log.ghostty.notice("claude activity: control path too long under \(directory.path, privacy: .public); SSH pane opens without it")
+            return nil
+        }
+        try? FileManager.default.removeItem(atPath: path)
+        return path
     }
 
     /// The environment variable naming the file a connection pane's wrapper writes ssh's status to.
@@ -560,11 +614,14 @@ final class TerminalContainerView: FlippedView {
             return TerminalSession(view: TerminalUnavailableView(stage: .application),
                                    title: "terminal", dot: Status.red, origin: .local)
         }
-        let surface = GhosttySurfaceView(
-            app: app,
-            env: BusyShellIntegration.envVars(enabled: store.terminalBusySpinner, isLocalShell: true))
-        return wire(TerminalSession(view: surface, title: "zsh", dot: Status.green, origin: .local),
-                    surface: surface)
+        let id = UUID()
+        var env = BusyShellIntegration.envVars(enabled: store.terminalBusySpinner, isLocalShell: true)
+        if store.claudeActivity { env.append(Self.paneTag(id)) }   // #137
+        let surface = GhosttySurfaceView(app: app, env: env)
+        let session = wire(TerminalSession(id: id, view: surface, title: "zsh", dot: Status.green, origin: .local),
+                           surface: surface)
+        session.agentTapTarget = store.claudeActivity ? .local : nil
+        return session
     }
 
     /// Hook a surface's lifecycle/native-action callbacks back to this dock, keyed by session id.
@@ -635,6 +692,14 @@ final class TerminalContainerView: FlippedView {
         guard let session = views[id], session.branchLink != link else { return }
         session.branchLink = link
         onSessionsChanged?()
+    }
+
+    /// Set a pane's Claude Code activity (#137); Mission Control repaints only when what it shows changed.
+    func setAgentActivity(_ activity: AgentActivity, forPane id: UUID) {
+        guard let session = views[id], session.agentActivity != activity else { return }
+        let shownBefore = (session.agentActivity.label, session.agentActivity.tooltip)
+        session.agentActivity = activity
+        if shownBefore != (activity.label, activity.tooltip) { onSessionsChanged?() }
     }
 
     /// Drop every pane's branch link (sign-out).
@@ -876,6 +941,7 @@ final class TerminalContainerView: FlippedView {
         }
         state.attempt += 1
         fresh.title = old.title
+        fresh.agentActivity = old.agentActivity
         fresh.isReconnecting = true
         fresh.dot = Status.yellow
         let wasFocused = focusedPaneId == id
@@ -1085,6 +1151,8 @@ final class TerminalContainerView: FlippedView {
     private func freePane(_ paneId: UUID) {
         endReconnect(paneId)
         if let file = views[paneId]?.exitStatusFile { try? FileManager.default.removeItem(at: file) }
+        // A killed ssh leaves its control socket behind (#137).
+        if case let .ssh(controlPath)? = views[paneId]?.agentTapTarget { try? FileManager.default.removeItem(atPath: controlPath) }
         views[paneId]?.view.removeFromSuperview()   // drops the last strong ref → deinit frees the surface
         views[paneId] = nil
         paneToTab[paneId] = nil

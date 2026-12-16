@@ -192,7 +192,7 @@ final class BosunView: NSView {
 
     init(store: Store, ghostty: GhosttyApp, connections: ConnectionServices,
          auth: GitHubAuthController, data: GitHubDataController, branchLinker: SessionBranchLinker?,
-         owners: OwnersController?) {
+         owners: OwnersController?, agentActivity: AgentActivityMonitor?) {
         self.store = store
         self.ghostty = ghostty
         self.connections = connections
@@ -283,6 +283,7 @@ final class BosunView: NSView {
         center.terminal.onSessionsChanged = { [weak self] in self?.missionControl.needsLayout = true }
         // Branch links (Mission Control): the linker re-checks a pane whenever it settles.
         branchLinker?.terminals = center.terminal
+        agentActivity?.terminals = center.terminal   // Claude Code activity in tiles (#137)
         center.terminal.onPaneSettled = { [weak branchLinker] id in branchLinker?.paneSettled(id) }
 
         store.observe { [weak self] in self?.onChange() }

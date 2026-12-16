@@ -13,6 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var refreshScheduler: GitHubRefreshScheduler!
     /// Links Mission Control tiles to their issue/PR by git branch. Nil outside `.normal` mode.
     private var branchLinker: SessionBranchLinker?
+    /// Polls each pane's Claude Code session for Mission Control tiles (#137). Nil in perf mode.
+    private var agentActivity: AgentActivityMonitor?
     /// Loads the Mission Control Owners sidebar while it shows. Nil in perf mode.
     private var ownersController: OwnersController?
     private var store: Store?
@@ -59,6 +61,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.dataController = data
         let branchLinker = githubServices.branchLink.map { SessionBranchLinker(resolve: $0, store: store) }
         self.branchLinker = branchLinker
+        let agentActivity = CompositionRoot.makePollAgentActivity().map { AgentActivityMonitor(poll: $0, store: store) }
+        self.agentActivity = agentActivity
         let owners = githubServices.owners.map {
             OwnersController(load: $0, blockers: githubServices.blockers, store: store)
         }
@@ -79,11 +83,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.refreshScheduler = scheduler
         store.observe { [weak scheduler] in scheduler?.sync() }
         let root = BosunView(store: store, ghostty: ghostty, connections: services,
-                                 auth: auth, data: data, branchLinker: branchLinker, owners: owners)
+                                 auth: auth, data: data, branchLinker: branchLinker, owners: owners,
+                                 agentActivity: agentActivity)
         self.root = root
         // Same idempotent pattern as the scheduler: re-checks every pane once when linking turns on
         // (signed in and in Mission Control). Registered after BosunView so the dock is attached.
         store.observe { [weak branchLinker] in branchLinker?.sync() }
+        // Claude Code activity (#137): polls while the setting is on and Mission Control shows.
+        store.observe { [weak agentActivity] in agentActivity?.sync() }
+        agentActivity?.sync()
         // The Owners sidebar loads when it appears and ticks while it shows (same idempotent sync).
         store.observe { [weak owners] in owners?.sync() }
 

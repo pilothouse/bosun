@@ -240,6 +240,8 @@ final class Store {
     /// Whether a connection pane whose link drops reconnects in place instead of ending (#109). Global,
     /// persisted; the dock reads it through `ConnectionExitPolicy`. On by default.
     var autoReconnect = true { didSet { if oldValue != autoReconnect { changed() } } }
+    /// Mission Control tiles show each Claude Code session's activity (#137); see `Preferences.claudeActivity`.
+    var claudeActivity = false { didSet { if oldValue != claudeActivity { changed() } } }
 
     /// Whether a busy console tab swaps its status dot for a spinner (#93). Global, persisted; the
     /// dock gates the swap on it in `tabView` after `TerminalBusyPolicy` flips the session's `isBusy`.
@@ -553,6 +555,7 @@ final class Store {
             uiZoomPercent: uiZoom.percent,
             terminalBellBadge: terminalBellBadge,
             autoReconnect: autoReconnect,
+            claudeActivity: claudeActivity,
             terminalBusySpinner: terminalBusySpinner,
             terminalFocusRing: terminalFocusRing,
             terminalDimUnfocused: terminalDimUnfocused,
@@ -624,6 +627,7 @@ final class Store {
         missionHighlightAttention = p.missionHighlightAttention
         terminalBellBadge = p.terminalBellBadge
         autoReconnect = p.autoReconnect
+        claudeActivity = p.claudeActivity
         terminalBusySpinner = p.terminalBusySpinner
         terminalFocusRing = p.terminalFocusRing
         terminalDimUnfocused = p.terminalDimUnfocused

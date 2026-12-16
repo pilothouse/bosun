@@ -199,6 +199,26 @@ final class PreferencesTests: XCTestCase {
         XCTAssertTrue(decoded.autoReconnect)
     }
 
+    func testClaudeActivityDefaultsToOff() {
+        XCTAssertFalse(Preferences.default.claudeActivity,
+                       "it changes the ssh command line and polls the host, so it is opt-in (#137)")
+    }
+
+    func testClaudeActivityRoundTripsThroughCodable() throws {
+        let original = Preferences(claudeActivity: true)
+
+        let decoded = try JSONDecoder().decode(Preferences.self, from: try JSONEncoder().encode(original))
+
+        XCTAssertTrue(decoded.claudeActivity)
+        XCTAssertEqual(decoded, original)
+    }
+
+    func testDecodingPayloadWithoutClaudeActivityFallsBackToOff() throws {
+        let decoded = try JSONDecoder().decode(Preferences.self, from: Data(#"{"themeKey":"carbon"}"#.utf8))
+
+        XCTAssertFalse(decoded.claudeActivity)
+    }
+
     func testMissionHighlightAttentionDefaultsToOff() {
         XCTAssertFalse(Preferences.default.missionHighlightAttention, "the needs-you tile highlight is opt-in (#112)")
     }

@@ -617,7 +617,9 @@ final class MissionControlView: FlippedView {
                 treatment: MissionHighlightPolicy.treatment(activity: domain.activity, focused: id == focusedPane,
                                                             enabled: snap.highlightActivity,
                                                             highlightAttention: snap.highlightAttention),
-                reconnecting: snap.panes.first { $0.id == id }?.isReconnecting ?? false),
+                reconnecting: snap.panes.first { $0.id == id }?.isReconnecting ?? false,
+                agentLabel: snap.panes.first { $0.id == id }?.agentActivity.label,
+                agentTooltip: snap.panes.first { $0.id == id }?.agentActivity.tooltip),
                 geometry: metrics, theme: t)
             // Grouping decides the order while it's on, so a reorder drag would appear to do nothing.
             tile.dragEnabled = hero == nil && !store.missionGroupByRepo
