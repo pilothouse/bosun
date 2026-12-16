@@ -417,6 +417,7 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
         case .emptyHost: return "Host is required"
         case .invalidPort: return "Port must be 1–65535"
         case .emptyPath: return "Folder path is required"
+        case .emptyTailscaleHost: return "Tailscale address is empty"
         }
     }
 

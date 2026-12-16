@@ -44,6 +44,13 @@ public protocol ConnectionStore: Sendable {
     func reorderFolders(_ orderedIDs: [UUID]) async throws
 }
 
+/// Network seam for picking a connection's route: does `host` accept a TCP connection on `port`
+/// within `timeout` seconds? Never throws — every failure (refused, no route, unresolvable name,
+/// timeout) is simply "no". The concrete adapter (Network.framework) lives in Infrastructure.
+public protocol ReachabilityProbe: Sendable {
+    func answers(host: String, port: Int, timeout: TimeInterval) async -> Bool
+}
+
 /// Persistence seam for UI preferences. The App layer loads once at launch and saves a
 /// snapshot whenever a tracked field changes; a concrete adapter (UserDefaults) lives in
 /// Infrastructure and is wired in `CompositionRoot`. Deliberately non-throwing: a failed

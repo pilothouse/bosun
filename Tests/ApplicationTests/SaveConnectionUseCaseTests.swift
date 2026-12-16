@@ -131,4 +131,41 @@ final class SaveConnectionUseCaseTests: XCTestCase {
         let afterClear = await store.connections
         XCTAssertNil(afterClear.first?.color)
     }
+
+    func testTailscaleAddressIsSavedTrimmed() async throws {
+        let store = FakeConnectionStore()
+        let save = SaveConnectionUseCase(store: store)
+        var draft = ConnectionDraft(id: nil, name: "studio", kind: .ssh(host: "192.168.1.20", port: 22, user: nil))
+        draft.tailscaleHost = "  studio.tail1234.ts.net "
+
+        _ = try await save(draft)
+
+        let stored = await store.connections
+        XCTAssertEqual(stored.first?.tailscaleHost, "studio.tail1234.ts.net")
+    }
+
+    func testUntickedTailscaleAddressSavesNone() async throws {
+        let existing = Connection(id: UUID(), name: "studio", kind: .ssh(host: "192.168.1.20", port: 22, user: nil),
+                                  tailscaleHost: "studio.tail1234.ts.net")
+        let store = FakeConnectionStore(seed: [existing])
+        let save = SaveConnectionUseCase(store: store)
+
+        _ = try await save(ConnectionDraft(id: existing.id, name: "studio",
+                                           kind: .ssh(host: "192.168.1.20", port: 22, user: nil)))
+
+        let stored = await store.connections
+        XCTAssertNil(stored.first?.tailscaleHost)
+    }
+
+    func testFolderConnectionNeverKeepsATailscaleAddress() async throws {
+        let store = FakeConnectionStore()
+        let save = SaveConnectionUseCase(store: store)
+        var draft = ConnectionDraft(id: nil, name: "api", kind: .localFolder(path: "~/dev/api"))
+        draft.tailscaleHost = "studio.tail1234.ts.net"
+
+        _ = try await save(draft)
+
+        let stored = await store.connections
+        XCTAssertNil(stored.first?.tailscaleHost)
+    }
 }
