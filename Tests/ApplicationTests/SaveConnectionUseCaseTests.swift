@@ -157,6 +157,21 @@ final class SaveConnectionUseCaseTests: XCTestCase {
         XCTAssertNil(stored.first?.tailscaleHost)
     }
 
+    /// A draft made from an existing connection (the rail's favorite star does this) must save it back
+    /// unchanged apart from what the caller changed — a field it forgot would be erased and synced.
+    func testDraftFromAConnectionSavesEveryFieldBack() async throws {
+        let existing = Connection(id: UUID(), name: "studio", kind: .ssh(host: "192.168.1.20", port: 2222, user: "ops"),
+                                  isFavorite: true, customCommand: "tmux new -A -s dev", folderId: UUID(),
+                                  color: .teal, tailscaleHost: "studio.tail1234.ts.net")
+        let store = FakeConnectionStore(seed: [existing])
+        let save = SaveConnectionUseCase(store: store)
+
+        _ = try await save(ConnectionDraft(existing))
+
+        let stored = await store.connections
+        XCTAssertEqual(stored, [existing])
+    }
+
     func testFolderConnectionNeverKeepsATailscaleAddress() async throws {
         let store = FakeConnectionStore()
         let save = SaveConnectionUseCase(store: store)

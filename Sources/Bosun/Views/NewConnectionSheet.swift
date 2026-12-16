@@ -464,6 +464,7 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
         case .invalidPort: return "Port must be 1–65535"
         case .emptyPath: return "Folder path is required"
         case .emptyTailscaleHost: return "Tailscale address is empty"
+        case .invalidTailscaleHost: return "Tailscale address can't start with “-”"
         }
     }
 
@@ -480,7 +481,7 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
             case let .invalid(found):
                 errors = found
                 // The rebuild drops keyboard focus; put it back where the missing address goes.
-                focusTailscale = found.contains(.emptyTailscaleHost)
+                focusTailscale = found.contains(.emptyTailscaleHost) || found.contains(.invalidTailscaleHost)
                 needsLayout = true
             }
         }
@@ -515,7 +516,7 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
         syncFromFields()
         tailscaleOn.toggle()
         focusTailscale = tailscaleOn
-        errors.removeAll { $0 == .emptyTailscaleHost }
+        errors.removeAll { $0 == .emptyTailscaleHost || $0 == .invalidTailscaleHost }
         needsLayout = true
     }
 

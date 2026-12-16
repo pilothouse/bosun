@@ -372,10 +372,7 @@ final class BosunView: NSView {
         connection.isFavorite.toggle()
         store.domainConnections[idx] = connection
         let save = connections.save
-        let draft = ConnectionDraft(id: connection.id, name: connection.name,
-                                    kind: connection.kind, isFavorite: connection.isFavorite,
-                                    customCommand: connection.customCommand,
-                                    folderId: connection.folderId, color: connection.color)
+        let draft = ConnectionDraft(connection)   // every field, so the star never erases one
         Task { _ = try? await save(draft) }
     }
 

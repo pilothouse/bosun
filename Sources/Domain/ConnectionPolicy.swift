@@ -30,6 +30,15 @@ public struct ConnectionDraft: Sendable, Equatable {
         self.color = color
         self.tailscaleHost = tailscaleHost
     }
+
+    /// A draft that saves `connection` back as it is — the starting point for a caller that changes one
+    /// field (the rail's favorite star). Every field is carried, so none is erased by being forgotten.
+    public init(_ connection: Connection) {
+        self.init(id: connection.id, name: connection.name, kind: connection.kind,
+                  isFavorite: connection.isFavorite, customCommand: connection.customCommand,
+                  folderId: connection.folderId, color: connection.color,
+                  tailscaleHost: connection.tailscaleHost)
+    }
 }
 
 /// What can be wrong with a draft. One case per field so the UI can point at the right input.
@@ -39,6 +48,8 @@ public enum ConnectionValidationError: Sendable, Equatable {
     case invalidPort
     case emptyPath
     case emptyTailscaleHost
+    /// Starts with "-": ssh would read it as an option, not a host.
+    case invalidTailscaleHost
 }
 
 /// The rule: is this draft a saveable connection? Pure — one unit test, callable from the
@@ -57,9 +68,9 @@ public enum ConnectionPolicy {
             if !(1...65_535).contains(port) {
                 errors.append(.invalidPort)
             }
-            if let tailscaleHost = draft.tailscaleHost,
-               tailscaleHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                errors.append(.emptyTailscaleHost)
+            if let tailscaleHost = draft.tailscaleHost?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                if tailscaleHost.isEmpty { errors.append(.emptyTailscaleHost) }
+                if tailscaleHost.hasPrefix("-") { errors.append(.invalidTailscaleHost) }
             }
         case let .localFolder(path):
             if path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

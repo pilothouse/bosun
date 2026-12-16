@@ -34,6 +34,11 @@ final class ConnectionRouteTests: XCTestCase {
         XCTAssertEqual(chain.last?.host, "studio.ts.net")
     }
 
+    func testTailscaleHostStartingWithADashAddsNoRoute() {
+        // A synced record from another device skips validation; ssh must never get it as an option.
+        XCTAssertEqual(ConnectionRoutes.chain(host: "h", tailscaleHost: " -oProxyCommand=touch /tmp/x").count, 1)
+    }
+
     func testTailscaleHostSameAsMainHostAddsNoRoute() {
         XCTAssertEqual(ConnectionRoutes.chain(host: "Studio.ts.net", tailscaleHost: "studio.ts.net").count, 1)
     }
