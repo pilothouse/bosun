@@ -17,6 +17,35 @@ final class ConnectionPolicyTests: XCTestCase {
         XCTAssertTrue(ConnectionPolicy.validate(sshDraft()).isEmpty)
     }
 
+    func testTailscaleAddressTickedButBlankIsRejected() {
+        var draft = sshDraft()
+        draft.tailscaleHost = "  "
+
+        XCTAssertEqual(ConnectionPolicy.validate(draft), [.emptyTailscaleHost])
+    }
+
+    func testTailscaleAddressStartingWithADashIsRejected() {
+        // ssh would read it as an option (`-oProxyCommand=…`), not a host.
+        var draft = sshDraft()
+        draft.tailscaleHost = "-oProxyCommand=touch /tmp/x"
+
+        XCTAssertEqual(ConnectionPolicy.validate(draft), [.invalidTailscaleHost])
+    }
+
+    func testTailscaleAddressSetIsValid() {
+        var draft = sshDraft()
+        draft.tailscaleHost = "studio.tail1234.ts.net"
+
+        XCTAssertTrue(ConnectionPolicy.validate(draft).isEmpty)
+    }
+
+    func testFolderIgnoresTailscaleAddress() {
+        var draft = folderDraft()
+        draft.tailscaleHost = ""
+
+        XCTAssertTrue(ConnectionPolicy.validate(draft).isEmpty)
+    }
+
     func testValidFolderHasNoErrors() {
         XCTAssertTrue(ConnectionPolicy.validate(folderDraft()).isEmpty)
     }

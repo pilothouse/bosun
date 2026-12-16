@@ -14,9 +14,13 @@ public struct ConnectionDraft: Sendable, Equatable {
     public var folderId: UUID?
     /// The connection's color (#102), or `nil` for none. Any choice is valid — it's a fixed palette.
     public var color: ConnectionColor?
+    /// The Tailscale address (SSH only). `nil` means the box is unticked; a non-nil value means it is
+    /// ticked, so a blank one is an error rather than "none".
+    public var tailscaleHost: String?
 
     public init(id: UUID?, name: String, kind: ConnectionKind, isFavorite: Bool = false,
-                customCommand: String? = nil, folderId: UUID? = nil, color: ConnectionColor? = nil) {
+                customCommand: String? = nil, folderId: UUID? = nil, color: ConnectionColor? = nil,
+                tailscaleHost: String? = nil) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -24,6 +28,16 @@ public struct ConnectionDraft: Sendable, Equatable {
         self.customCommand = customCommand
         self.folderId = folderId
         self.color = color
+        self.tailscaleHost = tailscaleHost
+    }
+
+    /// A draft that saves `connection` back as it is — the starting point for a caller that changes one
+    /// field (the rail's favorite star). Every field is carried, so none is erased by being forgotten.
+    public init(_ connection: Connection) {
+        self.init(id: connection.id, name: connection.name, kind: connection.kind,
+                  isFavorite: connection.isFavorite, customCommand: connection.customCommand,
+                  folderId: connection.folderId, color: connection.color,
+                  tailscaleHost: connection.tailscaleHost)
     }
 }
 
@@ -33,6 +47,9 @@ public enum ConnectionValidationError: Sendable, Equatable {
     case emptyHost
     case invalidPort
     case emptyPath
+    case emptyTailscaleHost
+    /// Starts with "-": ssh would read it as an option, not a host.
+    case invalidTailscaleHost
 }
 
 /// The rule: is this draft a saveable connection? Pure — one unit test, callable from the
@@ -50,6 +67,10 @@ public enum ConnectionPolicy {
             }
             if !(1...65_535).contains(port) {
                 errors.append(.invalidPort)
+            }
+            if let tailscaleHost = draft.tailscaleHost?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                if tailscaleHost.isEmpty { errors.append(.emptyTailscaleHost) }
+                if tailscaleHost.hasPrefix("-") { errors.append(.invalidTailscaleHost) }
             }
         case let .localFolder(path):
             if path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

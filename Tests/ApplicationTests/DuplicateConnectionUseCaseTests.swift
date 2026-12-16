@@ -70,6 +70,17 @@ final class DuplicateConnectionUseCaseTests: XCTestCase {
         XCTAssertNil(copy.updatedAt, "the persistence layer stamps updatedAt, not the use case")
     }
 
+    func testTheTailscaleAddressIsCopied() async throws {
+        let source = Connection(id: UUID(), name: "studio", kind: .ssh(host: "192.168.1.20", port: 22, user: nil),
+                                tailscaleHost: "studio.tail1234.ts.net")
+        let store = FakeConnectionStore(seed: [source])
+        let duplicate = DuplicateConnectionUseCase(store: store)
+
+        let copy = try duplicated(try await duplicate(id: source.id))
+
+        XCTAssertEqual(copy.tailscaleHost, "studio.tail1234.ts.net")
+    }
+
     func testALocalFolderConnectionDuplicatesItsPath() async throws {
         let source = Connection(id: UUID(), name: "beacon", kind: .localFolder(path: "/tmp/beacon"))
         let store = FakeConnectionStore(seed: [source])

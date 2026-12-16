@@ -30,10 +30,14 @@ public struct Connection: Sendable, Equatable, Identifiable, Codable {
     /// exactly as before colors existed. A missing, unknown, or malformed value decodes to `nil` (see
     /// `init(from:)`), so neither an older store nor one written by a newer build fails to load.
     public var color: ConnectionColor?
+    /// A second address for an SSH host, reached through Tailscale (e.g. `studio.tail1234.ts.net`),
+    /// or `nil` for none. Tried only when the main host doesn't answer — see `ConnectionRoutes`. A
+    /// missing key decodes to `nil`, so a store written before the field loads unchanged.
+    public var tailscaleHost: String?
 
     public init(id: UUID, name: String, kind: ConnectionKind, isFavorite: Bool = false,
                 customCommand: String? = nil, folderId: UUID? = nil, updatedAt: Date? = nil,
-                color: ConnectionColor? = nil) {
+                color: ConnectionColor? = nil, tailscaleHost: String? = nil) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -42,6 +46,7 @@ public struct Connection: Sendable, Equatable, Identifiable, Codable {
         self.folderId = folderId
         self.updatedAt = updatedAt
         self.color = color
+        self.tailscaleHost = tailscaleHost
     }
 
     /// Tolerant decoding (mirrors `TerminalTabState`/`Preferences`). Every optional field decodes a
@@ -60,5 +65,7 @@ public struct Connection: Sendable, Equatable, Identifiable, Codable {
         self.updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt)
         let rawColor = (try? container.decodeIfPresent(String.self, forKey: .color)) ?? nil
         self.color = rawColor.flatMap(ConnectionColor.init(rawValue:))
+        // Tolerant like `color`: a malformed value from another build must not drop every connection.
+        self.tailscaleHost = (try? container.decodeIfPresent(String.self, forKey: .tailscaleHost)) ?? nil
     }
 }

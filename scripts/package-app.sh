@@ -158,6 +158,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 	<key>NSHighResolutionCapable</key> <true/>
 	<key>NSPrincipalClass</key>        <string>NSApplication</string>
 	<key>NSHumanReadableCopyright</key> <string>Bosun</string>
+	<key>NSLocalNetworkUsageDescription</key> <string>Bosun checks whether an SSH host answers on your local network before it falls back to the host's Tailscale address.</string>
 	<key>SUFeedURL</key>               <string>$SU_FEED_URL</string>
 	<key>SUPublicEDKey</key>           <string>$SU_PUBLIC_ED_KEY</string>
 </dict>

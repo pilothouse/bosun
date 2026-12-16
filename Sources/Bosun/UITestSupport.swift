@@ -333,6 +333,12 @@ enum UITestFixtures {
         Domain.Connection(id: UUID(uuidString: "A1111111-0000-4000-8000-000000000005")!,
                           name: "dotfiles",
                           kind: .localFolder(path: NSHomeDirectory())),
+        // A Tailscale address (#138): `scripts/tailscale-verify.sh` opens or closes a listener on
+        // 127.0.0.1:47220 to make the main host answer or stay silent, and reads which address ssh got.
+        Domain.Connection(id: UUID(uuidString: "A1111111-0000-4000-8000-000000000006")!,
+                          name: "studio",
+                          kind: .ssh(host: "127.0.0.1", port: 47220, user: nil),
+                          tailscaleHost: "studio.tail1234.ts.net"),
     ]
 
     static let folders: [Domain.Folder] = [harborFolder, lighthouseFolder]

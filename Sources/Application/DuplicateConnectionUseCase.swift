@@ -34,7 +34,8 @@ public struct DuplicateConnectionUseCase: Sendable {
             isFavorite: source.isFavorite,
             customCommand: source.customCommand,
             folderId: source.folderId,
-            color: source.color
+            color: source.color,
+            tailscaleHost: source.tailscaleHost
         )
         // `save` appends, so the copy would land at the bottom of its section; the reorder puts it
         // back under the row it was copied from.

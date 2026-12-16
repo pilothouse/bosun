@@ -30,10 +30,17 @@ public enum SSHCommand {
     /// dropped link ends `ssh` with exit code 255 about 45 s later instead of hanging — the signal the
     /// app reconnects on. Off (the default) leaves the command byte-for-byte unchanged. A command-line
     /// `-o` wins over the same key in `~/.ssh/config` (ssh keeps the first value it reads).
+    ///
+    /// `hostKeyAlias` (a Tailscale route, see `ConnectionRoute.hostKeyAlias`) adds
+    /// `-o HostKeyAlias='<main host>'`, so the host key is looked up and saved under the main host
+    /// whichever address is dialed. Quoted like every other value: it is synced data. `nil` (the
+    /// default) leaves the command byte-for-byte unchanged.
     public static func command(host: String, port: Int, user: String?,
-                               custom: String? = nil, busyShim: String? = nil, keepAlive: Bool = false) -> String {
+                               custom: String? = nil, busyShim: String? = nil, keepAlive: Bool = false,
+                               hostKeyAlias: String? = nil) -> String {
         var parts = ["ssh"]
         if keepAlive { parts.append("-o ServerAliveInterval=15 -o ServerAliveCountMax=3") }
+        if let hostKeyAlias { parts.append("-o HostKeyAlias=\(singleQuoted(hostKeyAlias))") }
         // `port` is an Int, so it cannot carry a metacharacter and needs no quoting.
         if port != 22 { parts.append("-p \(port)") }
         let trimmedUser = user?.trimmingCharacters(in: .whitespaces) ?? ""

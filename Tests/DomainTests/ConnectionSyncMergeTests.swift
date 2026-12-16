@@ -29,6 +29,23 @@ final class ConnectionSyncMergeTests: XCTestCase {
         XCTAssertEqual(localNewer.connections.map(\.name), ["new"])
     }
 
+    func testTailscaleAddressTravelsWithTheNewerRecord() {
+        let id = UUID()
+        let plain = conn(id, "studio", at: t1)
+        var withTailscale = conn(id, "studio", at: t2)
+        withTailscale.tailscaleHost = "studio.tail1234.ts.net"
+
+        let fromRemote = ConnectionSyncMerge.merge(
+            local: ConnectionSyncSnapshot(connections: [plain]),
+            remote: ConnectionSyncSnapshot(connections: [withTailscale]))
+        XCTAssertEqual(fromRemote.connections.first?.tailscaleHost, "studio.tail1234.ts.net")
+
+        let fromLocal = ConnectionSyncMerge.merge(
+            local: ConnectionSyncSnapshot(connections: [withTailscale]),
+            remote: ConnectionSyncSnapshot(connections: [plain]))
+        XCTAssertEqual(fromLocal.connections.first?.tailscaleHost, "studio.tail1234.ts.net")
+    }
+
     func testFirstSyncUnionsBothSides() {
         let a = conn(UUID(), "a", at: t1)
         let b = conn(UUID(), "b", at: t1)

@@ -28,9 +28,17 @@ public struct SaveConnectionUseCase: Sendable {
             isFavorite: draft.isFavorite,
             customCommand: (trimmedCustom?.isEmpty == false) ? trimmedCustom : nil,
             folderId: draft.folderId,
-            color: draft.color
+            color: draft.color,
+            tailscaleHost: Self.tailscaleHost(of: draft)
         )
         try await store.save(connection)
         return .saved(connection)
+    }
+
+    /// Validation already refused a ticked-but-blank address, so a non-nil one here is real; it is kept
+    /// trimmed and only on an SSH connection (a folder has nothing to dial).
+    private static func tailscaleHost(of draft: ConnectionDraft) -> String? {
+        guard case .ssh = draft.kind else { return nil }
+        return draft.tailscaleHost?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

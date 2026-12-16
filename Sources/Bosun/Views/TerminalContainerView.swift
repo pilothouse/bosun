@@ -1,4 +1,5 @@
 import AppKit
+import Application
 import Domain
 
 /// What a tab represents, so it can be reopened on relaunch: a plain local shell, or a saved
@@ -106,6 +107,9 @@ final class TerminalContainerView: FlippedView {
     let store: Store
     private let ghostty: GhosttyApp
     private let available: Bool
+    /// Picks an SSH connection's route — its main host, else its Tailscale address (#138) — before every
+    /// open, reconnect and relaunch restore.
+    private let resolveRoute: ResolveConnectionRouteUseCase
 
     /// Tab ordering + which *tab* is active — the tested rule lives in Domain. `tabs.ids` are tab ids,
     /// distinct from pane (surface) ids since #68 (one tab holds a tree of panes).
@@ -270,9 +274,10 @@ final class TerminalContainerView: FlippedView {
     /// surface is built with, so it only rebuilds when the user actually changes a terminal setting.
     private var lastTerminalConfig = TerminalConfig()
 
-    init(store: Store, ghostty: GhosttyApp) {
+    init(store: Store, ghostty: GhosttyApp, resolveRoute: ResolveConnectionRouteUseCase) {
         self.store = store
         self.ghostty = ghostty
+        self.resolveRoute = resolveRoute
         self.available = ghostty.availability.isReady
         super.init(frame: .zero)
         wantsLayer = true
@@ -427,17 +432,58 @@ final class TerminalContainerView: FlippedView {
 
     /// Open a console tab for a connection and focus it: an SSH connection runs `ssh …` in place of
     /// the shell; a local-folder connection starts the shell in that directory. The same builder is
-    /// reused to reopen connection tabs on relaunch (`restoreTabs`).
-    func openConnection(_ conn: Domain.Connection) {
-        guard available, let session = makeConnectionSession(conn) else { return }
-        add(session)
+    /// reused to reopen connection tabs on relaunch (`restoreTabs`). An SSH connection's route is
+    /// picked first (#138), so the tab appears once that is known: at once without a Tailscale
+    /// address, within `ConnectionRoutes.probeTimeout` with one. `opened` runs after the tab is added.
+    func openConnection(_ conn: Domain.Connection, opened: (() -> Void)? = nil) {
+        guard available else { return }
+        let resolve = resolveRoute
+        Task { @MainActor [weak self] in
+            let route = await Self.route(for: conn, using: resolve)
+            guard let self, let session = self.makeConnectionSession(conn, route: route) else { return }
+            self.add(session)
+            opened?()
+        }
+    }
+
+    /// The route to dial an SSH connection at, walked through its chain (#138); `nil` for a folder.
+    /// `nonisolated` so the launch restore can resolve several connections side by side.
+    nonisolated private static func route(for conn: Domain.Connection,
+                                          using resolve: ResolveConnectionRouteUseCase) async -> ConnectionRoute? {
+        guard case let .ssh(host, port, _) = conn.kind else { return nil }
+        let route = await resolve(host: host, tailscaleHost: conn.tailscaleHost, port: port)
+        if conn.tailscaleHost != nil {
+            Log.shell.notice("route for \(conn.id.uuidString, privacy: .public): \(route.via.rawValue, privacy: .public)")
+        }
+        return route
+    }
+
+    /// Routes for the SSH connections the saved tabs reopen, resolved side by side before
+    /// `restoreTabs` builds them. Only a connection with a Tailscale address probes anything.
+    func routesForSavedTabs(connections: [Domain.Connection]) async -> [UUID: ConnectionRoute] {
+        let saved = store.terminalTabTrees.flatMap(\.leafIDs) + store.terminalTabs
+        let savedIds = Set(saved.compactMap { state -> String? in
+            if case let .connection(id) = state.kind { return id }
+            return nil
+        })
+        let wanted = connections.filter { savedIds.contains($0.id.uuidString) }
+        let resolve = resolveRoute
+        return await withTaskGroup(of: (UUID, ConnectionRoute?).self) { group in
+            for conn in wanted {
+                group.addTask { (conn.id, await Self.route(for: conn, using: resolve)) }
+            }
+            var routes: [UUID: ConnectionRoute] = [:]
+            for await (id, route) in group { routes[id] = route }
+            return routes
+        }
     }
 
     /// Build a (wired) session for a connection without inserting it — shared by `openConnection`
     /// and the relaunch restore. Tags the session with the connection id so it can be re-resolved.
     /// `id` is the pane's id: new for a new tab, the existing one when a reconnect (#109) replaces a
-    /// dead session in place.
-    private func makeConnectionSession(_ conn: Domain.Connection, id: UUID = UUID()) -> TerminalSession? {
+    /// dead session in place. `route` is the SSH route picked for it (#138); `nil` dials the main host.
+    private func makeConnectionSession(_ conn: Domain.Connection, route: ConnectionRoute?,
+                                       id: UUID = UUID()) -> TerminalSession? {
         guard let app = ghostty.app else { return nil }
         let command: String?
         let workingDirectory: String?
@@ -448,9 +494,10 @@ final class TerminalContainerView: FlippedView {
         var exitStatusFile: URL?
         switch conn.kind {
         case let .ssh(host, port, user):
-            let ssh = SSHCommand.command(host: host, port: port, user: user, custom: conn.customCommand,
+            let dial = route ?? ConnectionRoute(host: host, via: .direct, hostKeyName: host)
+            let ssh = SSHCommand.command(host: dial.host, port: port, user: user, custom: conn.customCommand,
                                          busyShim: BusyShellIntegration.remoteShim(enabled: store.terminalBusySpinner),
-                                         keepAlive: store.autoReconnect)
+                                         keepAlive: store.autoReconnect, hostKeyAlias: dial.hostKeyAlias)
             if store.autoReconnect {
                 // ghostty runs commands under login(1), which hides ssh's exit status; the wrapper
                 // writes it to a per-pane file instead (#109).
@@ -792,13 +839,38 @@ final class TerminalContainerView: FlippedView {
 
     /// Start a fresh `ssh` for the pane and swap it in under the same pane id: same tab, same Mission
     /// Control tile and slot, same saved state. A connection deleted meanwhile just closes the pane.
+    /// The route is picked again first (#138), so a Mac that moved between home and elsewhere
+    /// reconnects over whichever address answers now.
     private func attemptReconnect(id: UUID) {
-        guard let state = reconnects[id], let old = views[id], case let .connection(connId) = old.origin else { return }
+        guard let state = reconnects[id], !state.resolvingRoute, let old = views[id],
+              case let .connection(connId) = old.origin else { return }
         state.pending?.cancel()
         state.pending = nil
-        guard let conn = store.domainConnections.first(where: { $0.id.uuidString == connId }),
-              let fresh = makeConnectionSession(conn, id: id), let surface = fresh.surfaceView else {
+        guard let conn = store.domainConnections.first(where: { $0.id.uuidString == connId }) else {
             Log.ghostty.notice("reconnect: connection \(connId, privacy: .public) is gone; closing the pane")
+            closePane(id: id)
+            return
+        }
+        if let surface = old.surfaceView {
+            state.overlay.show(on: surface, name: old.title, phase: .connecting, theme: store.theme)
+        }
+        state.resolvingRoute = true
+        let resolve = resolveRoute
+        Task { @MainActor [weak self] in
+            let route = await Self.route(for: conn, using: resolve)
+            state.resolvingRoute = false
+            // The pane may have been closed, or have stopped reconnecting, while the route was picked.
+            guard let self, self.reconnects[id] === state, self.views[id] === old else { return }
+            self.replaceReconnectingPane(id: id, old: old, conn: conn, route: route, state: state)
+        }
+    }
+
+    /// The second half of `attemptReconnect`, once the route is known: build the fresh session and
+    /// swap it in.
+    private func replaceReconnectingPane(id: UUID, old: TerminalSession, conn: Domain.Connection,
+                                         route: ConnectionRoute?, state: ReconnectState) {
+        guard let fresh = makeConnectionSession(conn, route: route, id: id), let surface = fresh.surfaceView else {
+            Log.ghostty.notice("reconnect: no surface for \(conn.id.uuidString, privacy: .public); closing the pane")
             closePane(id: id)
             return
         }
@@ -885,7 +957,7 @@ final class TerminalContainerView: FlippedView {
     /// that was active is re-selected by its saved id, so a dropped earlier tab doesn't shift it. A
     /// tab whose connection was deleted is skipped, and an all-unresolved or never-saved set falls
     /// back to a single local shell so the dock is never empty.
-    func restoreTabs(connections: [Domain.Connection]) {
+    func restoreTabs(connections: [Domain.Connection], routes: [UUID: ConnectionRoute] = [:]) {
         guard available else { return }
         // Prefer the per-tab pane trees (#68); fall back to the legacy flat list (one un-split tab
         // per entry) from a pre-#68 build. Nothing saved → persist the seed.
@@ -914,7 +986,7 @@ final class TerminalContainerView: FlippedView {
                 let session: TerminalSession?
                 switch state.kind {
                 case .local: session = makeLocalSession()
-                case .connection(let id): session = connById[id].flatMap { makeConnectionSession($0) }
+                case .connection(let id): session = connById[id].flatMap { makeConnectionSession($0, route: routes[$0.id]) }
                 }
                 guard let session else { return nil }   // connection was deleted
                 if !state.title.isEmpty { session.title = state.title }
@@ -1658,6 +1730,9 @@ extension TerminalContainerView: NSTextFieldDelegate {
 /// that ends a successful attempt, and the overlay shown over the pane.
 private final class ReconnectState {
     var attempt = 0
+    /// True while an attempt is picking its route (#138): a "Retry now" or a network-restored retry in
+    /// that second must not start a second attempt.
+    var resolvingRoute = false
     var pending: DispatchWorkItem?
     var settle: DispatchWorkItem?
     let overlay = ReconnectOverlayView()
