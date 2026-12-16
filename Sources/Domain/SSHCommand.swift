@@ -41,12 +41,24 @@ public enum SSHCommand {
     /// `-o HostKeyAlias='<main host>'`, so the host key is looked up and saved under the main host
     /// whichever address is dialed. Quoted like every other value: it is synced data. `nil` (the
     /// default) leaves the command byte-for-byte unchanged.
+    ///
+    /// `controlPath` (#137) makes this pane's ssh the master of its own control socket, so the agent-tap
+    /// poller can run read-only commands over the already-authenticated connection, and forwards the pane
+    /// tag (`AgentTap.paneTagVariable`, set in the pane's environment) with `SendEnv`. `SendEnv`, not
+    /// `SetEnv`: a command-line `SetEnv` would replace every `SetEnv` in the user's config (first match
+    /// wins for the whole directive), while `SendEnv` adds. `ControlPersist=no` keeps the master in the
+    /// foreground — no background daemon, and ssh's exit status is exactly what it is without sharing.
+    /// Nil (the default) leaves the command byte-for-byte unchanged.
     public static func command(host: String, port: Int, user: String?,
                                custom: String? = nil, busyShim: String? = nil, keepAlive: Bool = false,
-                               hostKeyAlias: String? = nil) -> String {
+                               hostKeyAlias: String? = nil, controlPath: String? = nil) -> String {
         var parts = ["ssh"]
         if keepAlive { parts.append("-o ServerAliveInterval=15 -o ServerAliveCountMax=3") }
         if let hostKeyAlias { parts.append("-o HostKeyAlias=\(singleQuoted(hostKeyAlias))") }
+        if let controlPath {
+            parts.append("-o SendEnv=\(AgentTap.paneTagVariable) -o ControlMaster=auto "
+                         + "-o ControlPath=\(singleQuoted(controlPath)) -o ControlPersist=no")
+        }
         // `port` is an Int, so it cannot carry a metacharacter and needs no quoting.
         if port != 22 { parts.append("-p \(port)") }
         let trimmedUser = user?.trimmingCharacters(in: .whitespaces) ?? ""
