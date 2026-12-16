@@ -57,12 +57,12 @@ final class CenterColumnView: FlippedView {
     private var startFraction: CGFloat = CGFloat(SplitLayout.defaultFraction)
     private var dragSign: CGFloat = 1
 
-    init(store: Store, ghostty: GhosttyApp) {
+    init(store: Store, ghostty: GhosttyApp, resolveRoute: ResolveConnectionRouteUseCase) {
         self.store = store
         self.detail = DetailView(store: store)
         // The dock owns its terminal sessions (local shells + SSH connection tabs) and their
         // close/title lifecycle; closing the last tab reopens a local one rather than quitting.
-        self.terminal = TerminalContainerView(store: store, ghostty: ghostty)
+        self.terminal = TerminalContainerView(store: store, ghostty: ghostty, resolveRoute: resolveRoute)
 
         super.init(frame: .zero)
         wantsLayer = true
@@ -200,7 +200,7 @@ final class BosunView: NSView {
         self.data = data
         self.titlebar = TitlebarView(store: store)
         self.rail = ConnectionRailView(store: store)
-        let center = CenterColumnView(store: store, ghostty: ghostty)
+        let center = CenterColumnView(store: store, ghostty: ghostty, resolveRoute: connections.resolveRoute)
         self.center = center
         self.repoPanel = RepoPanelView(store: store)
         self.missionControl = MissionControlView(store: store, terminal: center.terminal, data: data)
@@ -687,17 +687,21 @@ final class BosunView: NSView {
     private func connect(_ id: String) {
         guard let uuid = UUID(uuidString: id),
               let conn = store.domainConnections.first(where: { $0.id == uuid }) else { return }
-        center.terminal.openConnection(conn)
         store.selectedConnId = id
-        // The new pane only joins the window once Mission Control tiles it, so focus it after that.
-        if isMissionControl {
+        // The tab is added once its route is picked (#138). The new pane only joins the window once
+        // Mission Control tiles it, so focus it after that.
+        center.terminal.openConnection(conn) { [weak self] in
+            guard let self, self.isMissionControl else { return }
             DispatchQueue.main.async { [weak self] in self?.missionControl.focusActiveTile() }
         }
     }
 
     /// Reopen the terminal tabs saved from the last session (called once connections are loaded).
-    func restoreTerminalTabs() {
-        center.terminal.restoreTabs(connections: store.domainConnections)
+    /// Routes of the saved SSH tabs are picked first (#138), side by side.
+    func restoreTerminalTabs() async {
+        let connections = store.domainConnections
+        let routes = await center.terminal.routesForSavedTabs(connections: connections)
+        center.terminal.restoreTabs(connections: connections, routes: routes)
     }
 
     /// Console-only terminal font zoom (⌥⌘+ / ⌥⌘− / ⌥⌘0), routed from the View menu to the focused

@@ -221,7 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await icloud.setEnabled(store.syncConnectionsICloud)
             }
             // Reopen the saved terminal tabs now that the connections they reference are loaded.
-            self.root?.restoreTerminalTabs()
+            await self.root?.restoreTerminalTabs()
             // Perf-profiling seam (`.perfSeed`, from `BOSUN_PERF_SEED`, used by scripts/perf-sim.sh):
             // hold the seeded on-disk GitHub cache resident with no live fetch, so peak memory under
             // heavy synthetic data can be sampled. The mode is resolved once in `CompositionRoot` (see

@@ -21,6 +21,11 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
     private var user: String
     private var path: String
     private var customCommand: String
+    /// The Tailscale address checkbox (#138) and its field. The text survives unticking until save, so
+    /// a mis-click doesn't lose what was typed; only a ticked box sends it.
+    private var tailscaleOn: Bool
+    private var tailscaleHost: String
+    private var focusTailscale = false
     private var isFavorite: Bool
     private var folderId: UUID?
     private var color: ConnectionColor?
@@ -30,6 +35,7 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
     // Live field refs — rebuilt on every layout().
     private weak var nameField: NSTextField?
     private weak var hostField: NSTextField?
+    private weak var tailscaleField: NSTextField?
     private weak var portField: NSTextField?
     private weak var userField: NSTextField?
     private weak var pathField: NSTextField?
@@ -45,6 +51,8 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
             customCommand = e.customCommand ?? ""
             folderId = e.folderId
             color = e.color
+            tailscaleOn = e.tailscaleHost != nil
+            tailscaleHost = e.tailscaleHost ?? ""
             switch e.kind {
             case let .ssh(h, p, u):
                 kind = .ssh; host = h; port = String(p); user = u ?? ""; path = ""
@@ -54,6 +62,7 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
         } else {
             kind = .ssh; name = ""; host = ""; port = "22"; user = ""; path = ""
             customCommand = ""; isFavorite = false; folderId = nil; color = nil
+            tailscaleOn = false; tailscaleHost = ""
         }
         super.init(frame: .zero)
         wantsLayer = true
@@ -67,6 +76,7 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
     private func syncFromFields() {
         if let f = nameField { name = f.stringValue }
         if let f = hostField { host = f.stringValue }
+        if let f = tailscaleField { tailscaleHost = f.stringValue }
         if let f = portField { port = f.stringValue }
         if let f = userField { user = f.stringValue }
         if let f = pathField { path = f.stringValue }
@@ -81,9 +91,9 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
 
         // SSH cards are taller to fit the optional CUSTOM COMMAND field; folder cards stay compact.
         // Both gained a FOLDER picker row and a COLOR swatch row (#102) above the favorite toggle,
-        // each z(46) tall.
+        // each z(46) tall. A ticked Tailscale box (#138) adds its address row under HOST.
         let cardW: CGFloat = z(380)
-        let cardH: CGFloat = kind == .ssh ? z(578) : z(496)
+        let cardH: CGFloat = kind == .ssh ? z(578) + tailscaleShift : z(496)
         let card = ClickRow(bg: t.panel, radius: z(12))
         card.layer?.borderWidth = 1
         card.layer?.borderColor = t.line2.cgColor
@@ -125,23 +135,36 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
 
         // Kind-specific fields.
         if kind == .ssh {
-            card.addSubview(caption("HOST", t: t, frame: NSRect(x: pad, y: z(150), width: innerW, height: z(12))))
+            // The Tailscale checkbox (#138) sits on the HOST caption line, right-aligned, so the card
+            // only grows when it is ticked — the sheet must still fit the 720pt minimum window.
+            let tailscaleW = z(170)
+            card.addSubview(caption("HOST", t: t, frame: NSRect(x: pad, y: z(150), width: innerW - tailscaleW, height: z(12))))
+            card.addSubview(tailscaleCheckbox(t: t, frame: NSRect(x: pad + innerW - tailscaleW, y: z(144),
+                                                                   width: tailscaleW, height: z(20))))
             let hf = field(host, placeholder: "10.0.2.11 or gpu.ts.net", t: t)
             hf.frame = NSRect(x: pad, y: z(166), width: innerW, height: z(26)); card.addSubview(hf); hostField = hf
 
-            card.addSubview(caption("PORT", t: t, frame: NSRect(x: pad, y: z(200), width: z(96), height: z(12))))
-            let pf = field(port, placeholder: "22", t: t)
-            pf.frame = NSRect(x: pad, y: z(216), width: z(96), height: z(26)); card.addSubview(pf); portField = pf
+            let shift = tailscaleShift
+            if tailscaleOn {
+                card.addSubview(caption("TAILSCALE ADDRESS · USED WHEN THE HOST DOESN'T ANSWER", t: t,
+                                        frame: NSRect(x: pad, y: z(200), width: innerW, height: z(12))))
+                let tf = field(tailscaleHost, placeholder: "studio.tail1234.ts.net", t: t)
+                tf.frame = NSRect(x: pad, y: z(216), width: innerW, height: z(26)); card.addSubview(tf); tailscaleField = tf
+            }
 
-            card.addSubview(caption("USER (OPTIONAL)", t: t, frame: NSRect(x: pad + z(108), y: z(200), width: innerW - z(108), height: z(12))))
+            card.addSubview(caption("PORT", t: t, frame: NSRect(x: pad, y: z(200) + shift, width: z(96), height: z(12))))
+            let pf = field(port, placeholder: "22", t: t)
+            pf.frame = NSRect(x: pad, y: z(216) + shift, width: z(96), height: z(26)); card.addSubview(pf); portField = pf
+
+            card.addSubview(caption("USER (OPTIONAL)", t: t, frame: NSRect(x: pad + z(108), y: z(200) + shift, width: innerW - z(108), height: z(12))))
             let uf = field(user, placeholder: "root", t: t)
-            uf.frame = NSRect(x: pad + z(108), y: z(216), width: innerW - z(108), height: z(26)); card.addSubview(uf); userField = uf
+            uf.frame = NSRect(x: pad + z(108), y: z(216) + shift, width: innerW - z(108), height: z(26)); card.addSubview(uf); userField = uf
 
             // Optional post-connect command, embedded into the launch line as `ssh … -t '<cmd>'`.
             // A tall, wrapping text box (not a single-line field) so a long command stays fully
             // visible without scrolling horizontally inside the input.
-            card.addSubview(caption("CUSTOM COMMAND (OPTIONAL)", t: t, frame: NSRect(x: pad, y: z(250), width: innerW, height: z(12))))
-            let cmdBox = commandBox(t: t, frame: NSRect(x: pad, y: z(266), width: innerW, height: z(58)))
+            card.addSubview(caption("CUSTOM COMMAND (OPTIONAL)", t: t, frame: NSRect(x: pad, y: z(250) + shift, width: innerW, height: z(12))))
+            let cmdBox = commandBox(t: t, frame: NSRect(x: pad, y: z(266) + shift, width: innerW, height: z(58)))
             card.addSubview(cmdBox)
         } else {
             card.addSubview(caption("FOLDER PATH", t: t, frame: NSRect(x: pad, y: z(150), width: innerW, height: z(12))))
@@ -156,7 +179,7 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
         // The sidebar-folder picker, color swatches, favorite toggle, and validation errors stack below
         // the kind-specific fields; the SSH card's taller CUSTOM COMMAND row pushes the whole stack
         // down (matched by the taller cardH). The picker and swatches apply to both kinds.
-        let groupY: CGFloat = kind == .ssh ? z(338) : z(256)
+        let groupY: CGFloat = kind == .ssh ? z(338) + tailscaleShift : z(256)
         card.addSubview(caption("FOLDER", t: t, frame: NSRect(x: pad, y: groupY, width: innerW, height: z(12))))
         card.addSubview(folderPicker(t: t, frame: NSRect(x: pad, y: groupY + z(16), width: innerW, height: z(26))))
 
@@ -196,7 +219,12 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
         // (Shift-Tab) traversal from this forward chain.
         if kind == .ssh {
             nameField?.nextKeyView = hostField
-            hostField?.nextKeyView = portField
+            if let tailscaleField {
+                hostField?.nextKeyView = tailscaleField
+                tailscaleField.nextKeyView = portField
+            } else {
+                hostField?.nextKeyView = portField
+            }
             portField?.nextKeyView = userField
             userField?.nextKeyView = customCommandView
             customCommandView?.nextKeyView = nameField
@@ -204,6 +232,24 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
             nameField?.nextKeyView = pathField
             pathField?.nextKeyView = nameField
         }
+    }
+
+    /// How far the rows under HOST move down when the Tailscale address row shows (#138).
+    private var tailscaleShift: CGFloat { kind == .ssh && tailscaleOn ? z(50) : 0 }
+
+    /// "☑ Also via Tailscale": the themed checkbox row (the same glyph pattern as the PR close sheet's
+    /// delete-branch box). A click flips `tailscaleOn` and rebuilds the card.
+    private func tailscaleCheckbox(t: Theme, frame: NSRect) -> ClickRow {
+        let row = ClickRow(radius: z(5))
+        row.hoverColor = t.hover
+        row.frame = frame
+        row.onClick = { [weak self] in self?.toggleTailscale() }
+        let labelW = frame.width - z(26)
+        let box = label(tailscaleOn ? "☑" : "☐", sys(13), tailscaleOn ? t.accent : t.txt3, align: .right)
+        box.frame = NSRect(x: frame.width - z(20), y: z(1), width: z(18), height: z(18)); row.addSubview(box)
+        let text = label("Also via Tailscale", sys(11.5), t.txt2, align: .right)
+        text.frame = NSRect(x: 0, y: z(3), width: labelW, height: z(15)); row.addSubview(text)
+        return row
     }
 
     private func caption(_ s: String, t: Theme, frame: NSRect) -> NSTextField {
@@ -431,7 +477,11 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
             guard let outcome = try? await run(draft) else { return }
             switch outcome {
             case let .saved(connection): onSaved?(connection)
-            case let .invalid(found): errors = found; needsLayout = true
+            case let .invalid(found):
+                errors = found
+                // The rebuild drops keyboard focus; put it back where the missing address goes.
+                focusTailscale = found.contains(.emptyTailscaleHost)
+                needsLayout = true
             }
         }
     }
@@ -451,13 +501,21 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
         let customCmd = (kind == .ssh && !trimmedCustom.isEmpty) ? trimmedCustom : nil
         return ConnectionDraft(id: editing?.id, name: name, kind: resolved,
                                isFavorite: isFavorite, customCommand: customCmd, folderId: folderId,
-                               color: color)
+                               color: color, tailscaleHost: (kind == .ssh && tailscaleOn) ? tailscaleHost : nil)
     }
 
     private func selectKind(_ k: ConnKind) {
         syncFromFields()
         kind = k
         errors = []
+        needsLayout = true
+    }
+
+    private func toggleTailscale() {
+        syncFromFields()
+        tailscaleOn.toggle()
+        focusTailscale = tailscaleOn
+        errors.removeAll { $0 == .emptyTailscaleHost }
         needsLayout = true
     }
 
@@ -487,6 +545,11 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
     }
 
     private func focusIfNeeded() {
+        if focusTailscale, let window, let tailscaleField {
+            focusTailscale = false
+            window.makeFirstResponder(tailscaleField)
+            return
+        }
         guard !didFocus, let window, let nameField else { return }
         didFocus = true
         window.makeFirstResponder(nameField)

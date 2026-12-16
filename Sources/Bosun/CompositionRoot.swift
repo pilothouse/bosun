@@ -19,6 +19,8 @@ struct ConnectionServices {
     let reorderFolders: ReorderFoldersUseCase
     /// Set or clear a connection's color from the rail's "Color ▸" menu (#102).
     let setColor: SetConnectionColorUseCase
+    /// Pick an SSH connection's route — its main host, else its Tailscale address (#138).
+    let resolveRoute: ResolveConnectionRouteUseCase
     /// The iCloud sync decorator wrapping `store`, present only when the user is signed into iCloud
     /// (#83). The App layer drives it: `start` wires the remote-change reload, `setEnabled` follows
     /// the Settings toggle. `nil` means local-only — no iCloud, no behavior change.
@@ -123,6 +125,7 @@ enum CompositionRoot {
             moveToFolder: MoveConnectionToFolderUseCase(store: store),
             reorderFolders: ReorderFoldersUseCase(store: store),
             setColor: SetConnectionColorUseCase(store: store),
+            resolveRoute: ResolveConnectionRouteUseCase(probe: TCPReachabilityProbe()),
             icloud: icloud
         )
     }
