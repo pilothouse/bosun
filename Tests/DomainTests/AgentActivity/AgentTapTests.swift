@@ -31,6 +31,18 @@ final class AgentTapTests: XCTestCase {
         XCTAssertNil(AgentTap.controlPath(directory: "/tmp/100%", pane: pane))
     }
 
+    func testControlPathInADirectoryWithSshQuoteCharactersIsRefused() {
+        XCTAssertNil(AgentTap.controlPath(directory: "/tmp/a\"b", pane: pane))
+        XCTAssertNil(AgentTap.controlPath(directory: "/tmp/a\\b", pane: pane))
+        XCTAssertNil(AgentTap.controlPath(directory: "/tmp/a\nb", pane: pane))
+    }
+
+    /// ssh splits an `-o` value on whitespace itself, so `Application Support` must reach it quoted.
+    func testSshOptionValueDoubleQuotesThePathForSshsOwnParser() {
+        XCTAssertEqual(AgentTap.sshOptionValue("/Users/me/Library/Application Support/bosun/ssh/abc"),
+                       "\"/Users/me/Library/Application Support/bosun/ssh/abc\"")
+    }
+
     // MARK: Invocation
 
     func testLocalPollRunsTheScriptThroughShOnStdin() {
@@ -53,7 +65,7 @@ final class AgentTapTests: XCTestCase {
         XCTAssertEqual(run.arguments, [
             "-F", "none",
             "-o", "ControlMaster=no",
-            "-o", "ControlPath=/tmp/s/3f2a9c1e7b44",
+            "-o", "ControlPath=\"/tmp/s/3f2a9c1e7b44\"",
             "-o", "ProxyCommand=/usr/bin/false",
             "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=5",

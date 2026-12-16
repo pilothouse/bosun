@@ -57,7 +57,7 @@ public enum SSHCommand {
         if let hostKeyAlias { parts.append("-o HostKeyAlias=\(singleQuoted(hostKeyAlias))") }
         if let controlPath {
             parts.append("-o SendEnv=\(AgentTap.paneTagVariable) -o ControlMaster=auto "
-                         + "-o ControlPath=\(singleQuoted(controlPath)) -o ControlPersist=no")
+                         + "-o \(singleQuoted("ControlPath=" + AgentTap.sshOptionValue(controlPath))) -o ControlPersist=no")
         }
         // `port` is an Int, so it cannot carry a metacharacter and needs no quoting.
         if port != 22 { parts.append("-p \(port)") }

@@ -40,7 +40,7 @@ final class SSHCommandTests: XCTestCase {
 
     func testControlPathMakesThePaneTheMasterOfItsOwnSocketAndForwardsThePaneTag() {
         XCTAssertEqual(SSHCommand.command(host: "host", port: 22, user: "u", controlPath: "/tmp/s/3f2a9c1e7b44"),
-                       "ssh -o SendEnv=LC_BOSUN_PANE -o ControlMaster=auto -o ControlPath='/tmp/s/3f2a9c1e7b44' "
+                       "ssh -o SendEnv=LC_BOSUN_PANE -o ControlMaster=auto -o 'ControlPath=\"/tmp/s/3f2a9c1e7b44\"' "
                        + "-o ControlPersist=no -- 'u@host'")
     }
 
@@ -48,13 +48,13 @@ final class SSHCommandTests: XCTestCase {
         XCTAssertEqual(SSHCommand.command(host: "host", port: 2222, user: "u", custom: "tmux a", keepAlive: true,
                                           controlPath: "/Users/me/Library/Application Support/bosun/ssh/abc"),
                        "ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o SendEnv=LC_BOSUN_PANE "
-                       + "-o ControlMaster=auto -o ControlPath='/Users/me/Library/Application Support/bosun/ssh/abc' "
+                       + "-o ControlMaster=auto -o 'ControlPath=\"/Users/me/Library/Application Support/bosun/ssh/abc\"' "
                        + "-o ControlPersist=no -p 2222 -t -- 'u@host' 'tmux a'")
     }
 
     func testControlPathIsQuotedLikeEveryOtherValue() {
         XCTAssertEqual(SSHCommand.command(host: "h", port: 22, user: nil, controlPath: "/tmp/a'b;c"),
-                       "ssh -o SendEnv=LC_BOSUN_PANE -o ControlMaster=auto -o ControlPath='/tmp/a'\\''b;c' "
+                       "ssh -o SendEnv=LC_BOSUN_PANE -o ControlMaster=auto -o 'ControlPath=\"/tmp/a'\\''b;c\"' "
                        + "-o ControlPersist=no -- 'h'")
     }
 
@@ -62,7 +62,7 @@ final class SSHCommandTests: XCTestCase {
         XCTAssertEqual(SSHCommand.command(host: "100.64.0.7", port: 22, user: "u", hostKeyAlias: "box.lan",
                                           controlPath: "/tmp/s/1"),
                        "ssh -o HostKeyAlias='box.lan' -o SendEnv=LC_BOSUN_PANE -o ControlMaster=auto "
-                       + "-o ControlPath='/tmp/s/1' -o ControlPersist=no -- 'u@100.64.0.7'")
+                       + "-o 'ControlPath=\"/tmp/s/1\"' -o ControlPersist=no -- 'u@100.64.0.7'")
     }
 
     func testReportingExitStatusWrapsTheCommandInAShellThatSavesSshsStatus() {

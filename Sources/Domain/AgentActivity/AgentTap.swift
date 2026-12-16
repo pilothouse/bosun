@@ -80,10 +80,13 @@ public enum AgentTap {
     public static let maxControlPathBytes = 86
 
     /// A pane's control socket path in `directory`, or nil when it would be too long or the directory
-    /// holds a `%` (ssh expands `%` tokens in `ControlPath`). One socket per pane, named from the pane
-    /// id, so the tab's own ssh is the master and nothing outlives it.
+    /// holds a character ssh would read specially: `%` (ssh expands `%` tokens in `ControlPath`), a
+    /// double quote or backslash (ssh's own quoting, see `sshOptionValue`), or a control character.
+    /// One socket per pane, named from the pane id, so the tab's own ssh is the master and nothing
+    /// outlives it.
     public static func controlPath(directory: String, pane: UUID) -> String? {
-        guard !directory.contains("%") else { return nil }
+        guard !directory.contains(where: { "%\"\\".contains($0) }),
+              !directory.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
         var base = directory
         while base.hasSuffix("/"), base.count > 1 { base.removeLast() }
         let name = String(pane.uuidString.lowercased().filter(\.isHexDigit).prefix(12))
@@ -108,6 +111,13 @@ public enum AgentTap {
         }
     }
 
+    /// A path as an ssh `-o` value. ssh splits option values on whitespace itself — after the shell has
+    /// already passed the argument whole — so a path with a space (`Application Support`) needs ssh's
+    /// own double quotes. `controlPath` refuses paths with a `"` or `\`, so nothing inside needs escaping.
+    public static func sshOptionValue(_ path: String) -> String {
+        "\"\(path)\""
+    }
+
     /// ssh options for a poll that can only ride the pane's existing connection:
     /// - `-F none`: the user's config (RemoteCommand, forwards, agent, SendEnv) never applies to a poll.
     /// - `ProxyCommand=/usr/bin/false`: if the socket is stale or gone, ssh's fallback to a direct
@@ -117,7 +127,7 @@ public enum AgentTap {
     static func pollOptions(controlPath: String) -> [String] {
         ["-F", "none",
          "-o", "ControlMaster=no",
-         "-o", "ControlPath=\(controlPath)",
+         "-o", "ControlPath=\(sshOptionValue(controlPath))",
          "-o", "ProxyCommand=/usr/bin/false",
          "-o", "BatchMode=yes",
          "-o", "ConnectTimeout=5",
