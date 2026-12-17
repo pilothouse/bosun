@@ -2,9 +2,15 @@ import Foundation
 
 public enum SSHCommand {
     /// The shell command line that opens an interactive SSH session for a connection:
-    /// `ssh [-p PORT] '[user@]host'`. The port flag is omitted at the default (22), and the
+    /// `ssh [-p PORT] -- '[user@]host'`. The port flag is omitted at the default (22), and the
     /// `user@` prefix is dropped when no (non-blank) user is set. Pure — the same string is
     /// used whether the session is launched from a double-click, a menu, or a test.
+    ///
+    /// **Every option goes before `--`; the destination and the remote command come after it.**
+    /// Quoting keeps a value one argument for the shell, but ssh reads any argument starting with
+    /// `-` as an option — before the destination, and after it too unless `--` ended the options. A
+    /// synced host, user or custom command like `-oProxyCommand=…` would otherwise run a local
+    /// command on connect. After `--` ssh takes them as names (and refuses a dash-led host or user).
     ///
     /// **Every interpolated value is single-quoted**, because the result is a *shell* command line
     /// that the terminal executes locally. `host` and `user` used to go in raw, on the reasoning
@@ -15,9 +21,9 @@ public enum SSHCommand {
     /// signed into the account. Quoting is the whole fix, and quoting *unconditionally* is the
     /// point — a "does this need escaping?" test is a thing to get wrong later.
     ///
-    /// A non-blank `custom` command is folded onto the end as `-t '<custom>'`, forcing a remote
-    /// pty so interactive programs (e.g. `tmux new -n dev`) work — this one was always quoted, so
-    /// spaces and metacharacters survive both the local launch and ssh's own re-joining of the
+    /// A non-blank `custom` command adds `-t` (before `--`) and goes last as `'<custom>'`, forcing a
+    /// remote pty so interactive programs (e.g. `tmux new -n dev`) work — this one was always quoted,
+    /// so spaces and metacharacters survive both the local launch and ssh's own re-joining of the
     /// remote command.
     ///
     /// When `busyShim` is non-nil *and* `custom` launches tmux, the tmux command is rewritten to
@@ -44,11 +50,12 @@ public enum SSHCommand {
         // `port` is an Int, so it cannot carry a metacharacter and needs no quoting.
         if port != 22 { parts.append("-p \(port)") }
         let trimmedUser = user?.trimmingCharacters(in: .whitespaces) ?? ""
-        parts.append(singleQuoted(trimmedUser.isEmpty ? host : "\(trimmedUser)@\(host)"))
-        var line = parts.joined(separator: " ")
-        guard let raw = custom?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return line }
-        line += " -t \(singleQuoted(remoteCommand(custom: raw, busyShim: busyShim)))"
-        return line
+        let destination = singleQuoted(trimmedUser.isEmpty ? host : "\(trimmedUser)@\(host)")
+        guard let raw = custom?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else {
+            return (parts + ["--", destination]).joined(separator: " ")
+        }
+        let remote = singleQuoted(remoteCommand(custom: raw, busyShim: busyShim))
+        return (parts + ["-t", "--", destination, remote]).joined(separator: " ")
     }
 
     /// `command` wrapped so `ssh`'s exit status survives (#109): ghostty runs every command under

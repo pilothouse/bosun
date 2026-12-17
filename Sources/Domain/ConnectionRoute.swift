@@ -41,8 +41,8 @@ public enum ConnectionRoutes {
 
     /// The routes to try, in order. A blank Tailscale address, one equal to the main host, or one starting
     /// with "-" adds none. The last is `ConnectionPolicy`'s rule too, repeated here because a record
-    /// synced from another device never passed this device's validation, and ssh must never read a
-    /// synced value as an option (`-oProxyCommand=…`).
+    /// synced from another device never passed this device's validation. `SSHCommand` already keeps such a
+    /// value from being read as an ssh option; ssh refuses it as a host name, so it is no route to fall back to.
     public static func chain(host: String, tailscaleHost: String?) -> [ConnectionRoute] {
         let direct = ConnectionRoute(host: host, via: .direct, hostKeyName: host)
         let tailscale = tailscaleHost?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
