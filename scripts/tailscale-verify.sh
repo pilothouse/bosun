@@ -279,7 +279,7 @@ for THEME in $THEMES; do
   stop_listener
   open_studio
   case "$(last_args)" in
-    *"-o HostKeyAlias=127.0.0.1"*"-p $PORT"*" $TAILSCALE") ;;
+    *"-o HostKeyAlias=127.0.0.1"*"-p $PORT -- $TAILSCALE") ;;
     *) fail "silent main host: ssh got '$(last_args)', expected the Tailscale address with HostKeyAlias=127.0.0.1" ;;
   esac
   echo "✓ [$THEME] main host silent → ssh $(last_args)"
@@ -289,8 +289,8 @@ for THEME in $THEMES; do
   open_studio
   case "$(last_args)" in
     *HostKeyAlias*) fail "answering main host: ssh got '$(last_args)', expected no HostKeyAlias" ;;
-    *"-p $PORT 127.0.0.1") ;;
-    *) fail "answering main host: ssh got '$(last_args)', expected it to end with '-p $PORT 127.0.0.1'" ;;
+    *"-p $PORT -- 127.0.0.1") ;;
+    *) fail "answering main host: ssh got '$(last_args)', expected it to end with '-p $PORT -- 127.0.0.1'" ;;
   esac
   echo "✓ [$THEME] main host answering → ssh $(last_args)"
   stop_listener

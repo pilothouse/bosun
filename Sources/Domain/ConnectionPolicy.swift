@@ -48,7 +48,7 @@ public enum ConnectionValidationError: Sendable, Equatable {
     case invalidPort
     case emptyPath
     case emptyTailscaleHost
-    /// Starts with "-": ssh would read it as an option, not a host.
+    /// Starts with "-": no host name does, and ssh refuses one.
     case invalidTailscaleHost
 }
 
