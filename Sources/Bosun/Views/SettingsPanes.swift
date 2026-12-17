@@ -348,6 +348,7 @@ final class TerminalPane: SettingsPane, NSComboBoxDelegate {
     private let focusRingBox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let dimBox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let reconnectBox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let claudeActivityBox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
 
     /// ghostty `cursor-style` keywords, parallel to the popup's titles.
     private let cursorStyles = ["block", "bar", "underline"]
@@ -389,6 +390,19 @@ final class TerminalPane: SettingsPane, NSComboBoxDelegate {
         configure(focusRingBox, "Highlight the focused pane with a green border", #selector(toggleFocusRing))
         configure(dimBox, "Dim the unfocused panes (like Ghostty)", #selector(toggleDim))
         configure(reconnectBox, "Reconnect SSH sessions when the connection drops", #selector(toggleReconnect))
+        configure(claudeActivityBox, "Show Claude Code activity in Mission Control tiles",
+                  #selector(toggleClaudeActivity))
+
+        // What turning it on changes (#137): the ssh command line, and a read-only poll on the host.
+        let claudeActivityNote = NSTextField(wrappingLabelWithString:
+            "A tile shows the session's latest tool call; hover for recent calls and context size. "
+            + "Applies to tabs opened after turning it on. For SSH tabs, Bosun reads the host's "
+            + "Claude Code session files over the tab's own connection every few seconds; nothing "
+            + "is installed on the host.")
+        claudeActivityNote.font = .systemFont(ofSize: 11)
+        claudeActivityNote.textColor = .secondaryLabelColor
+        claudeActivityNote.translatesAutoresizingMaskIntoConstraints = false
+        claudeActivityNote.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
 
         // What reconnecting can and can't bring back (#109): the pane always survives, the remote shell
         // only when the connection's command reattaches to a session.
@@ -432,6 +446,7 @@ final class TerminalPane: SettingsPane, NSComboBoxDelegate {
          sectionLabel("Window Padding"), padXRow, padYRow, optionBox,
          sectionLabel("Notifications"), notifyBox, bellBox,
          sectionLabel("Console Tabs"), busyBox, busyNote, folderTabBox, tabsNote, reconnectBox, reconnectNote,
+         claudeActivityBox, claudeActivityNote,
          sectionLabel("Split Panes"), focusRingBox, dimBox, splitNote]
             .forEach { stack.addArrangedSubview($0) }
         // A touch more air before each section heading than between a heading and its controls.
@@ -443,7 +458,9 @@ final class TerminalPane: SettingsPane, NSComboBoxDelegate {
         stack.setCustomSpacing(10, after: busyNote)
         stack.setCustomSpacing(10, after: tabsNote)
         stack.setCustomSpacing(2, after: reconnectBox)
-        stack.setCustomSpacing(18, after: reconnectNote)
+        stack.setCustomSpacing(10, after: reconnectNote)
+        stack.setCustomSpacing(2, after: claudeActivityBox)
+        stack.setCustomSpacing(18, after: claudeActivityNote)
         stack.setCustomSpacing(2, after: dimBox)
         refresh()
     }
@@ -510,6 +527,7 @@ final class TerminalPane: SettingsPane, NSComboBoxDelegate {
         focusRingBox.state = store.terminalFocusRing ? .on : .off
         dimBox.state = store.terminalDimUnfocused ? .on : .off
         reconnectBox.state = store.autoReconnect ? .on : .off
+        claudeActivityBox.state = store.claudeActivity ? .on : .off
     }
 
     // Font family: live-apply on both list selection and typed end-of-edit. Programmatic
@@ -555,6 +573,7 @@ final class TerminalPane: SettingsPane, NSComboBoxDelegate {
     @objc private func toggleFocusRing(_ sender: NSButton) { store.terminalFocusRing = sender.state == .on }
     @objc private func toggleDim(_ sender: NSButton) { store.terminalDimUnfocused = sender.state == .on }
     @objc private func toggleReconnect(_ sender: NSButton) { store.autoReconnect = sender.state == .on }
+    @objc private func toggleClaudeActivity(_ sender: NSButton) { store.claudeActivity = sender.state == .on }
 }
 
 // MARK: - Account

@@ -60,6 +60,10 @@ final class MissionTileView: FlippedView {
         /// The session's connection dropped and it is reconnecting (#109): a faded ring replaces the
         /// status dot; the overlay inside the terminal says the rest.
         var reconnecting = false
+        /// The session's Claude Code activity (#137): its latest tool call, drawn dim after the title when
+        /// there's room, and the hover text listing recent calls and context size. Nil when unknown.
+        var agentLabel: String?
+        var agentTooltip: String?
     }
 
     /// Everything the tile's look depends on; compared to skip redundant repaints.
@@ -356,6 +360,8 @@ final class MissionTileView: FlippedView {
         name.frame = NSRect(x: titleX, y: (mid - name.frame.height / 2).rounded(), width: nameW,
                             height: name.frame.height)
         header.addSubview(name)
+        name.toolTip = content.agentTooltip
+        var textEnd = name.frame.maxX
         if let key = content.linkRef, trailing - name.frame.maxX > z(40) {
             let ref = label("· " + key, mono(style.geometry.nameFontSize, .medium), t.txt2)
             ref.sizeToFit()
@@ -363,6 +369,18 @@ final class MissionTileView: FlippedView {
             ref.frame = NSRect(x: refX, y: (mid - ref.frame.height / 2).rounded(), width: min(fitW(ref), trailing - refX),
                                height: ref.frame.height)
             header.addSubview(ref)
+            textEnd = ref.frame.maxX
+        }
+        // The agent's latest tool call (#137), dimmer than the title and the ref, only when it fits.
+        if let agent = content.agentLabel, trailing - textEnd > z(40) {
+            let tool = label("· " + agent, mono(style.geometry.nameFontSize, .regular), t.txt3)
+            tool.sizeToFit()
+            let toolX = textEnd + z(2)
+            tool.frame = NSRect(x: toolX, y: (mid - tool.frame.height / 2).rounded(),
+                                width: min(fitW(tool), trailing - toolX), height: tool.frame.height)
+            tool.toolTip = content.agentTooltip
+            tool.setAccessibilityIdentifier("mission-tile-agent")
+            header.addSubview(tool)
         }
         trailingViews.forEach(header.addSubview)
     }

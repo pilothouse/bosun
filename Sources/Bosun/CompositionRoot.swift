@@ -85,6 +85,13 @@ enum CompositionRoot {
     /// `auth.restore()` sees a token and flips to `.signedIn` without the Keychain ever being read.
     private static let offlineTestToken = "ui-test-token"
 
+    /// The Claude Code activity poll behind Mission Control tiles (#137). Nil in `.perfSeed`, which
+    /// profiles a fixed workload; `.uiTest` keeps it so a GUI script can drive it with a scratch
+    /// `CLAUDE_CONFIG_DIR`.
+    static func makePollAgentActivity() -> PollAgentActivityUseCase? {
+        appMode == .perfSeed ? nil : PollAgentActivityUseCase(runner: ProcessAgentTapRunner())
+    }
+
     static func makeDispatchUseCase() -> DispatchAgentUseCase {
         DispatchAgentUseCase(
             store: InMemoryRunStore(),   // concrete adapters chosen here only
