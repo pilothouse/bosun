@@ -37,6 +37,11 @@ DOMAIN="BosunTailscaleVerify"
 THEMES="${THEMES:-operator carbon nord light}"
 PORT=47220
 TAILSCALE="studio.tail1234.ts.net"
+# The app's main window, by subrole. Never `window 1`: that is whichever of the app's windows is in
+# front, and macOS can put a transient one of its own there — an empty AXDialog showed up about a second
+# after the Edit sheet focused a field (likely the input-source indicator, with several keyboard layouts
+# enabled), and every label and field query then came back empty.
+MAIN_WINDOW='(first window whose subrole is "AXStandardWindow")'
 . "$REPO/scripts/lib/tools.sh"
 CLICKER="$(build_tool clicks)" || exit 1
 WORK="$(mktemp -d -t tailscaleverify)"
@@ -109,7 +114,7 @@ texts() {
 tell application "System Events"
   tell (first process whose unix id is $APP_PID)
     set out to ""
-    repeat with t in (get properties of every static text of window 1)
+    repeat with t in (get properties of every static text of $MAIN_WINDOW)
       try
         set p to position of t
         set z to size of t
@@ -131,7 +136,7 @@ field_values() {
 tell application "System Events"
   tell (first process whose unix id is $APP_PID)
     set out to ""
-    repeat with f in (get properties of every text field of window 1)
+    repeat with f in (get properties of every text field of $MAIN_WINDOW)
       try
         set out to out & (value of f) & linefeed
       end try
@@ -168,7 +173,7 @@ tell application "System Events"
   tell (first process whose unix id is $APP_PID)
     set best to ""
     set bestX to 100000
-    repeat with sa in (scroll areas of window 1)
+    repeat with sa in (scroll areas of $MAIN_WINDOW)
       set q to position of sa
       set sx to item 1 of q
       if sx < bestX then
@@ -253,13 +258,13 @@ launch() {   # launch <theme>
   local main_up=0 W
   for _ in $(seq 1 40); do
     ps -p "$APP_PID" >/dev/null 2>&1 || { echo "✗ app exited early (no Metal display?)" >&2; exit 1; }
-    W=$(osascript -e 'tell application "System Events" to tell (first process whose unix id is '"$APP_PID"') to get item 1 of (get size of window 1)' 2>/dev/null || echo 0)
+    W=$(osascript -e 'tell application "System Events" to tell (first process whose unix id is '"$APP_PID"') to get item 1 of (get size of '"$MAIN_WINDOW"')' 2>/dev/null || echo 0)
     [ "${W:-0}" -ge 1000 ] 2>/dev/null && { main_up=1; break; }
     pause 0.5
   done
   [ "$main_up" = 1 ] || fail "main window never appeared"
   if pgrep -x SecurityAgent >/dev/null; then fail "SecurityAgent (Keychain dialog) is up"; fi
-  read -r WX WY WW WH <<<"$(osascript -e 'tell application "System Events" to tell (first process whose unix id is '"$APP_PID"') to get {position, size} of window 1' | tr -d ',')"
+  read -r WX WY WW WH <<<"$(osascript -e 'tell application "System Events" to tell (first process whose unix id is '"$APP_PID"') to get {position, size} of '"$MAIN_WINDOW" | tr -d ',')"
   # The first synthetic click after the app activates is swallowed by window activation: prime it.
   front
   local at; at="$(row_center beacon)"
