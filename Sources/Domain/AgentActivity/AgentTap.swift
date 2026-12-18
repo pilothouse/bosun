@@ -62,6 +62,12 @@ public struct AgentTapPoll: Equatable, Sendable {
 /// `<config>/projects/*/<sessionId>.jsonl`. Both are Claude Code's internal files, not an API:
 /// everything that knows their shape lives here and in `ClaudeTranscript`.
 ///
+/// tmux (#144): when the tag is on a tmux client, Claude runs under the tmux server, not under the tab,
+/// so the script asks each of the user's tmux servers (`${TMUX_TMPDIR:-/tmp}/tmux-<uid>/*`) which
+/// session and pane that client shows, and looks for Claude below the active pane first, then below any
+/// pane of the session. It never falls back to the plain tag search then: a server started by a tagged
+/// client copies that tab's tag into every later session.
+///
 /// The script goes in on stdin (`sh -s`), so it needs no quoting or encoding and runs the same under
 /// any remote login shell. It writes nothing and leaves no process behind.
 public enum AgentTap {
@@ -190,6 +196,8 @@ public enum AgentTap {
     /// `chunk <start> <end>` + exactly `end - start` transcript bytes + a newline, then `BOSUN-TAP END`.
     public static let script = """
     tag="\(paneTagVariable)=$1"; want="$2"; offset="$3"; cap=\(chunkCap)
+    # A poll runs no rc files, so tmux from Homebrew or /usr/local may be off PATH.
+    PATH="$PATH:/usr/local/bin:/opt/homebrew/bin"
     echo "BOSUN-TAP 1"
     # Every process carrying the pane's tag, in one pass: the pane's shell, Claude, Claude's children.
     tagged_pids() {
@@ -207,26 +215,70 @@ public enum AgentTap {
         ps -E -ww -p "$1" -o command= 2>/dev/null | tr ' ' '\\n' | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -n 1
       fi
     }
-    # Of the tagged processes, the ones Claude Code registered (<config>/sessions/<pid>.json); newest wins.
+    # Of the given pids, the session file of the newest one Claude Code registered (<config>/sessions/<pid>.json).
+    session_of() {
+      found=""
+      for pid in $1; do
+        for d in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME/.claude"; do
+          f="$d/sessions/$pid.json"
+          if [ -f "$f" ]; then
+            if [ -z "$found" ] || [ "$f" -nt "$found" ]; then found="$f"; fi
+            break
+          fi
+        done
+      done
+      if [ -z "$found" ]; then
+        for pid in $1; do
+          d=$(config_dir_of "$pid")
+          f="$d/sessions/$pid.json"
+          if [ -n "$d" ] && [ -f "$f" ]; then
+            if [ -z "$found" ] || [ "$f" -nt "$found" ]; then found="$f"; fi
+          fi
+        done
+      fi
+      echo "$found"
+    }
+    # The given pids and every process below them.
+    tree_of() {
+      roots=$(echo $1)
+      [ -n "$roots" ] || return 0
+      ps -A -o pid= -o ppid= 2>/dev/null | awk -v roots="$roots" '
+        BEGIN { n = split(roots, r, " "); for (i = 1; i <= n; i++) keep[r[i]] = 1 }
+        { parent[$1] = $2 }
+        END {
+          grew = 1
+          while (grew) {
+            grew = 0
+            for (p in parent) if (!(p in keep) && (parent[p] in keep)) { keep[p] = 1; grew = 1 }
+          }
+          for (p in keep) print p
+        }'
+    }
+    # tmux (#144): a tab that attaches to tmux tags only the tmux client; Claude runs under the server, which
+    # is usually older than the tab. For each tmux server of this user whose client carries the tag: a
+    # `client` line, `active <pid>` for the pane the client shows, `pane <pid>` for every pane of its session.
+    tmux_view() {
+      command -v tmux >/dev/null 2>&1 || return 0
+      for sock in "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"/*; do
+        [ -e "$sock" ] || continue
+        tmux -S "$sock" list-clients -F '#{client_pid} #{session_id} #{pane_pid}' 2>/dev/null |
+          while read -r cpid sess active; do
+            printf '%s\\n' $1 | grep -qx "$cpid" || continue
+            echo "client"
+            [ -n "$active" ] && echo "active $active"
+            tmux -S "$sock" list-panes -s -t "$sess" -F '#{pane_pid}' 2>/dev/null | sed 's/^/pane /'
+          done
+      done
+    }
     pids=$(tagged_pids)
-    best=""
-    for pid in $pids; do
-      for d in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME/.claude"; do
-        f="$d/sessions/$pid.json"
-        if [ -f "$f" ]; then
-          if [ -z "$best" ] || [ "$f" -nt "$best" ]; then best="$f"; fi
-          break
-        fi
-      done
-    done
-    if [ -z "$best" ]; then
-      for pid in $pids; do
-        d=$(config_dir_of "$pid")
-        f="$d/sessions/$pid.json"
-        if [ -n "$d" ] && [ -f "$f" ]; then
-          if [ -z "$best" ] || [ "$f" -nt "$best" ]; then best="$f"; fi
-        fi
-      done
+    view=$(tmux_view "$pids")
+    if [ -n "$view" ]; then
+      # The active pane's Claude, else any in the session; never the plain tag search: a server this tab's
+      # client started copied the tag into its global environment, so other tabs' sessions carry it too.
+      best=$(session_of "$(tree_of "$(echo "$view" | sed -n 's/^active //p')")")
+      [ -z "$best" ] && best=$(session_of "$(tree_of "$(echo "$view" | sed -n 's/^pane //p')")")
+    else
+      best=$(session_of "$pids")
     fi
     if [ -z "$best" ]; then echo "session -"; echo "BOSUN-TAP END"; exit 0; fi
     dir="${best%/sessions/*}"

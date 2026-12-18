@@ -2,70 +2,133 @@ import XCTest
 import Domain
 @testable import Infrastructure
 
-/// Runs the real poll script locally (#137) against a scratch Claude config directory and a real
-/// process tagged the way a Bosun pane tags its children. This exercises the macOS branch of the
+/// Runs the real poll script locally (#137) against a scratch Claude config directory and real
+/// processes tagged the way a Bosun pane tags its children. This exercises the macOS branch of the
 /// script (`ps -E`) end to end; the ssh transport differs only in how the same script is launched.
+///
+/// The tmux cases (#144) put a fake `tmux` first on the poll's PATH that answers `list-clients` and
+/// `list-panes` from files, so they run without tmux installed; the process tree and Claude's session
+/// files they point at are real.
 final class ProcessAgentTapRunnerTests: XCTestCase {
     private var root: URL!
     private var config: URL!
-    private var tagged: Process?
+    private var tmuxAnswers: URL!
+    private var started: [Process] = []
+    /// Processes a started shell launched; `Process` doesn't know them, so tearDown kills them by pid.
+    private var startedByShell: [Int32] = []
     private let pane = UUID()
 
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("AgentTapTests-\(UUID().uuidString)")
         config = root.appendingPathComponent("claude")
-        try FileManager.default.createDirectory(at: config.appendingPathComponent("sessions"),
-                                                withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: config.appendingPathComponent("projects/-w"),
-                                                withIntermediateDirectories: true)
+        tmuxAnswers = root.appendingPathComponent("tmux-answers")
+        for dir in [config.appendingPathComponent("sessions"), config.appendingPathComponent("projects/-w"),
+                    tmuxAnswers!] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
     }
 
     override func tearDownWithError() throws {
-        tagged?.terminate()
+        for pid in startedByShell { kill(pid, SIGTERM) }
+        for process in started where process.isRunning { process.terminate() }
         try? FileManager.default.removeItem(at: root)
     }
 
-    /// Start a long `sleep` carrying `LC_BOSUN_PANE=<tag>` (plus `extraEnvironment`) and register it as a
-    /// Claude session under `configDir` (default: the scratch config the poll is pointed at).
-    ///
-    /// The stand-in is an ad-hoc re-signed copy of `/bin/sleep`: macOS hides the environment of Apple
-    /// platform binaries from `ps -E`, while a third-party binary like Claude Code's shows it.
-    private func startClaude(tag: UUID, session: String, configDir: URL? = nil,
-                             extraEnvironment: [String: String] = [:]) throws {
-        let standIn = root.appendingPathComponent("claude-standin")
-        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: standIn.path)
+    // MARK: Fixtures
+
+    /// Start a long-running stand-in carrying `environment`. It is an ad-hoc re-signed copy of `/bin/sleep`:
+    /// macOS hides the environment of Apple platform binaries from `ps -E`, while a third-party binary
+    /// like Claude Code's or tmux's shows it.
+    @discardableResult
+    private func startStandIn(environment: [String: String] = [:]) throws -> Process {
+        let process = Process()
+        process.executableURL = try standIn()
+        process.arguments = ["30"]
+        process.environment = environment
+        try process.run()
+        started.append(process)
+        return process
+    }
+
+    private func standIn() throws -> URL {
+        let url = root.appendingPathComponent("standin")
+        guard !FileManager.default.fileExists(atPath: url.path) else { return url }
+        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: url.path)
         let sign = Process()
         sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        sign.arguments = ["--force", "--sign", "-", standIn.path]
+        sign.arguments = ["--force", "--sign", "-", url.path]
         sign.standardError = FileHandle.nullDevice
         try sign.run()
         sign.waitUntilExit()
-        let sleep = Process()
-        sleep.executableURL = standIn
-        sleep.arguments = ["30"]
-        sleep.environment = [AgentTap.paneTagVariable: AgentTap.paneTagValue(tag)].merging(extraEnvironment) { $1 }
-        try sleep.run()
-        tagged = sleep
-        let file = (configDir ?? config).appendingPathComponent("sessions/\(sleep.processIdentifier).json")
-        try Data(#"{"pid":\#(sleep.processIdentifier),"sessionId":"\#(session)","cwd":"/w","status":"busy"}"#.utf8)
-            .write(to: file)
+        return url
+    }
+
+    /// Register `pid` as a Claude Code session under `configDir` (default: the scratch config the poll is
+    /// pointed at), the way Claude Code writes `sessions/<pid>.json`.
+    private func register(_ pid: Int32, session: String, configDir: URL? = nil) throws {
+        let file = (configDir ?? config).appendingPathComponent("sessions/\(pid).json")
+        try Data(#"{"pid":\#(pid),"sessionId":"\#(session)","cwd":"/w","status":"busy"}"#.utf8).write(to: file)
+    }
+
+    /// A Claude Code session started in this pane: the process carries the pane's tag.
+    private func startClaude(tag: UUID, session: String, configDir: URL? = nil,
+                             extraEnvironment: [String: String] = [:]) throws {
+        let claude = try startStandIn(environment: [AgentTap.paneTagVariable: AgentTap.paneTagValue(tag)]
+                                          .merging(extraEnvironment) { $1 })
+        try register(claude.processIdentifier, session: session, configDir: configDir)
     }
 
     private func writeTranscript(_ session: String, _ text: String) throws {
         try Data(text.utf8).write(to: config.appendingPathComponent("projects/-w/\(session).jsonl"))
     }
 
+    /// A tmux client started in this pane: it carries the pane's tag; the session it shows does not.
+    private func startTmuxClient(tag: UUID) throws -> Int32 {
+        try startStandIn(environment: [AgentTap.paneTagVariable: AgentTap.paneTagValue(tag)]).processIdentifier
+    }
+
+    /// What the fake tmux answers: `clients` is `(client pid, session id, active pane pid)`, `panes` maps a
+    /// session id to its panes' pids.
+    private func tmuxServer(clients: [(Int32, String, Int32)], panes: [String: [Int32]]) throws {
+        let fake = root.appendingPathComponent("bin/tmux")
+        try FileManager.default.createDirectory(at: fake.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("""
+        #!/bin/sh
+        # list-clients → clients; list-panes … -t <session> … → panes-<session>
+        while [ $# -gt 0 ]; do
+          [ "$1" = list-clients ] && exec cat "\(tmuxAnswers.path)/clients"
+          [ "$1" = -t ] && exec cat "\(tmuxAnswers.path)/panes-$2"
+          shift
+        done
+
+        """.utf8).write(to: fake)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+        try Data(clients.map { "\($0.0) \($0.1) \($0.2)\n" }.joined().utf8)
+            .write(to: tmuxAnswers.appendingPathComponent("clients"))
+        for (session, pids) in panes {
+            try Data(pids.map { "\($0)\n" }.joined().utf8)
+                .write(to: tmuxAnswers.appendingPathComponent("panes-\(session)"))
+        }
+        // tmux's socket directory; the script asks the server behind each entry.
+        let sockets = root.appendingPathComponent("tmux-\(getuid())")
+        try FileManager.default.createDirectory(at: sockets, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: sockets.appendingPathComponent("default").path, contents: nil)
+    }
+
     private func poll(pane: UUID, sessionId: String? = nil, offset: Int = -1,
                       pollerConfigDir: String? = nil) async throws -> AgentTapPoll? {
         let base = AgentTap.invocation(target: .local, pane: pane, sessionId: sessionId, offset: offset)
+        let path = root.appendingPathComponent("bin").path + ":" + (ProcessInfo.processInfo.environment["PATH"] ?? "")
         let run = AgentTapInvocation(executable: base.executable, arguments: base.arguments,
                                      environment: ["CLAUDE_CONFIG_DIR": pollerConfigDir ?? config.path,
-                                                   "HOME": root.path],
+                                                   "HOME": root.path, "TMUX_TMPDIR": root.path, "PATH": path],
                                      stdin: base.stdin)
         return AgentTap.parse(try await ProcessAgentTapRunner().run(run))
     }
 
     private let line = #"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/w/a.swift"}}]}}"# + "\n"
+
+    // MARK: Claude started in the pane
 
     func testFindsTheTaggedProcessAndReadsItsTranscriptFromTheStart() async throws {
         try startClaude(tag: pane, session: "sess-1")
@@ -120,5 +183,96 @@ final class ProcessAgentTapRunnerTests: XCTestCase {
         try startClaude(tag: pane, session: "sess-new")
         let result = try await poll(pane: pane)
         XCTAssertEqual(result, AgentTapPoll(sessionId: "sess-new", chunk: nil))
+    }
+
+    // MARK: Claude inside tmux (#144)
+
+    func testFindsClaudeInTheActivePaneOfTheTaggedTmuxClient() async throws {
+        let client = try startTmuxClient(tag: pane)
+        let claude = try startStandIn().processIdentifier
+        try register(claude, session: "sess-t")
+        try writeTranscript("sess-t", line)
+        try tmuxServer(clients: [(client, "$1", claude)], panes: ["$1": [claude]])
+        let result = try await poll(pane: pane)
+        XCTAssertEqual(result?.sessionId, "sess-t")
+        XCTAssertEqual(result?.chunk?.bytes.count, line.utf8.count)
+    }
+
+    /// The usual case: the pane runs a shell and Claude is the shell's child.
+    func testFindsClaudeStartedFromThePanesShell() async throws {
+        let client = try startTmuxClient(tag: pane)
+        let pidFile = root.appendingPathComponent("claude.pid")
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+        shell.arguments = ["-c", "'\(try standIn().path)' 30 & echo $! > '\(pidFile.path)'; wait"]
+        shell.environment = [:]
+        try shell.run()
+        started.append(shell)
+        var claude: Int32?
+        for _ in 0..<100 where claude == nil {
+            claude = (try? String(contentsOf: pidFile, encoding: .utf8))
+                .flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            if claude == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        }
+        startedByShell += claude.map { [$0] } ?? []
+        try register(try XCTUnwrap(claude), session: "sess-sh")
+        try tmuxServer(clients: [(client, "$1", shell.processIdentifier)], panes: ["$1": [shell.processIdentifier]])
+        let result = try await poll(pane: pane)
+        XCTAssertEqual(result?.sessionId, "sess-sh")
+    }
+
+    func testFindsClaudeInAnotherPaneOfTheClientsSession() async throws {
+        let client = try startTmuxClient(tag: pane)
+        let idleShell = try startStandIn().processIdentifier
+        let claude = try startStandIn().processIdentifier
+        try register(claude, session: "sess-other-pane")
+        try tmuxServer(clients: [(client, "$2", idleShell)], panes: ["$2": [idleShell, claude]])
+        let result = try await poll(pane: pane)
+        XCTAssertEqual(result?.sessionId, "sess-other-pane")
+    }
+
+    /// The tile follows what the tab shows: the active pane's Claude, even when another pane's is newer.
+    func testTheActivePanesClaudeWinsOverANewerOneInTheSameSession() async throws {
+        let client = try startTmuxClient(tag: pane)
+        let active = try startStandIn().processIdentifier
+        let other = try startStandIn().processIdentifier
+        try register(active, session: "sess-active")
+        try register(other, session: "sess-newer")
+        let activeFile = config.appendingPathComponent("sessions/\(active).json").path
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -600)],
+                                              ofItemAtPath: activeFile)
+        try tmuxServer(clients: [(client, "$1", active)], panes: ["$1": [other, active]])
+        let result = try await poll(pane: pane)
+        XCTAssertEqual(result?.sessionId, "sess-active")
+    }
+
+    func testAnotherTabsTmuxClientIsNotThisPanesSession() async throws {
+        let otherClient = try startTmuxClient(tag: UUID())
+        let claude = try startStandIn().processIdentifier
+        try register(claude, session: "sess-theirs")
+        try tmuxServer(clients: [(otherClient, "$1", claude)], panes: ["$1": [claude]])
+        let result = try await poll(pane: pane)
+        XCTAssertEqual(result, AgentTapPoll(sessionId: nil, chunk: nil))
+    }
+
+    /// A tmux server started by this tab's client copies the tab's tag into its global environment, so
+    /// Claude in *other* tabs' sessions carries it too. Once the tag is on a tmux client, only tmux says
+    /// which session is this tab's.
+    func testATaggedTmuxClientNeverFallsBackToProcessesThatInheritedTheTag() async throws {
+        let client = try startTmuxClient(tag: pane)
+        let idleShell = try startStandIn().processIdentifier
+        try startClaude(tag: pane, session: "sess-in-another-tabs-tmux-session")
+        try tmuxServer(clients: [(client, "$1", idleShell)], panes: ["$1": [idleShell]])
+        let result = try await poll(pane: pane)
+        XCTAssertEqual(result, AgentTapPoll(sessionId: nil, chunk: nil))
+    }
+
+    func testATabWithoutTmuxStillFindsItsClaudeWhileATmuxServerRuns() async throws {
+        let otherClient = try startTmuxClient(tag: UUID())
+        let otherClaude = try startStandIn().processIdentifier
+        try tmuxServer(clients: [(otherClient, "$1", otherClaude)], panes: ["$1": [otherClaude]])
+        try startClaude(tag: pane, session: "sess-plain")
+        let result = try await poll(pane: pane)
+        XCTAssertEqual(result?.sessionId, "sess-plain")
     }
 }
