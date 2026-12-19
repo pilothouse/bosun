@@ -63,10 +63,11 @@ enum GitHubGraphQLQueries {
     /// An issue's first blockers with their repo, so the client keeps the same-repo ones. Rides the
     /// issue list queries instead of one REST `dependencies/blocked_by` call per item. The `first:`
     /// size doesn't change the point cost (a nested connection costs one request per parent node,
-    /// measured: a 50-issue page goes from 1 to 2 points); 5 keeps the payload small, and the
-    /// grouping only reads the first same-repo blocker. Needs the `sub_issues` feature header,
-    /// which the transport always sends.
-    static let blockedByField = "blockedBy(first: 5) { nodes { number repository { nameWithOwner } } }"
+    /// measured: a 50-issue page goes from 1 to 2 points at both 5 and 20). 20 matches the Owners
+    /// queries and leaves room for a same-repo blocker listed after cross-repo or unreadable ones,
+    /// which the client drops before the grouping reads the first. Needs the `sub_issues` feature
+    /// header, which the transport always sends.
+    static let blockedByField = "blockedBy(first: 20) { nodes { number repository { nameWithOwner } } }"
 
     /// Issues in a repo in the requested `$states` (open by default), newest first. Paged via `$cursor`.
     static let issues = """
