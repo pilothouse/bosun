@@ -92,6 +92,10 @@ final class MissionFocusCardsView: FlippedView {
     private let edge = BoxView()
     private var head = label("", mono(10.5, .semibold), .gray)
     private var signature: [String] = []
+    /// Whether the cards' rings may turn (#155).
+    var animates = true {
+        didSet { if animates != oldValue { setSpinners(in: list.doc, running: animates) } }
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -202,7 +206,7 @@ final class MissionFocusCardsView: FlippedView {
     private func statusMark(_ activity: MissionTileActivity, highlight: Bool, theme t: Theme) -> NSView {
         let size = z(8)
         switch activity {
-        case .working: return RingSpinnerView(size: size, lineWidth: z(1.5), color: t.txt3)
+        case .working: return RingSpinnerView(size: size, lineWidth: z(1.5), color: t.txt3, running: animates)
         case .attention: return Dot(t.swatch(.yellow), size)
         case .done: return Dot(Status.green, size)
         case .idle: return Dot(highlight ? Status.dim : t.swatch(.green), size)

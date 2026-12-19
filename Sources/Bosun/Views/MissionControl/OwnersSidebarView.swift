@@ -31,6 +31,10 @@ final class OwnersSidebarView: FlippedView {
     var onRemoveBlocker: ((String, String) -> Void)?
     var onAddBlocker: ((String, String) -> Void)?
     var onChooseBlocker: ((String, String) -> Void)?
+    /// Whether the rings in the selected card's detail may turn (#155).
+    var animates = true {
+        didSet { if animates != oldValue { detailPanel?.setAnimates(animates) } }
+    }
 
     /// What every region's look depends on besides its content.
     private struct Look: Equatable {
@@ -372,7 +376,8 @@ final class OwnersSidebarView: FlippedView {
                 addBlocker: { [weak self] blocker, target in self?.onAddBlocker?(blocker, target) },
                 chooseBlocker: { [weak self] blocker, target in self?.onChooseBlocker?(blocker, target) },
                 pickingChanged: { [weak self] open in self?.setPicking(open) })
-            return OwnersDetailPanel(spec, width: w - indent(spec.depth) - z(8), theme: t, actions: actions, live: live)
+            return OwnersDetailPanel(spec, width: w - indent(spec.depth) - z(8), theme: t, actions: actions, live: live,
+                                     animates: animates)
         }
     }
 }

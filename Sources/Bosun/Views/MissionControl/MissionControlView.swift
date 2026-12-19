@@ -117,8 +117,18 @@ final class MissionControlView: FlippedView {
     func presenceChanged(_ next: WindowPresence) {
         let wasSeen = presence.isSeen
         presence = next
+        applyAnimates()
         if !next.isSeen { keepOwnersClock(running: false) }
         if next.isSeen, !wasSeen { needsLayout = true }
+    }
+
+    /// Spinners and pulses run only while the window is seen and the app is frontmost (#155); hidden
+    /// tiles and rings (another page, the classic layout) hold still on their own.
+    private func applyAnimates() {
+        let animates = presence.animates
+        tiles.values.forEach { $0.animates = animates }
+        cards.animates = animates
+        owners.animates = animates
     }
 
     /// Back to the classic layout: nothing here shows, so the minute clock stops (the next layout in
@@ -698,6 +708,7 @@ final class MissionControlView: FlippedView {
 
     private func makeTile(_ id: UUID) -> MissionTileView {
         let tile = MissionTileView(sessionId: id)
+        tile.animates = presence.animates
         tile.onFocus = { [weak self] in self?.focusTile(id) }
         tile.onDoubleClick = { [weak self] in self?.switchViewFromHeader(id) }
         tile.onClose = { [weak self] in self?.terminal.requestCloseLentPane(id) }
