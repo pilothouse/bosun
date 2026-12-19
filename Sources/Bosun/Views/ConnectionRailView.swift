@@ -29,9 +29,10 @@ final class ConnectionRailView: FlippedView {
     /// for None). The App layer persists it (#102).
     var onSetColor: ((String, ConnectionColor?) -> Void)?
 
-    // Double-click is tracked here, not via the row's clickCount: selecting a connection rebuilds
-    // the rail and replaces the row between the two clicks, so AppKit's native double-click
-    // detection fired only intermittently ("sometimes doesn't open").
+    // Double-click is tracked here, not via the row's clickCount: selecting a connection used to
+    // rebuild the rail and replace the row between the two clicks, so AppKit's native double-click
+    // detection fired only intermittently ("sometimes doesn't open"). The rail-level timing stays
+    // correct however the rows are rebuilt.
     private var lastClickId: String?
     private var lastClickAt: TimeInterval = 0
     // Folder-header click timing (single click toggles collapse, a quick second renames), tracked
@@ -87,6 +88,14 @@ final class ConnectionRailView: FlippedView {
     private var dragTargetActive = false
     private var dragTargetFolderId: String?
 
+    /// SF Symbols and color swatches, made once instead of per row (#153).
+    private let images = RailImageCache()
+    /// The selection the rows were last styled for. A selection click restyles the rows of the old
+    /// and the new connection in place instead of rebuilding the list (#153).
+    private var renderedSelectedId = ""
+    private var rowColoredById: [String: Bool] = [:]        // token → its connection has a color (a stripe, never the bar)
+    private var selectionBarById: [String: NSView] = [:]   // token → the accent bar of a selected, uncolored row
+
     init(store: Store) {
         self.store = store
         super.init(frame: .zero)
@@ -106,6 +115,9 @@ final class ConnectionRailView: FlippedView {
     /// Only the **width** is an input: the rows are laid out against it, while the height only sizes
     /// the border, the pinned footer and the list's viewport, which `fitToHeight()` re-fits without
     /// rebuilding the rows (#125).
+    ///
+    /// The selection isn't an input either: a click restyles two rows in place (`restyleSelection`)
+    /// rather than rebuilding every row (#153).
     private struct Inputs: Equatable {
         let themeKey: String
         let scale: CGFloat
@@ -113,7 +125,6 @@ final class ConnectionRailView: FlippedView {
         let connections: [Domain.Connection]
         let folders: [Domain.Folder]
         let collapsedFolderIds: Set<String>
-        let selectedConnId: String
     }
     private var gate = RebuildGate<Inputs>()
 
@@ -132,8 +143,13 @@ final class ConnectionRailView: FlippedView {
         if draggingId != nil { return }
         let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, width: bounds.width,
                             connections: store.domainConnections, folders: store.domainFolders,
-                            collapsedFolderIds: store.collapsedFolderIds, selectedConnId: store.selectedConnId)
-        if gate.shouldRebuild(for: inputs) { rebuild() } else { fitToHeight() }
+                            collapsedFolderIds: store.collapsedFolderIds)
+        if gate.shouldRebuild(for: inputs) {
+            rebuild()
+        } else {
+            fitToHeight()
+            restyleSelection()
+        }
     }
 
     /// The list's top edge, below the search header.
@@ -221,8 +237,7 @@ final class ConnectionRailView: FlippedView {
             return box
         }
         let icon = NSImageView()
-        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: z(10), weight: .medium))
+        icon.image = images.symbol(symbol, pointSize: z(10), weight: .medium)
         icon.contentTintColor = t.txt3
         icon.imageScaling = .scaleProportionallyDown
         icon.frame = NSRect(x: (size - z(12)) / 2, y: (size - z(12)) / 2, width: z(12), height: z(12))
@@ -255,15 +270,20 @@ final class ConnectionRailView: FlippedView {
         }
         row.addSubview(sectionCount("\(count)", width: w, t: t))
 
-        // Right-click → Rename / Delete (the cascade-delete confirm lives in the App layer).
+        row.menuProvider = { [weak self] in self?.folderMenu(folderId: id) }
+        return row
+    }
+
+    /// A folder header's right-click menu: Rename / Delete (the cascade-delete confirm lives in the App
+    /// layer). Built as it opens.
+    private func folderMenu(folderId id: String) -> NSMenu {
         let menu = NSMenu()
         let rename = NSMenuItem(title: "Rename…", action: #selector(renameFolderMenuAction(_:)), keyEquivalent: "")
         rename.target = self; rename.representedObject = id
         let remove = NSMenuItem(title: "Delete…", action: #selector(deleteFolderMenuAction(_:)), keyEquivalent: "")
         remove.target = self; remove.representedObject = id
         menu.addItem(rename); menu.addItem(.separator()); menu.addItem(remove)
-        row.menu = menu
-        return row
+        return menu
     }
 
     /// A connection row (the demo's `.r-row`): the icon box, the name over its host / path, and the
@@ -278,14 +298,13 @@ final class ConnectionRailView: FlippedView {
 
         // Connection color (#102): a solid leading stripe marks the connection, selected or not, in
         // place of the accent bar. No wash over the row, so the names read the same on every row.
+        rowColoredById[token] = c.color != nil
         if let color = c.color {
             let stripe = BoxView(bg: t.swatch(color))
             stripe.frame = NSRect(x: 0, y: 0, width: z(3), height: h)
             row.addSubview(stripe)
         } else if selected {
-            let bar = BoxView(bg: t.accent)
-            bar.frame = NSRect(x: 0, y: 0, width: z(2), height: h)
-            row.addSubview(bar)
+            addSelectionBar(to: row, token: token, t: t)
         }
         row.addSubview(iconBox(glyph: c.kind == .ssh ? "terminal" : "folder", rowHeight: h, t: t))
 
@@ -323,7 +342,43 @@ final class ConnectionRailView: FlippedView {
         starHit.addSubview(star)
         row.addSubview(starHit)
 
-        // Right-click → Connect / Open / Edit / Duplicate / Delete / Move to folder / Color.
+        // Right-click anywhere on the row — the drag catcher and the star have no menu of their own,
+        // so the click falls through to the row — builds its menu as it opens.
+        row.menuProvider = { [weak self] in self?.connectionMenu(c, currentFolderId: currentFolderId) }
+        return row
+    }
+
+    /// The selected row's 2pt accent bar (`.r-row.on`), at the row's leading edge under its content.
+    private func addSelectionBar(to row: NSView, token: String, t: Theme) {
+        let bar = BoxView(bg: t.accent)
+        bar.frame = NSRect(x: 0, y: 0, width: z(2), height: row.frame.height)
+        row.addSubview(bar, positioned: .below, relativeTo: nil)
+        selectionBarById[token] = bar
+    }
+
+    /// Restyle the rows of the previously and the newly selected connection in place: the hover fill
+    /// and, on an uncolored row, the accent bar. A connection shows on two rows when it's a favorite.
+    private func restyleSelection() {
+        let selected = store.selectedConnId
+        guard selected != renderedSelectedId else { return }
+        let t = store.theme
+        for (token, connId) in rowConnId where connId == selected || connId == renderedSelectedId {
+            guard let row = rowsById[token] else { continue }
+            let isSelected = connId == selected
+            row.setBase(isSelected ? t.hover : nil)
+            if isSelected, rowColoredById[token] == false, selectionBarById[token] == nil {
+                addSelectionBar(to: row, token: token, t: t)
+            } else if !isSelected {
+                selectionBarById.removeValue(forKey: token)?.removeFromSuperview()
+            }
+        }
+        renderedSelectedId = selected
+    }
+
+    /// A connection row's right-click menu: Connect / Open / Edit / Duplicate / Delete / Move to folder
+    /// / Color. Built as it opens, so no row holds a menu at rest (#153).
+    private func connectionMenu(_ c: Connection, currentFolderId: String?) -> NSMenu {
+        let t = store.theme
         let menu = NSMenu()
         let openTitle = c.kind == .ssh ? "Connect" : "Open in Terminal"
         let connect = NSMenuItem(title: openTitle, action: #selector(connectMenuAction(_:)), keyEquivalent: "")
@@ -343,10 +398,7 @@ final class ConnectionRailView: FlippedView {
             menu.addItem(moveItem)
         }
         menu.addItem(colorMenuItem(connId: c.id, current: c.color, t: t))
-        row.menu = menu
-        drag.menu = menu        // the catcher covers most of the row, so it carries the menu too
-        starHit.menu = menu
-        return row
+        return menu
     }
 
     /// Holds a "Move to folder…" submenu choice for `moveToFolderMenuAction`. `folderId == nil`
@@ -400,40 +452,19 @@ final class ConnectionRailView: FlippedView {
         let none = NSMenuItem(title: "None", action: #selector(colorMenuAction(_:)), keyEquivalent: "")
         none.target = self; none.representedObject = ColorTarget(connId: connId, color: nil)
         none.state = current == nil ? .on : .off
-        none.image = swatchImage(nil)
+        none.image = images.swatch(nil, theme: t)
         submenu.addItem(none)
         submenu.addItem(.separator())
         for color in ConnectionColor.allCases {
             let item = NSMenuItem(title: color.label, action: #selector(colorMenuAction(_:)), keyEquivalent: "")
             item.target = self; item.representedObject = ColorTarget(connId: connId, color: color)
             item.state = color == current ? .on : .off
-            item.image = swatchImage(t.swatch(color))
+            item.image = images.swatch(color, theme: t)
             submenu.addItem(item)
         }
         let parent = NSMenuItem(title: "Color", action: nil, keyEquivalent: "")
         parent.submenu = submenu
         return parent
-    }
-
-    /// A 12pt menu swatch: a filled circle in `fill`, or — for None — an empty ring with a slash.
-    private func swatchImage(_ fill: NSColor?) -> NSImage {
-        NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
-            let circle = NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1))
-            if let fill {
-                fill.setFill()
-                circle.fill()
-            } else {
-                NSColor.secondaryLabelColor.setStroke()
-                circle.lineWidth = 1
-                circle.stroke()
-                let slash = NSBezierPath()
-                slash.move(to: NSPoint(x: rect.minX + 3, y: rect.minY + 3))
-                slash.line(to: NSPoint(x: rect.maxX - 3, y: rect.maxY - 3))
-                slash.lineWidth = 1
-                slash.stroke()
-            }
-            return true
-        }
     }
 
     /// Single click selects; a second click on the same row within the system double-click
@@ -604,8 +635,7 @@ final class ConnectionRailView: FlippedView {
         let search = BoxView(bg: t.card, radius: z(8), border: t.line2)
         search.frame = NSRect(x: z(12), y: z(12), width: searchW, height: searchH)
         let mag = NSImageView()
-        mag.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: z(10), weight: .medium))
+        mag.image = images.symbol("magnifyingglass", pointSize: z(10), weight: .medium)
         mag.contentTintColor = t.txt4
         mag.imageScaling = .scaleProportionallyDown
         mag.frame = NSRect(x: z(10), y: (searchH - z(12)) / 2, width: z(12), height: z(12))
@@ -688,6 +718,8 @@ final class ConnectionRailView: FlippedView {
         listDoc = doc
         rowsById = [:]; sectionTokensById = [:]; sectionConnIdsById = [:]; sectionTopById = [:]
         rowConnId = [:]; rowFolderById = [:]; dragReorderOnlyById = [:]; dropBands = []
+        rowColoredById = [:]; selectionBarById = [:]
+        renderedSelectedId = store.selectedConnId
         var y: CGFloat = z(4)
 
         func place(_ hint: NSView) { hint.frame.origin.y = y; doc.addSubview(hint); y += hint.frame.height + z(4) }
