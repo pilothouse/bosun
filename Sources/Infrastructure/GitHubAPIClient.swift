@@ -16,9 +16,10 @@ public actor GitHubAPIClient: GitHubAPI {
     private let restBaseURL: URL
     private let graphQLURL: URL
     private let decoder: JSONDecoder
-    /// The last rate-limit snapshot seen on any response (`validate` refreshes it). Actor-isolated,
-    /// so the background scheduler reads a coherent value through `rateLimitSnapshot()` (#97).
-    private var lastRateLimit: RateLimit?
+    /// The last rate-limit snapshot per budget (`validate` records every response into it).
+    /// Actor-isolated, so the background scheduler reads a coherent value through
+    /// `rateLimitBudgets()` (#97).
+    private var budgets = RateLimitBudgets()
 
     public init(tokenStore: GitHubTokenStore,
                 session: URLSession = .shared,
@@ -246,7 +247,7 @@ public actor GitHubAPIClient: GitHubAPI {
         return users.map { $0.toDomain() }
     }
 
-    public func rateLimitSnapshot() async -> RateLimit? { lastRateLimit }
+    public func rateLimitBudgets() async -> RateLimitBudgets { budgets }
 
     public func searchIssues(owner: String, repo: String, query: String) async throws -> [GitHubItem] {
         // Scope the search to this repo's issues (never PRs) and cap it — the picker only needs a
@@ -258,7 +259,7 @@ public actor GitHubAPIClient: GitHubAPI {
             URLQueryItem(name: "sort", value: "updated")
         ])
         let request = try await authorizedRequest(url: url, method: "GET")
-        let (data, _) = try await perform(request)
+        let (data, _) = try await perform(request, budget: .search)
         let dto: IssueSearchDTO = try decode(data)
         return dto.items.map { $0.toDomain(owner: owner, repo: repo) }
     }
@@ -303,7 +304,7 @@ public actor GitHubAPIClient: GitHubAPI {
         // Opt into the sub-issues schema so `Issue.parent` resolves. Harmless once the field is GA;
         // required while it's still behind the preview flag. Additive — other queries ignore it.
         request.setValue("sub_issues", forHTTPHeaderField: "GraphQL-Features")
-        let (data, http) = try await perform(request)
+        let (data, http) = try await perform(request, budget: .graphql)
         let budget = RateLimit.parse(headers: stringHeaders(http))
 
         // A GraphQL 200 is routinely *partially* successful: GitHub nulls out only the fields this
@@ -344,7 +345,10 @@ public actor GitHubAPIClient: GitHubAPI {
         return request
     }
 
-    private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    /// Send `request` and map its status. `budget` is the rate-limit budget the request spends,
+    /// used to file the response's snapshot when its headers don't name one.
+    private func perform(_ request: URLRequest,
+                         budget: RateLimitResource = .core) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         let response: URLResponse
         do {
@@ -360,22 +364,23 @@ public actor GitHubAPIClient: GitHubAPI {
         // The token was refused: drop the store's in-memory copy so the next request re-reads the
         // Keychain, which may hold a newer token than the one just sent.
         if http.statusCode == 401 { await tokens.forgetCachedToken() }
-        try validate(http)
+        try validate(http, budget: budget)
         return (data, http)
     }
 
     /// Map an HTTP status to a `GitHubAPIError`. A 403/429 is read as a rate-limit only when the
     /// `x-ratelimit-*` headers say the budget is spent — otherwise it's a plain forbidden. Every
-    /// response (any status) refreshes `lastRateLimit` so the scheduler can throttle proactively (#97).
-    private func validate(_ http: HTTPURLResponse) throws {
-        if let snapshot = RateLimit.parse(headers: stringHeaders(http)) { lastRateLimit = snapshot }
+    /// response (any status) is recorded in `budgets`, under the budget its `x-ratelimit-resource`
+    /// names (else `budget`), so the scheduler can throttle on the right one (#97).
+    private func validate(_ http: HTTPURLResponse, budget: RateLimitResource) throws {
+        let limit = RateLimit.parse(headers: stringHeaders(http))
+        if let limit { budgets.record(limit, fallback: budget) }
         switch http.statusCode {
         case 200...299:
             return
         case 401:
             throw GitHubAPIError.unauthorized
         case 403, 429:
-            let limit = RateLimit.parse(headers: stringHeaders(http))
             if http.statusCode == 429 || limit?.isExhausted == true {
                 throw GitHubAPIError.rateLimited(resetAt: limit?.resetAt)
             }
