@@ -15,8 +15,9 @@
 #   6. after scrolling to the end the last rows are there and clickable: a click selects (the row shows
 #      its accent bar, the row selected before loses it), and the selection survives scrolling away and
 #      back;
-#   7. a row's right-click menu works (Duplicate), also when the right-click lands on the row's star,
-#      and a folder header's right-click menu offers Rename.
+#   7. a row's right-click menu works (Duplicate), also when the right-click or a Control-click lands on
+#      the row's star (which must not toggle the favorite), and a folder header's right-click menu
+#      offers Rename.
 # A screenshot lands in .build/rail-verify-<theme>.png.
 #
 # Isolation: the run uses a copy of the binary, `.build/debug/BosunRailVerify`, so it gets its own
@@ -167,6 +168,13 @@ star_at() {
     NF==5 && ($1=="☆" || $1=="★") { sx[NR] = int($2 + $4 / 2); sy[NR] = $3 + $5 / 2 }
     END { for (i in sx) if (cy != "" && sy[i] - cy < 12 && cy - sy[i] < 12) { print sx[i], int(sy[i]); exit } }' "$SNAP"
 }
+# star_glyph <label> — the favorite star ("☆" or "★") on the same row as <label>.
+star_glyph() {
+  awk -F'|' -v l="$1" '
+    NF==5 && $1==l { cy = $3 + $5 / 2 }
+    NF==5 && ($1=="☆" || $1=="★") { g[NR] = $1; sy[NR] = $3 + $5 / 2 }
+    END { for (i in g) if (cy != "" && sy[i] - cy < 12 && cy - sy[i] < 12) { print g[i]; exit } }' "$SNAP"
+}
 
 # wait_for <seconds> <what> <command…> — re-snapshot until the command succeeds.
 wait_for() {
@@ -252,11 +260,11 @@ bar_check() {
   echo "  '$1' is $2 (bar $bar, row $inner)"
 }
 
-# menu_pick <x> <y> <type-select prefix> — right-click a point and choose a context-menu item by NSMenu
-# type-select (context menus are not in the accessibility tree).
+# menu_pick <x> <y> <type-select prefix> [right|ctrl] — right-click (or Control-click) a point and choose
+# a context-menu item by NSMenu type-select (context menus are not in the accessibility tree).
 menu_pick() {
   [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] || fail "menu_pick needs a point and a prefix"
-  click 1 "$1" "$2" right
+  click 1 "$1" "$2" "${4:-right}"
   key "keystroke \"$3\""
   pause 0.3
   key "key code 36"   # Return
@@ -382,6 +390,13 @@ for THEME in $THEMES; do
   # shellcheck disable=SC2086
   menu_pick $star "dup"
   wait_for 5 "node-0999 (copy)" has "node-0999 (copy)"
+  # A Control-click on the star is a one-button mouse's right-click: the row's menu, not a favorite.
+  star="$(star_at node-0998)"
+  [ -n "$star" ] || fail "node-0998's star is not on screen"
+  # shellcheck disable=SC2086
+  menu_pick $star "dup" ctrl
+  wait_for 5 "node-0998 (copy) from a Control-click on the star" has "node-0998 (copy)"
+  [ "$(star_glyph node-0998)" = "☆" ] || fail "a Control-click on node-0998's star toggled the favorite"
   reveal "RENAMED"
   p="$(at RENAMED)"
   # shellcheck disable=SC2086
@@ -390,7 +405,7 @@ for THEME in $THEMES; do
   key "key code 53"   # Esc cancels the rename
   wait_for 5 "the rename editor to close" no_field
   has "RENAMED" || fail "cancelling the rename lost the folder name"
-  echo "✓ [$THEME] row, star and folder-header context menus work"
+  echo "✓ [$THEME] row, star (right-click and Control-click) and folder-header context menus work"
 
   screencapture -x -o -R"$WX,$WY,$WW,$WH" "$REPO/.build/rail-verify-$THEME.png"
 done

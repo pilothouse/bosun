@@ -15,8 +15,8 @@ private struct RailStyleKey: Equatable {
 ///
 /// Rows are reused (#153): the rail keeps one per row near its viewport and `configure`s a spare one
 /// for the row that scrolls in. The whole row, star aside, takes the mouse — a press that moves is a
-/// drag, one that doesn't is a click — and its right-click menu is built as it opens. The star toggles
-/// the favorite; a right-click on it falls through to the row.
+/// drag, one that doesn't is a click — and its right-click menu is built as it opens. A click on the
+/// star toggles the favorite; a right-click or Control-click on it opens the row's menu.
 final class RailConnectionRow: FlippedView {
     private(set) var model: RailRowModel?
     var onPress: ((RailConnectionRow, NSEvent) -> Void)?
@@ -32,7 +32,7 @@ final class RailConnectionRow: FlippedView {
     private let icon = NSImageView()
     private let nameLabel = label("", sys(12.5, .medium), .labelColor)
     private let metaLabel = label("", mono(10.5), .labelColor)
-    private let starHit = ClickRow()
+    private let starHit = RailStarButton()
     private let starLabel = label("", sys(11), .labelColor, align: .center)
 
     private var styledFor: RailStyleKey?
@@ -53,6 +53,10 @@ final class RailConnectionRow: FlippedView {
         starHit.onClick = { [weak self] in
             guard let self else { return }
             self.onToggleFavorite?(self)
+        }
+        starHit.menuProvider = { [weak self] in
+            guard let self else { return nil }
+            return self.menuProvider?(self)
         }
         // Under the content: the color stripe and the selection bar sit at the leading edge.
         for view in [stripe, selectionBar, iconBox, nameLabel, metaLabel, starHit] as [NSView] { addSubview(view) }
@@ -162,7 +166,15 @@ final class RailConnectionRow: FlippedView {
         guard !isHidden, frame.contains(point) else { return nil }
         return starHit.frame.contains(convert(point, from: superview)) ? starHit : self
     }
-    override func mouseDown(with event: NSEvent) { onPress?(self, event) }
+    override func mouseDown(with event: NSEvent) {
+        // A Control-click is a right-click for one-button mice and trackpads: open the menu, don't
+        // start a press (AppKit usually opens it before `mouseDown`; this covers the case it doesn't).
+        if event.modifierFlags.contains(.control), let menu = menuProvider?(self) {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+            return
+        }
+        onPress?(self, event)
+    }
     override func mouseDragged(with event: NSEvent) { onDrag?(self, event) }
     override func mouseUp(with event: NSEvent) { onRelease?(self, event) }
     override func menu(for event: NSEvent) -> NSMenu? { menuProvider?(self) }
@@ -177,6 +189,45 @@ final class RailConnectionRow: FlippedView {
     }
     override func mouseEntered(with event: NSEvent) { layer?.backgroundColor = hoverColor }
     override func mouseExited(with event: NSEvent) { layer?.backgroundColor = baseColor }
+}
+
+/// A rail row's favorite star hit zone: highlights on hover and toggles the favorite on a click. Its
+/// right-click and Control-click open the row's menu (`menuProvider`) and never toggle the favorite.
+private final class RailStarButton: FlippedView {
+    var onClick: (() -> Void)?
+    var menuProvider: (() -> NSMenu?)?
+    var hoverColor: NSColor?
+    private var tracking: NSTrackingArea?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// The star glyph is a label; the whole zone takes the mouse.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        !isHidden && frame.contains(point) ? self : nil
+    }
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) {
+            if let menu = menuProvider?() { NSMenu.popUpContextMenu(menu, with: event, for: self) }
+            return
+        }
+        onClick?()
+    }
+    override func menu(for event: NSEvent) -> NSMenu? { menuProvider?() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.activeInActiveApp, .mouseEnteredAndExited, .inVisibleRect],
+                                  owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+    override func mouseEntered(with event: NSEvent) { layer?.backgroundColor = hoverColor?.cgColor }
+    override func mouseExited(with event: NSEvent) { layer?.backgroundColor = nil }
 }
 
 /// A section header of the rail (the demo's `.r-sec`): an uppercase, letter-spaced label in txt3 with
