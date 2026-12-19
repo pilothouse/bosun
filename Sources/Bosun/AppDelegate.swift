@@ -153,6 +153,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    /// libghostty's app-wide focus follows Bosun's activation (#148); each surface tracks its own focus.
+    func applicationDidBecomeActive(_ notification: Notification) { ghostty.setFocus(true) }
+    func applicationDidResignActive(_ notification: Notification) { ghostty.setFocus(false) }
+
     /// Flush the latest UI state (notably the orgs panel's live scroll offset, which is mirrored into
     /// the store as the user scrolls but only written by a `persist()`) so a scroll-then-quit with no
     /// other change still restores where the user left off.

@@ -75,6 +75,18 @@ final class GhosttySurfaceView: NSView {
     /// can't leak a hidden cursor by hiding twice or unhiding when already visible.
     private var cursorHidden = false
 
+    /// What libghostty was last told about this surface (#148): on screen, holding the keyboard, and
+    /// which display drives its frame pacing. Many notifications re-check these; only a change is pushed.
+    private var visibilityGate = PushGate<Bool>()
+    private var focusGate = PushGate<Bool>()
+    private var displayGate = PushGate<UInt32>()
+
+    /// Notification tokens for the window this surface sits in, re-registered when it moves to another
+    /// window (the dock ↔ a Mission Control tile keeps the same window; closing a pane leaves none).
+    private var windowObservers: [NSObjectProtocol] = []
+    /// App activation tokens, registered once for the surface's life.
+    private var appObservers: [NSObjectProtocol] = []
+
     override var acceptsFirstResponder: Bool { true }
 
     /// `command`, when set, is the shell command line the surface runs instead of the default
@@ -131,6 +143,12 @@ final class GhosttySurfaceView: NSView {
             }
         }
         if surface == nil { Log.ghostty.error("ghostty_surface_new failed") }
+
+        // libghostty starts a surface visible and focused; a new one is neither until it lands on
+        // screen as the key window's first responder (#148).
+        pushVisible(false)
+        pushFocus(false)
+        observeAppActivation()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) unsupported") }
@@ -172,6 +190,7 @@ final class GhosttySurfaceView: NSView {
     }
 
     deinit {
+        (windowObservers + appObservers).forEach { NotificationCenter.default.removeObserver($0) }
         if cursorHidden { NSCursor.unhide() }
         if let surface { ghostty_surface_free(surface) }
     }
@@ -183,7 +202,10 @@ final class GhosttySurfaceView: NSView {
         if let window { layer?.contentsScale = window.backingScaleFactor }
         updateContentScale()
         updateSurfaceSize()
-        if let surface, let window { ghostty_surface_set_focus(surface, window.isKeyWindow) }
+        observeWindow()
+        syncDisplay()
+        syncOcclusion()
+        syncFocus()
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -222,14 +244,105 @@ final class GhosttySurfaceView: NSView {
     // MARK: Focus
 
     override func becomeFirstResponder() -> Bool {
-        if let surface { ghostty_surface_set_focus(surface, true) }
+        // `window.firstResponder` isn't this view yet; it is about to be.
+        pushFocus(isFocused(asFirstResponder: true))
         onFocus?()
         return super.becomeFirstResponder()
     }
 
     override func resignFirstResponder() -> Bool {
-        if let surface { ghostty_surface_set_focus(surface, false) }
+        pushFocus(false)
         return super.resignFirstResponder()
+    }
+
+    // MARK: Presence (#148)
+
+    /// A surface that isn't on screen stops drawing: libghostty pauses its display link and renderer
+    /// until told it's visible again, then redraws at once. Re-checked whenever the surface moves,
+    /// it or an ancestor is hidden/shown (an inactive tab, an off-page Mission Control tile), or the
+    /// window's occlusion changes (hidden or background app, minimized, covered).
+    private func syncOcclusion() {
+        let windowVisible = window.map { $0.isVisible && $0.occlusionState.contains(.visible) } ?? false
+        pushVisible(TerminalSurfacePresence.isVisible(hasWindow: window != nil,
+                                                      hidden: isHiddenOrHasHiddenAncestor,
+                                                      windowVisible: windowVisible))
+    }
+
+    /// Only the key window's first responder is focused, and only while the app is active: every other
+    /// surface shows a hollow cursor and stops its blink timer, and focus-reporting apps (DECSET 1004)
+    /// see the right focus events.
+    private func syncFocus() {
+        pushFocus(isFocused(asFirstResponder: window?.firstResponder === self))
+    }
+
+    private func isFocused(asFirstResponder: Bool) -> Bool {
+        TerminalSurfacePresence.isFocused(isKeyWindow: window?.isKeyWindow ?? false,
+                                          appActive: NSApp.isActive,
+                                          isFirstResponder: asFirstResponder)
+    }
+
+    /// Ties the surface's display link to the screen its window is on, so it paces frames at that
+    /// display's refresh rate rather than the main display's.
+    private func syncDisplay() {
+        guard let surface,
+              let number = window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+              displayGate.shouldPush(number.uint32Value) else { return }
+        ghostty_surface_set_display_id(surface, number.uint32Value)
+    }
+
+    private func pushVisible(_ visible: Bool) {
+        guard let surface, visibilityGate.shouldPush(visible) else { return }
+        ghostty_surface_set_occlusion(surface, visible)   // libghostty's flag means "visible"
+    }
+
+    private func pushFocus(_ focused: Bool) {
+        guard let surface, focusGate.shouldPush(focused) else { return }
+        ghostty_surface_set_focus(surface, focused)
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        syncOcclusion()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        syncOcclusion()
+    }
+
+    /// A move between superviews in the same window (the dock ↔ a Mission Control tile) needn't call
+    /// `viewDidMoveToWindow`, yet it can change whether an ancestor is hidden.
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        syncOcclusion()
+    }
+
+    /// Observe the window the surface now sits in; nothing when it left every window. Replaces the
+    /// previous window's observers.
+    private func observeWindow() {
+        windowObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        windowObservers = []
+        guard let window else { return }
+        let syncs: [(Notification.Name, (GhosttySurfaceView) -> Void)] = [
+            (NSWindow.didChangeOcclusionStateNotification, { $0.syncOcclusion() }),
+            (NSWindow.didBecomeKeyNotification, { $0.syncFocus() }),
+            (NSWindow.didResignKeyNotification, { $0.syncFocus() }),
+            (NSWindow.didChangeScreenNotification, { $0.syncDisplay() }),
+        ]
+        windowObservers = syncs.map { name, sync in
+            NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                if let self { sync(self) }
+            }
+        }
+    }
+
+    private func observeAppActivation() {
+        let center = NotificationCenter.default
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+            appObservers.append(center.addObserver(forName: name, object: NSApp, queue: .main) { [weak self] _ in
+                self?.syncFocus()
+            })
+        }
     }
 
     // MARK: Mouse
