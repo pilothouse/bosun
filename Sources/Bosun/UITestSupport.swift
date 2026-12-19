@@ -342,6 +342,41 @@ enum UITestFixtures {
     ]
 
     static let folders: [Domain.Folder] = [harborFolder, lighthouseFolder]
+
+    // MARK: Bulk connections (scripts/rail-verify.sh)
+
+    /// How many generated connections to add to the seed: `BOSUN_UI_TEST_CONNECTIONS=<n>`, 0 when unset
+    /// or not a positive number. Only `scripts/rail-verify.sh` sets it, to drive a rail far taller than
+    /// its viewport (#153).
+    static func bulkConnectionCount(environment: [String: String]) -> Int {
+        max(0, Int(environment["BOSUN_UI_TEST_CONNECTIONS"] ?? "") ?? 0)
+    }
+
+    /// `count` generated local-folder connections `node-0001`… after the fixtures. Twenty per folder
+    /// ("Fleet 01", "Fleet 02", …) except the last twenty, which stay ungrouped, so the rail's very last
+    /// row is the last node. Every 500th node, offset by 250 (node-0250, node-0750), is a favorite.
+    /// Ids are derived from the index, so every run seeds the same rail.
+    static func bulkConnections(count: Int) -> (connections: [Domain.Connection], folders: [Domain.Folder]) {
+        guard count > 0 else { return ([], []) }
+        let perFolder = 20
+        let grouped = max(0, count - perFolder)
+        let folderCount = (grouped + perFolder - 1) / perFolder
+        let folders = (0..<folderCount).map { index in
+            Domain.Folder(id: bulkID(prefix: "F1000000", index + 1), name: String(format: "Fleet %02d", index + 1))
+        }
+        let connections = (1...count).map { number in
+            let name = String(format: "node-%04d", number)
+            return Domain.Connection(id: bulkID(prefix: "B0000000", number), name: name,
+                                     kind: .localFolder(path: "/tmp/rail-verify/\(name)"),
+                                     isFavorite: number % 500 == 250,
+                                     folderId: number <= grouped ? folders[(number - 1) / perFolder].id : nil)
+        }
+        return (connections, folders)
+    }
+
+    private static func bulkID(prefix: String, _ number: Int) -> UUID {
+        UUID(uuidString: String(format: "%@-0000-4000-8000-%012d", prefix, number))!
+    }
 }
 
 // MARK: - Fake GitHub API (stateful)

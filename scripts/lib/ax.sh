@@ -32,7 +32,7 @@
 # accessibility tree, then aim at a point a fixed distance from it; keeping those distances here, in one
 # place, keeps the scripts in step when a view's layout changes.
 
-# A connection rail row (ConnectionRailView.connRow), from the left edge of the rail's scroll area —
+# A connection rail row (RailConnectionRow), from the left edge of the rail's scroll area —
 # which sits 1pt left of the row: the connection's 3pt color stripe, then plain panel up to the 22pt
 # icon box (16pt into the row). Both layouts share the rail.
 RAIL_STRIPE_X=1

@@ -94,6 +94,27 @@ Two things to know:
 - **The launch tab has no busy hook.** It is created before the saved preferences load, so the script
   runs its command in a ⌘T tab. Keystrokes are sent only while the script's own process is frontmost.
 
+## 1e. `scripts/rail-verify.sh` — the connection rail with 1,000 connections, in every theme
+
+Issue #153's end-to-end check. `BOSUN_UI_TEST_CONNECTIONS=1000` adds `node-0001`…`node-1000` to the
+UI-test seed (twenty per "Fleet NN" folder, the last twenty ungrouped). It asserts that the rail holds
+views only for the rows near its viewport, then drives folder collapse / expand / inline rename, a drag
+reorder within a folder and a drag onto another folder's header, the search filter and Esc, selection
+at the very end of the list (the accent bar, from pixels) surviving a scroll away and back, and the
+row, star and folder-header context menus.
+
+```sh
+swift build --disable-sandbox
+bash scripts/rail-verify.sh               # → PASS + .build/rail-verify-<theme>.png
+```
+
+Two things to know:
+
+- **Only rows near the viewport exist**, in the accessibility tree too. A row scrolled far away has no
+  label to find, so the script scrolls (`scripts/lib/wheel.swift`) until the label it needs is on screen.
+- **Re-read positions after every scroll.** The script snapshots the rail again after each wheel; aiming
+  from a snapshot taken before a scroll right-clicked the wrong row's star.
+
 ## 2. `BosunUITests.swift` — the XCUITest bundle (attempted)
 
 `XCUIApplication(url:)`-launches the packaged app with `BOSUN_UI_TEST=1` and asserts the window +

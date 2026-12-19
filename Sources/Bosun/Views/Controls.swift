@@ -124,9 +124,6 @@ final class ClickRow: FlippedView {
     var onHoverChange: ((Bool) -> Void)?
     /// When set, the row shows this cursor on hover (e.g. a pointing hand for link-like rows).
     var cursor: NSCursor?
-    /// Builds the row's right-click menu as it opens, so a row holds no menu while it isn't open
-    /// (#153). Default nil: the row falls back to `menu`, like any view.
-    var menuProvider: (() -> NSMenu?)?
     private var baseColor: CGColor?
     private var tracking: NSTrackingArea?
 
@@ -163,7 +160,6 @@ final class ClickRow: FlippedView {
     }
     override func mouseDown(with event: NSEvent) { onClick?() }
     override func resetCursorRects() { if let cursor { addCursorRect(bounds, cursor: cursor) } }
-    override func menu(for event: NSEvent) -> NSMenu? { menuProvider?() ?? super.menu(for: event) }
 }
 
 /// A bare view that forwards its mouse-tracking events; used as a ☰ reorder grip so a drag on it

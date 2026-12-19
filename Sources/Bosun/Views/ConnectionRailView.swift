@@ -32,7 +32,7 @@ final class ConnectionRailView: FlippedView {
     // Double-click is tracked here, not via the row's clickCount: selecting a connection used to
     // rebuild the rail and replace the row between the two clicks, so AppKit's native double-click
     // detection fired only intermittently ("sometimes doesn't open"). The rail-level timing stays
-    // correct however the rows are rebuilt.
+    // correct however the rows are rebuilt or reused.
     private var lastClickId: String?
     private var lastClickAt: TimeInterval = 0
     // Folder-header click timing (single click toggles collapse, a quick second renames), tracked
@@ -46,33 +46,42 @@ final class ConnectionRailView: FlippedView {
     /// Live "Search connections" filter. The query is rail-local transient state (like the detail
     /// composer's draft), deliberately *not* in `Store`: it must not persist and must not route
     /// through `store.notify()` — a notify per keystroke would tear the whole rail down and drop the
-    /// field's focus mid-type. Typing instead rebuilds only the list document below the (sibling)
-    /// field via `repopulateList()`, so the field keeps its focus and insertion point.
+    /// field's focus mid-type. Typing instead reloads only the list below the (sibling) field via
+    /// `reloadList`, so the field keeps its focus and insertion point.
     private var searchQuery = ""
     private weak var searchField: NSTextField?
     private weak var listScroll: NSScrollView?
 
-    // Live drag-to-reorder state, mirroring `ManageOrgsSheet` but scoped to one section. Captured
-    // by `makeListDocument` so a grip drag can reposition that section's live rows without a full
-    // rebuild; `draggingId != nil` also blocks the rebuild so the gesture isn't torn down mid-drag.
-    // Drag state is keyed by a per-row *token* ("<section>/<connId>"), not the connection id: a
-    // favorited connection appears in both Favorites and its folder, so the same id renders twice —
-    // the token disambiguates which rendered row the grip is dragging.
+    // The list (#153). `list` lays out every header and row as data; views exist only for the entries
+    // near the viewport (± `listMargin`), keyed by row token / header key, and are reused from the
+    // spares as the list scrolls. The document view, and so the scroll offset, survives every reload.
     private weak var listDoc: FlippedView?
-    private var rowsById: [String: ClickRow] = [:]          // token → row
-    private var sectionTokensById: [String: [String]] = [:] // token → its section's tokens, in display order
-    private var sectionConnIdsById: [String: [String]] = [:]// token → its section's connection ids, in display order
-    private var sectionTopById: [String: CGFloat] = [:]     // token → its section's first-row top-Y in doc
-    private var rowConnId: [String: String] = [:]           // token → the connection id it shows
-    private var rowFolderById: [String: String?] = [:]      // token → the folder it sits in (move origin; nil = ungrouped/favorites)
-    private var dragReorderOnlyById: [String: Bool] = [:]   // token → its section is reorder-only (Favorites / no-folders flat list)
+    private var list = RailListModel()
+    private var liveRows: [String: RailConnectionRow] = [:]
+    private var liveHeaders: [String: RailSectionHeader] = [:]
+    private var spareRows: [RailConnectionRow] = []
+    private var spareHeaders: [RailSectionHeader] = []
+    private var hintView: ClickRow?
+    /// Set while the list's views or its document are being changed, so the clip view's bounds
+    /// notifications that this causes don't re-enter `materializeList`.
+    private var isUpdatingList = false
+    /// SF Symbols and color swatches, made once instead of per row.
+    private let images = RailImageCache()
+    /// The selection the rows were last styled for. A selection click restyles the rows of the old
+    /// and the new connection in place instead of reloading the list.
+    private var renderedSelectedId = ""
+
+    // Live drag-to-reorder state, mirroring `ManageOrgsSheet` but scoped to one section. A drag moves
+    // the dragged row with the cursor and shows its section's other rows in `dragOrder`, without a
+    // reload; `draggingId != nil` also blocks the rebuild so the gesture isn't torn down mid-drag.
+    // Drag state is keyed by the row's *token* ("<section>/<connId>"), not the connection id: a
+    // favorited connection appears in both Favorites and its folder, so the same id renders twice —
+    // the token disambiguates which rendered row is dragged.
     private var draggingId: String?                         // the dragged row's token
-    private var draggingOriginFolderId: String?             // the dragged row's folder when the drag began
+    private var dragSection: RailListSection?               // the dragged row's section, as the drag began
+    private var dragSlots: RailDragSlots?
     private var dragOrder: [String] = []                    // live order (tokens) of the dragged row's section
     private var dragGrabDY: CGFloat = 0
-    private var dragSectionTop: CGFloat = 0
-    private var dragReorderOnly = false                     // a favorites-section drag: reorder, never move folders
-    private weak var dragHighlightedHeader: NSView?         // the drop-target header tinted during a move drag
     // Whole-row drag gesture (no visible grip): a press that moves past `dragThreshold` becomes a
     // drag, otherwise it selects on release. Lets the entire row act as the drag handle.
     private var rowDownToken: String?
@@ -80,21 +89,12 @@ final class ConnectionRailView: FlippedView {
     private var rowDragging = false
     private let dragThreshold: CGFloat = 4
 
-    // Cross-folder move targets, captured per build: each folder/Ungrouped section's drop band
-    // (`folderId == nil` is Ungrouped; Favorites is never a target) and its header view, so a drag
-    // that leaves its origin section can highlight and drop onto another section. `dragTargetActive`
-    // gates `endDrag` between a move and the within-section reorder.
-    private var dropBands: [(folderId: String?, top: CGFloat, bottom: CGFloat, header: NSView)] = []
+    // Cross-folder move: a drag that leaves its origin section looks for another section's drop band
+    // (`list.dropBands`; Favorites is never a target), tints that section's header and drops onto it.
+    // `dragTargetActive` gates `endDrag` between a move and the within-section reorder.
     private var dragTargetActive = false
     private var dragTargetFolderId: String?
-
-    /// SF Symbols and color swatches, made once instead of per row (#153).
-    private let images = RailImageCache()
-    /// The selection the rows were last styled for. A selection click restyles the rows of the old
-    /// and the new connection in place instead of rebuilding the list (#153).
-    private var renderedSelectedId = ""
-    private var rowColoredById: [String: Bool] = [:]        // token → its connection has a color (a stripe, never the bar)
-    private var selectionBarById: [String: NSView] = [:]   // token → the accent bar of a selected, uncolored row
+    private var dragHighlightedKey: String?                 // the header tinted as the drop target
 
     init(store: Store) {
         self.store = store
@@ -109,7 +109,7 @@ final class ConnectionRailView: FlippedView {
     /// Everything `rebuild()` draws from the store. The rail rebuilds only when one of these changed
     /// or it invalidated itself (#124): it is relaid out on every store change — a selection in the
     /// repo panel, a GitHub refresh — and none of those touch it. The search query stays out: typing
-    /// already re-lays the list in place (`repopulateList`), and a full rebuild would drop the field's
+    /// already reloads the list in place (`reloadList`), and a full rebuild would drop the field's
     /// focus mid-type.
     ///
     /// Only the **width** is an input: the rows are laid out against it, while the height only sizes
@@ -117,7 +117,7 @@ final class ConnectionRailView: FlippedView {
     /// rebuilding the rows (#125).
     ///
     /// The selection isn't an input either: a click restyles two rows in place (`restyleSelection`)
-    /// rather than rebuilding every row (#153).
+    /// rather than reloading the list (#153).
     private struct Inputs: Equatable {
         let themeKey: String
         let scale: CGFloat
@@ -137,9 +137,9 @@ final class ConnectionRailView: FlippedView {
 
     override func layout() {
         super.layout()
-        // Never tear the rows down mid-drag — the gesture repositions the live views directly. Checked
+        // Never reload the list mid-drag — the gesture positions the live views directly. Checked
         // before the gate, so a pass skipped here isn't recorded as built: the drop's store update (or
-        // `repopulateList`) settles the rows afterwards.
+        // `reloadList`) settles the rows afterwards.
         if draggingId != nil { return }
         let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, width: bounds.width,
                             connections: store.domainConnections, folders: store.domainFolders,
@@ -160,46 +160,28 @@ final class ConnectionRailView: FlippedView {
     private var footerHeight: CGFloat { footerRowHeight * 2 + z(16) }
     /// A connection row (the demo's `.r-row`): 6/16 padding around a 22pt icon box and two text lines.
     private var rowHeight: CGFloat { z(44) }
-    /// Space after a section; with the next header's own top padding it makes the demo's 12pt.
-    private var sectionGap: CGFloat { z(4) }
+    /// How far past each edge of the viewport rows are kept built, so a scroll step shows rows that
+    /// already exist.
+    private var listMargin: CGFloat { rowHeight * 6 }
+    private var listMetrics: RailListModel.Metrics {
+        RailListModel.Metrics(rowHeight: rowHeight, headerHeight: z(26), headerAdvance: z(28),
+                              sectionGap: z(4), topInset: z(4), hintGap: z(4))
+    }
     /// The height-dependent views, kept from the last rebuild so `fitToHeight()` can move them.
     private weak var rightBorder: NSView?
     private weak var footerView: NSView?
-    /// The list document's content height (its rows), before it is stretched to fill the viewport.
-    private var listContentHeight: CGFloat = 0
 
     /// Re-fits what depends on the rail's height — the right border, the pinned footer, the list's
-    /// viewport and its document's minimum height — without rebuilding the rows (#125).
+    /// viewport and its document's minimum height — without rebuilding the rows (#125). A taller
+    /// viewport may show rows that have no view yet, so it materializes them.
     private func fitToHeight() {
         guard let scroll = listScroll else { return }
         let h = bounds.height
         rightBorder?.frame.size.height = h
         footerView?.frame.origin.y = h - footerHeight
         scroll.frame.size.height = h - listTop - footerHeight
-        listDoc?.frame.size.height = max(listContentHeight, scroll.frame.height)
-    }
-
-    /// A section label (the demo's `.r-sec`): uppercase, letter-spaced mono in txt3 with its count in
-    /// txt4 at the right. Layer-backed so Ungrouped can tint as a drag drop target.
-    private func sectionHeader(_ title: String, count: String?, width: CGFloat, t: Theme) -> NSView {
-        let v = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: z(26)))
-        v.wantsLayer = true
-        let l = sectionLabel(title, t: t)
-        l.frame = NSRect(x: z(16), y: z(8), width: width - z(16) - z(58), height: z(15))
-        v.addSubview(l)
-        if let count { v.addSubview(sectionCount(count, width: width, t: t)) }
-        return v
-    }
-
-    private func sectionLabel(_ title: String, t: Theme) -> NSTextField {
-        trackedLabel(title.uppercased(), mono(10.5, .semibold), t.txt3, kern: z(0.84))
-    }
-
-    /// A section's count, right-aligned with the rows' stars.
-    private func sectionCount(_ count: String, width: CGFloat, t: Theme) -> NSTextField {
-        let c = label(count, mono(10.5, .semibold), t.txt4, align: .right)
-        c.frame = NSRect(x: width - z(14) - z(40), y: z(8), width: z(40), height: z(15))
-        return c
+        listDoc?.frame.size.height = max(list.contentHeight, scroll.frame.height)
+        materializeList(reconfigure: false)
     }
 
     /// A footer action row (the demo's `.crail-foot .r-row`): a "+" in the 22pt icon box, a title, and
@@ -210,7 +192,11 @@ final class ConnectionRailView: FlippedView {
         row.hoverColor = t.hover
         row.onClick = action
         row.frame = NSRect(x: 0, y: 0, width: w, height: rowH)
-        row.addSubview(iconBox(glyph: nil, rowHeight: rowH, t: t))
+        let size = z(22)
+        let plusBox = BoxView(bg: t.card, radius: z(6), border: t.cardbr)
+        plusBox.frame = NSRect(x: z(16), y: ((rowH - size) / 2).rounded(), width: size, height: size)
+        plusBox.addSubview(centeredGlyph("+", sys(14), t.txt3, in: plusBox.frame.size))
+        row.addSubview(plusBox)
         let lbl = label(title, sys(12.5), t.txt2)
         lbl.sizeToFit()
         lbl.frame = NSRect(x: z(48), y: ((rowH - lbl.frame.height) / 2).rounded(), width: w - z(48) - z(50),
@@ -226,56 +212,10 @@ final class ConnectionRailView: FlippedView {
         return row
     }
 
-    /// The 22pt icon box at a row's leading edge (the demo's `.r-ico`): card fill, cardbr border, and a
-    /// 12pt SF Symbol (`terminal`, `folder`) or — with nil — a "+".
-    private func iconBox(glyph symbol: String?, rowHeight rowH: CGFloat, t: Theme) -> BoxView {
-        let size = z(22)
-        let box = BoxView(bg: t.card, radius: z(6), border: t.cardbr)
-        box.frame = NSRect(x: z(16), y: ((rowH - size) / 2).rounded(), width: size, height: size)
-        guard let symbol else {
-            box.addSubview(centeredGlyph("+", sys(14), t.txt3, in: box.frame.size))
-            return box
-        }
-        let icon = NSImageView()
-        icon.image = images.symbol(symbol, pointSize: z(10), weight: .medium)
-        icon.contentTintColor = t.txt3
-        icon.imageScaling = .scaleProportionallyDown
-        icon.frame = NSRect(x: (size - z(12)) / 2, y: (size - z(12)) / 2, width: z(12), height: z(12))
-        box.addSubview(icon)
-        return box
-    }
-
-    /// A collapsible folder section header: a disclosure chevron, the folder name as a section label (or
-    /// its inline rename editor when `editingFolderId` matches), and a member count. The whole header is
-    /// one `ClickRow` — a single click toggles collapse, a quick second click renames
-    /// (`handleFolderClick`) — with a right-click menu for Rename / Delete. Captured into `dropBands` so
-    /// a connection drag can drop onto it (#82).
-    private func folderHeader(id: String, name: String, count: Int, collapsed: Bool,
-                              width w: CGFloat, t: Theme) -> ClickRow {
-        let row = ClickRow(bg: nil)
-        row.hoverColor = t.hover
-        row.frame = NSRect(x: 0, y: 0, width: w, height: z(26))
-        row.onClick = { [weak self] in self?.handleFolderClick(id) }
-
-        let chevron = label(collapsed ? "▸" : "▾", sys(9), t.txt4)
-        chevron.frame = NSRect(x: z(14), y: z(8), width: z(12), height: z(14)); row.addSubview(chevron)
-
-        let nameX = z(28), nameW = w - z(28) - z(58)
-        if editingFolderId == id {
-            row.addSubview(folderRenameEditor(name, frame: NSRect(x: nameX, y: z(5), width: nameW, height: z(18)), t: t))
-        } else {
-            let nameLabel = sectionLabel(name, t: t)
-            nameLabel.frame = NSRect(x: nameX, y: z(8), width: nameW, height: z(15))
-            row.addSubview(nameLabel)
-        }
-        row.addSubview(sectionCount("\(count)", width: w, t: t))
-
-        row.menuProvider = { [weak self] in self?.folderMenu(folderId: id) }
-        return row
-    }
+    // MARK: Menus — built as they open, so no row or header holds one at rest (#153)
 
     /// A folder header's right-click menu: Rename / Delete (the cascade-delete confirm lives in the App
-    /// layer). Built as it opens.
+    /// layer).
     private func folderMenu(folderId id: String) -> NSMenu {
         let menu = NSMenu()
         let rename = NSMenuItem(title: "Rename…", action: #selector(renameFolderMenuAction(_:)), keyEquivalent: "")
@@ -286,97 +226,8 @@ final class ConnectionRailView: FlippedView {
         return menu
     }
 
-    /// A connection row (the demo's `.r-row`): the icon box, the name over its host / path, and the
-    /// favorite star. The selected row has the hover fill and a 2pt accent bar (`.r-row.on`).
-    private func connRow(_ c: Connection, currentFolderId: String?, token: String,
-                         width: CGFloat, t: Theme) -> ClickRow {
-        let selected = store.selectedConnId == c.id
-        let h = rowHeight
-        let row = ClickRow(bg: selected ? t.hover : nil)
-        row.hoverColor = t.hover
-        row.frame = NSRect(x: 0, y: 0, width: width, height: h)
-
-        // Connection color (#102): a solid leading stripe marks the connection, selected or not, in
-        // place of the accent bar. No wash over the row, so the names read the same on every row.
-        rowColoredById[token] = c.color != nil
-        if let color = c.color {
-            let stripe = BoxView(bg: t.swatch(color))
-            stripe.frame = NSRect(x: 0, y: 0, width: z(3), height: h)
-            row.addSubview(stripe)
-        } else if selected {
-            addSelectionBar(to: row, token: token, t: t)
-        }
-        row.addSubview(iconBox(glyph: c.kind == .ssh ? "terminal" : "folder", rowHeight: h, t: t))
-
-        // The UI test finds the row's left edge 48pt left of the name label (BosunUITests).
-        let textX = z(48), textW = width - z(48) - z(38)
-        let name = label(c.name, sys(12.5, .medium), t.txt)
-        name.frame = NSRect(x: textX, y: z(6), width: textW, height: z(17))
-        row.addSubview(name)
-
-        let meta = label(c.meta, mono(10.5), t.txt4)
-        meta.frame = NSRect(x: textX, y: z(23), width: textW, height: z(14))
-        row.addSubview(meta)
-
-        // The whole row is the drag handle (no visible grip). A transparent catcher over the row
-        // turns a press-and-move past a small threshold into a drag — reorder within the section, or
-        // drop onto another folder/Ungrouped band to move it — while a press that doesn't move
-        // selects on release (a quick second select opens). It sits above the labels so the gesture
-        // works anywhere on the row; the star hit-zone is added after it so favoriting still works.
-        let drag = DragGrip(frame: NSRect(x: 0, y: 0, width: width, height: h))
-        drag.onDown = { [weak self] e in self?.rowMouseDown(token, event: e) }
-        drag.onDrag = { [weak self] e in self?.rowMouseDragged(event: e) }
-        drag.onUp = { [weak self] _ in self?.rowMouseUp(c.id) }
-        row.addSubview(drag)
-
-        // Clickable star toggles favorite (independent of the row's select/drag), above the catcher.
-        // The star's 12pt column ends 16pt from the edge; the hit zone is wider than the glyph.
-        let hit = z(24)
-        let starHit = ClickRow(radius: z(5))
-        starHit.frame = NSRect(x: width - z(16) - z(6) - hit / 2, y: ((h - hit) / 2).rounded(), width: hit, height: hit)
-        starHit.hoverColor = t.hover
-        starHit.onClick = { [weak self] in self?.onToggleFavorite?(c.id) }
-        let star = label(c.isFavorite ? "★" : "☆", sys(11), c.isFavorite ? t.accent : t.txt5, align: .center)
-        star.sizeToFit()
-        star.frame = NSRect(x: 0, y: ((hit - star.frame.height) / 2).rounded(), width: hit, height: star.frame.height)
-        starHit.addSubview(star)
-        row.addSubview(starHit)
-
-        // Right-click anywhere on the row — the drag catcher and the star have no menu of their own,
-        // so the click falls through to the row — builds its menu as it opens.
-        row.menuProvider = { [weak self] in self?.connectionMenu(c, currentFolderId: currentFolderId) }
-        return row
-    }
-
-    /// The selected row's 2pt accent bar (`.r-row.on`), at the row's leading edge under its content.
-    private func addSelectionBar(to row: NSView, token: String, t: Theme) {
-        let bar = BoxView(bg: t.accent)
-        bar.frame = NSRect(x: 0, y: 0, width: z(2), height: row.frame.height)
-        row.addSubview(bar, positioned: .below, relativeTo: nil)
-        selectionBarById[token] = bar
-    }
-
-    /// Restyle the rows of the previously and the newly selected connection in place: the hover fill
-    /// and, on an uncolored row, the accent bar. A connection shows on two rows when it's a favorite.
-    private func restyleSelection() {
-        let selected = store.selectedConnId
-        guard selected != renderedSelectedId else { return }
-        let t = store.theme
-        for (token, connId) in rowConnId where connId == selected || connId == renderedSelectedId {
-            guard let row = rowsById[token] else { continue }
-            let isSelected = connId == selected
-            row.setBase(isSelected ? t.hover : nil)
-            if isSelected, rowColoredById[token] == false, selectionBarById[token] == nil {
-                addSelectionBar(to: row, token: token, t: t)
-            } else if !isSelected {
-                selectionBarById.removeValue(forKey: token)?.removeFromSuperview()
-            }
-        }
-        renderedSelectedId = selected
-    }
-
     /// A connection row's right-click menu: Connect / Open / Edit / Duplicate / Delete / Move to folder
-    /// / Color. Built as it opens, so no row holds a menu at rest (#153).
+    /// / Color.
     private func connectionMenu(_ c: Connection, currentFolderId: String?) -> NSMenu {
         let t = store.theme
         let menu = NSMenu()
@@ -468,8 +319,8 @@ final class ConnectionRailView: FlippedView {
     }
 
     /// Single click selects; a second click on the same row within the system double-click
-    /// interval opens its console. Timed here on the rail (which survives the selection rebuild)
-    /// rather than relying on the row instance's clickCount.
+    /// interval opens its console. Timed here on the rail rather than relying on the row instance's
+    /// clickCount.
     private func handleRowClick(_ id: String) {
         let now = ProcessInfo.processInfo.systemUptime
         if lastClickId == id, now - lastClickAt <= NSEvent.doubleClickInterval {
@@ -550,8 +401,8 @@ final class ConnectionRailView: FlippedView {
 
     /// The inline editor swapped in for a folder header's name label. Mirrors
     /// `TerminalContainerView.renameEditor`: borderless, made first responder with all text selected
-    /// on the next runloop (so the field is in the view tree first).
-    private func folderRenameEditor(_ value: String, frame: NSRect, t: Theme) -> NSTextField {
+    /// on the next runloop (so the field is in the view tree first). The header sets its frame.
+    private func folderRenameEditor(_ value: String, t: Theme) -> NSTextField {
         let tf = NSTextField(string: value)
         tf.font = sys(11, .semibold)
         tf.isBezeled = false
@@ -560,7 +411,6 @@ final class ConnectionRailView: FlippedView {
         tf.textColor = t.txt
         tf.lineBreakMode = .byTruncatingTail
         tf.delegate = self
-        tf.frame = frame
         tf.appearance = NSAppearance(named: t.key == "light" ? .aqua : .darkAqua)
         folderEditField = tf
         DispatchQueue.main.async { [weak self, weak tf] in
@@ -612,16 +462,15 @@ final class ConnectionRailView: FlippedView {
     }
 
     private func rebuild() {
-        // Reuse the existing scroll view across rebuilds so its autohiding scroller doesn't flash on
-        // every selection (#78), and restore its offset so the list doesn't jump to the top. Keep it
-        // out of the blanket teardown; the chrome around it is cheap to recreate.
-        let priorListOffset = listScroll?.contentView.bounds.origin
+        // The scroll view and its document survive the rebuild — the autohiding scroller doesn't flash
+        // on every change (#78), and the list keeps its scroll offset and its row views (#153). The
+        // chrome around it is cheap to recreate.
         let keptScroll = listScroll
         subviews.forEach { if $0 !== keptScroll { $0.removeFromSuperview() } }
         let t = store.theme
         layer?.backgroundColor = t.panel.cgColor
         let w = bounds.width
-        guard w > 60 else { keptScroll?.removeFromSuperview(); listScroll = nil; return }   // collapsed
+        guard w > 60 else { discardList(); return }   // collapsed
 
         // Right border.
         let border = BoxView(bg: t.line)
@@ -682,143 +531,234 @@ final class ConnectionRailView: FlippedView {
         addSubview(footer)
         footerView = footer
 
-        // Scrollable list. Its document is built by `makeListDocument` so a keystroke can rebuild
-        // just the document (keeping the sibling search field focused), not the whole rail. The
-        // scroll view itself is reused across rebuilds (created once) so the autohiding scroller
-        // doesn't flash on selection (#78); only its frame and document change.
-        let top = listTop
-        let scroll = keptScroll ?? {
-            let s = NSScrollView()
-            s.drawsBackground = false
-            s.hasVerticalScroller = true
-            s.autohidesScrollers = true
-            s.verticalScrollElasticity = .allowed
-            return s
-        }()
-        scroll.frame = NSRect(x: 0, y: top, width: w, height: bounds.height - top - footerH)
-        scroll.documentView = makeListDocument(width: w, minHeight: scroll.frame.height, t: t)
+        // The scrollable list, created once (see above); only its frame and contents change.
+        let scroll = keptScroll ?? makeListScroll()
+        scroll.frame = NSRect(x: 0, y: listTop, width: w, height: bounds.height - listTop - footerH)
         if scroll.superview == nil { addSubview(scroll) }
         listScroll = scroll
-
-        // Restore the user's place across the rebuild, clamped to the new content height so we never
-        // land in empty space (mirrors RepoPanelView). Swapping `documentView` resets to the top.
-        if let off = priorListOffset, let doc = scroll.documentView {
-            let maxY = max(0, doc.frame.height - scroll.contentView.bounds.height)
-            scroll.contentView.scroll(to: NSPoint(x: off.x, y: min(off.y, maxY)))
-            scroll.reflectScrolledClipView(scroll.contentView)
-        }
+        reloadList(scrollToTop: false)
     }
 
-    /// Build the (filtered) connection list as a fresh document view. Sections come from the pure
-    /// `ConnectionGrouping` rule via `store.connectionSections` — Favorites (pinned), one collapsible
-    /// header per user folder (empty folders included as drop targets), then Ungrouped — each narrowed
-    /// by the current `searchQuery` via `ConnectionSearch`. The kind-based SSH/LOCAL split is gone (#82).
-    private func makeListDocument(width w: CGFloat, minHeight: CGFloat, t: Theme) -> FlippedView {
-        let doc = FlippedView(frame: NSRect(x: 0, y: 0, width: w, height: z(10)))
+    /// The list's scroll view and its document. The rail follows the clip view's bounds, so a scroll
+    /// builds the rows coming into view (`listDidScroll`).
+    private func makeListScroll() -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.verticalScrollElasticity = .allowed
+        let doc = FlippedView(frame: .zero)
+        scroll.documentView = doc
         listDoc = doc
-        rowsById = [:]; sectionTokensById = [:]; sectionConnIdsById = [:]; sectionTopById = [:]
-        rowConnId = [:]; rowFolderById = [:]; dragReorderOnlyById = [:]; dropBands = []
-        rowColoredById = [:]; selectionBarById = [:]
-        renderedSelectedId = store.selectedConnId
-        var y: CGFloat = z(4)
-
-        func place(_ hint: NSView) { hint.frame.origin.y = y; doc.addSubview(hint); y += hint.frame.height + z(4) }
-
-        // Whole-rail empty state: nothing at all to organize.
-        if store.domainConnections.isEmpty, store.domainFolders.isEmpty {
-            place(emptyHint("No connections yet. Press ⌘N to add an SSH remote or a local folder.",
-                            width: w, t: t, tap: { [weak self] in self?.onAdd?() }))
-            listContentHeight = y
-            doc.frame.size.height = max(y, minHeight)
-            return doc
-        }
-
-        let query = searchQuery
-        func keep(_ c: Connection) -> Bool { ConnectionSearch.matches(query: query, in: c.name, c.meta) }
-
-        let sections = store.connectionSections
-        let hasFolders = sections.contains { if case .folder = $0.kind { return true }; return false }
-
-        // Lay out one section's connection rows, registering each for drag under a per-row token.
-        // Every connection is draggable; `folderId` is the move origin (nil = Ungrouped/Favorites),
-        // and `reorderOnly` blocks cross-folder moves (Favorites and the no-folders flat list).
-        func rows(_ items: [Connection], folderId: String?, sectionTag: String, reorderOnly: Bool) {
-            let connIds = items.map(\.id)
-            let tokens = items.map { "\(sectionTag)/\($0.id)" }
-            let firstRowTop = y
-            for (i, c) in items.enumerated() {
-                let token = tokens[i]
-                let r = connRow(c, currentFolderId: folderId, token: token, width: w, t: t)
-                r.frame.origin.y = y; doc.addSubview(r); y += rowHeight
-                rowsById[token] = r
-                sectionTokensById[token] = tokens
-                sectionConnIdsById[token] = connIds
-                sectionTopById[token] = firstRowTop
-                rowConnId[token] = c.id
-                rowFolderById[token] = folderId
-                dragReorderOnlyById[token] = reorderOnly
-            }
-        }
-
-        var shownAnyRow = false
-        for section in sections {
-            let items = section.connections.filter(keep)
-            switch section.kind {
-            case .favorites:
-                guard !items.isEmpty else { continue }
-                let head = sectionHeader("Favorites", count: "\(items.count)", width: w, t: t)
-                head.frame.origin.y = y; doc.addSubview(head); y += z(28)
-                rows(items, folderId: nil, sectionTag: "fav", reorderOnly: true)
-                y += sectionGap; shownAnyRow = true
-
-            case let .folder(id, name):
-                let collapsed = store.collapsedFolderIds.contains(id)
-                let header = folderHeader(id: id, name: name, count: section.connections.count,
-                                          collapsed: collapsed, width: w, t: t)
-                let bandTop = y
-                header.frame.origin.y = y; doc.addSubview(header); y += z(28)
-                if !collapsed {
-                    rows(items, folderId: id, sectionTag: id, reorderOnly: false)
-                    shownAnyRow = shownAnyRow || !items.isEmpty
-                }
-                dropBands.append((folderId: id, top: bandTop, bottom: y, header: header))
-                y += sectionGap
-
-            case .ungrouped:
-                if hasFolders {
-                    // A named catch-all section alongside the folders.
-                    let header = sectionHeader("Ungrouped", count: "\(section.connections.count)", width: w, t: t)
-                    let bandTop = y
-                    header.frame.origin.y = y; doc.addSubview(header); y += z(28)
-                    rows(items, folderId: nil, sectionTag: "ung", reorderOnly: false)
-                    dropBands.append((folderId: nil, top: bandTop, bottom: y, header: header))
-                    y += sectionGap
-                } else {
-                    // No folders yet: a flat list, no header (the no-folders default, #82).
-                    rows(items, folderId: nil, sectionTag: "ung", reorderOnly: true)
-                    y += sectionGap
-                }
-                shownAnyRow = shownAnyRow || !items.isEmpty
-            }
-        }
-
-        if !shownAnyRow, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            // A live query that matched nothing — distinct from the no-connections state above.
-            let shown = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            place(emptyHint("No connections match “\(shown)”.", width: w, t: t))
-        }
-
-        listContentHeight = y
-        doc.frame.size.height = max(y, minHeight)
-        return doc
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(listDidScroll(_:)),
+                                               name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        return scroll
     }
 
-    /// Rebuild only the list document in response to a keystroke, leaving the (sibling) search field
-    /// untouched so it keeps first-responder status and its insertion point.
-    private func repopulateList() {
-        guard let scroll = listScroll else { return }
-        scroll.documentView = makeListDocument(width: scroll.frame.width,
-                                                minHeight: scroll.frame.height, t: store.theme)
+    /// Drop the list and every row view (the rail collapsed to nothing); the next rebuild starts over.
+    private func discardList() {
+        if let scroll = listScroll {
+            NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification,
+                                                      object: scroll.contentView)
+            scroll.removeFromSuperview()
+        }
+        listScroll = nil
+        list = RailListModel()
+        liveRows = [:]; liveHeaders = [:]; spareRows = []; spareHeaders = []
+        hintView = nil
+    }
+
+    @objc private func listDidScroll(_ note: Notification) { materializeList(reconfigure: false) }
+
+    /// Re-derive the list from the store and the search query, then refresh the views on screen. The
+    /// document and its scroll offset are kept (clamped to the new height) — `scrollToTop` is for a
+    /// new search, which starts at the top of its results.
+    private func reloadList(scrollToTop: Bool) {
+        guard let scroll = listScroll, let doc = listDoc else { return }
+        let t = store.theme
+        let w = scroll.frame.width
+        var hint: ClickRow?
+        list = RailListModel.build(
+            sections: store.connectionSections, query: searchQuery, collapsedFolderIds: store.collapsedFolderIds,
+            hasNoConnectionsOrFolders: store.domainConnections.isEmpty && store.domainFolders.isEmpty,
+            metrics: listMetrics) { text, tappable in
+                let card = emptyHint(text, width: w, t: t, tap: tappable ? { [weak self] in self?.onAdd?() } : nil)
+                hint = card
+                return card.frame.height
+            }
+        hintView?.removeFromSuperview()
+        hintView = hint
+        renderedSelectedId = store.selectedConnId
+
+        isUpdatingList = true
+        doc.frame = NSRect(x: 0, y: 0, width: w, height: max(list.contentHeight, scroll.frame.height))
+        let offset = scroll.contentView.bounds.origin
+        let maxY = max(0, doc.frame.height - scroll.contentView.bounds.height)
+        scroll.contentView.scroll(to: NSPoint(x: offset.x, y: scrollToTop ? 0 : min(offset.y, maxY)))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        isUpdatingList = false
+        materializeList(reconfigure: true)
+    }
+
+    /// Give every entry in (or near) the viewport a view, and return the rest to the spares. With
+    /// `reconfigure` the views that stay show their entry's current content too (after a reload);
+    /// without it (a scroll) only the views that come into view are configured.
+    ///
+    /// Two views stay whatever the viewport: the dragged row, which follows the cursor, and the header
+    /// being renamed, whose editor holds the keyboard focus. While a row is dragged, its section's rows
+    /// show in the drag's live order.
+    private func materializeList(reconfigure: Bool) {
+        guard !isUpdatingList, let scroll = listScroll, let doc = listDoc else { return }
+        isUpdatingList = true
+        defer { isUpdatingList = false }
+        let t = store.theme
+        let w = doc.frame.width
+        let visible = scroll.contentView.bounds
+        var indices = Array(RailLayout.visibleRange(of: list.spans, top: Double(visible.minY),
+                                                    bottom: Double(visible.maxY), margin: Double(listMargin)))
+        if let id = editingFolderId, let index = list.index(of: RailHeaderModel.key(folderId: id)),
+           !indices.contains(index) {
+            indices.append(index)
+            indices.sort()
+        }
+        let wanted = indices.map { (index: $0, key: displayedKey(at: $0)) }
+        let wantedKeys = Set(wanted.map(\.key))
+
+        for (token, row) in liveRows where !wantedKeys.contains(token) && token != draggingId {
+            row.removeFromSuperview()
+            spareRows.append(row)
+            liveRows[token] = nil
+        }
+        for (key, header) in liveHeaders where !wantedKeys.contains(key) {
+            header.removeRenameField()
+            header.removeFromSuperview()
+            spareHeaders.append(header)
+            liveHeaders[key] = nil
+        }
+        if let hintView, !wantedKeys.contains("hint") { hintView.removeFromSuperview() }
+
+        var inserted = false
+        for (index, key) in wanted {
+            let top = CGFloat(list.spans[index].top)
+            switch list.entries[index] {
+            case .row:
+                // The dragged row's own slot stays empty: the row follows the cursor.
+                guard key != draggingId, let model = list.row(key) else { continue }
+                let row: RailConnectionRow
+                if let live = liveRows[key] {
+                    row = live
+                    if reconfigure { configureRow(row, model, t: t, width: w) }
+                } else {
+                    row = spareRows.popLast() ?? makeRow()
+                    configureRow(row, model, t: t, width: w)
+                    liveRows[key] = row
+                    insert(row, into: doc)
+                    inserted = true
+                }
+                row.frame.origin = NSPoint(x: 0, y: top)
+            case let .header(model):
+                let header: RailSectionHeader
+                if let live = liveHeaders[key] {
+                    header = live
+                    if reconfigure { configureHeader(header, model, t: t, width: w) }
+                } else {
+                    header = spareHeaders.popLast() ?? makeHeader()
+                    configureHeader(header, model, t: t, width: w)
+                    liveHeaders[key] = header
+                    insert(header, into: doc)
+                    inserted = true
+                }
+                header.frame.origin = NSPoint(x: 0, y: top)
+            case .hint:
+                guard let hintView else { continue }
+                if hintView.superview == nil { insert(hintView, into: doc); inserted = true }
+                hintView.frame.origin.y = top
+            }
+        }
+        if inserted || reconfigure { keepDocumentOrder(doc) }
+    }
+
+    /// The key of the row or header that entry `index` shows. While a row is dragged, the slots of its
+    /// section show its rows in the drag's live order.
+    private func displayedKey(at index: Int) -> String {
+        guard draggingId != nil, let section = dragSection else { return list.keys[index] }
+        let slot = index - section.firstEntryIndex
+        guard slot >= 0, slot < dragOrder.count else { return list.keys[index] }
+        return dragOrder[slot]
+    }
+
+    /// Add a view to the document: under the dragged row while one is dragged, so it stays on top.
+    private func insert(_ view: NSView, into doc: NSView) {
+        if let token = draggingId, let dragged = liveRows[token], dragged.superview === doc {
+            doc.addSubview(view, positioned: .below, relativeTo: dragged)
+        } else {
+            doc.addSubview(view)
+        }
+    }
+
+    /// Keep the document's subviews in top-to-bottom order — the order accessibility reads them in —
+    /// as reused views come and go. Not while a row is dragged: it stays on top until it drops.
+    private func keepDocumentOrder(_ doc: NSView) {
+        guard draggingId == nil else { return }
+        let tops = doc.subviews.map(\.frame.minY)
+        guard zip(tops, tops.dropFirst()).contains(where: { $0 > $1 }) else { return }
+        doc.sortSubviews({ a, b, _ in
+            a.frame.minY < b.frame.minY ? .orderedAscending : (a.frame.minY > b.frame.minY ? .orderedDescending : .orderedSame)
+        }, context: nil)
+    }
+
+    private func configureRow(_ row: RailConnectionRow, _ model: RailRowModel, t: Theme, width: CGFloat) {
+        row.configure(model, selected: model.connection.id == store.selectedConnId, theme: t, width: width)
+    }
+
+    private func configureHeader(_ header: RailSectionHeader, _ model: RailHeaderModel, t: Theme, width: CGFloat) {
+        header.configure(model, theme: t, width: width, highlight: model.key == dragHighlightedKey ? t.accentbg : nil)
+        if case let .folder(id, name, _) = model.kind, id == editingFolderId {
+            if header.renameField == nil { header.showRenameField(folderRenameEditor(name, t: t)) }
+        } else if header.renameField != nil {
+            header.removeRenameField()
+        }
+    }
+
+    private func makeRow() -> RailConnectionRow {
+        let row = RailConnectionRow(images: images)
+        row.onPress = { [weak self] row, event in self?.rowMouseDown(row, event: event) }
+        row.onDrag = { [weak self] _, event in self?.rowMouseDragged(event: event) }
+        row.onRelease = { [weak self] _, _ in self?.rowMouseUp() }
+        row.onToggleFavorite = { [weak self] row in
+            if let id = row.model?.connection.id { self?.onToggleFavorite?(id) }
+        }
+        row.menuProvider = { [weak self] row in
+            guard let model = row.model else { return nil }
+            return self?.connectionMenu(model.connection, currentFolderId: model.folderId)
+        }
+        return row
+    }
+
+    private func makeHeader() -> RailSectionHeader {
+        let header = RailSectionHeader(frame: .zero)
+        header.onClick = { [weak self] header in
+            if let id = header.model?.folderId { self?.handleFolderClick(id) }
+        }
+        header.menuProvider = { [weak self] header in
+            guard let id = header.model?.folderId else { return nil }
+            return self?.folderMenu(folderId: id)
+        }
+        return header
+    }
+
+    /// Restyle the rows of the previously and the newly selected connection in place: the hover fill
+    /// and, on an uncolored row, the accent bar. Rows built later read the selection as they're
+    /// configured.
+    private func restyleSelection() {
+        let selected = store.selectedConnId
+        guard selected != renderedSelectedId else { return }
+        for row in liveRows.values {
+            guard let id = row.model?.connection.id, id == selected || id == renderedSelectedId else { continue }
+            row.setSelected(id == selected)
+        }
+        renderedSelectedId = selected
     }
 
     /// Focus the search field (the ⌘K target). The field exists only when the rail is expanded; the
@@ -832,8 +772,8 @@ final class ConnectionRailView: FlippedView {
 
     /// The whole connection row is a drag handle. A press records the start; a drag past the
     /// threshold begins the gesture; a release without a drag is a plain select/open click.
-    private func rowMouseDown(_ token: String, event: NSEvent) {
-        rowDownToken = token
+    private func rowMouseDown(_ row: RailConnectionRow, event: NSEvent) {
+        rowDownToken = row.model?.token
         rowDownPoint = event.locationInWindow
         rowDragging = false
     }
@@ -848,111 +788,108 @@ final class ConnectionRailView: FlippedView {
         }
         updateDrag(event: event)
     }
-    private func rowMouseUp(_ connId: String) {
-        if rowDragging { endDrag() } else { handleRowClick(connId) }
+    private func rowMouseUp() {
+        if rowDragging {
+            endDrag()
+        } else if let token = rowDownToken, let id = list.row(token)?.connection.id {
+            handleRowClick(id)
+        }
         rowDownToken = nil
         rowDragging = false
     }
 
     private func beginDrag(_ token: String, event: NSEvent) {
-        guard let doc = listDoc, let row = rowsById[token],
-              let sectionTokens = sectionTokensById[token], let top = sectionTopById[token] else { return }
+        guard let doc = listDoc, let row = liveRows[token], let model = list.row(token),
+              let section = list.sections[model.sectionTag] else { return }
         draggingId = token
-        dragOrder = sectionTokens
-        dragSectionTop = top
-        dragReorderOnly = dragReorderOnlyById[token] ?? false
-        draggingOriginFolderId = rowFolderById[token] ?? nil
+        dragSection = section
+        dragSlots = RailDragSlots(sectionTop: Double(section.top), rowHeight: Double(rowHeight),
+                                  count: section.tokens.count)
+        dragOrder = section.tokens
         dragTargetActive = false
         dragTargetFolderId = nil
         let p = doc.convert(event.locationInWindow, from: nil)
         dragGrabDY = p.y - row.frame.origin.y
         doc.addSubview(row)                 // raise above siblings
-        row.layer?.shadowColor = NSColor.black.cgColor
-        row.layer?.shadowOpacity = 0.35
-        row.layer?.shadowRadius = z(8)
-        row.layer?.shadowOffset = CGSize(width: 0, height: z(2))
-        row.layer?.masksToBounds = false
-        row.setBase(store.theme.card)       // show the row as "picked up"
+        row.setPickedUp(true)               // show the row as "picked up"
     }
 
     private func updateDrag(event: NSEvent) {
-        guard let token = draggingId, let doc = listDoc, let row = rowsById[token] else { return }
-        let n = dragOrder.count
-        let h = rowHeight
+        guard let token = draggingId, let doc = listDoc, let row = liveRows[token],
+              let section = dragSection, let slots = dragSlots else { return }
         let p = doc.convert(event.locationInWindow, from: nil)
-        let withinOrigin = p.y >= dragSectionTop && p.y <= dragSectionTop + CGFloat(n) * h
 
-        if dragReorderOnly || withinOrigin {
-            // Reorder within the section (#79): clamp the row to the section's slots and reflow.
+        if section.reorderOnly || slots.contains(Double(p.y)) {
+            // Reorder within the section (#79): clamp the row to the section's slots; the other rows
+            // reflow into the live order below.
             clearDropHighlight()
             guard let from = dragOrder.firstIndex(of: token) else { return }
-            let minY = dragSectionTop, maxY = dragSectionTop + CGFloat(n - 1) * h
-            let newTop = max(minY, min(maxY, p.y - dragGrabDY))
+            let newTop = CGFloat(slots.clampedTop(Double(p.y - dragGrabDY)))
             row.frame.origin.y = newTop
-            var target = Int(((newTop + h / 2) - dragSectionTop) / h)
-            target = max(0, min(n - 1, target))
+            let target = slots.slot(forRowTop: Double(newTop))
             if target != from { dragOrder.insert(dragOrder.remove(at: from), at: target) }
-            for (i, rid) in dragOrder.enumerated() where rid != token {
-                rowsById[rid]?.frame.origin.y = dragSectionTop + CGFloat(i) * h
-            }
         } else {
             // Outside the origin section: the row follows the cursor and we hunt for a drop band on
             // another folder / Ungrouped section to move into.
             row.frame.origin.y = p.y - dragGrabDY
-            for (i, rid) in dragOrder.enumerated() where rid != token {
-                rowsById[rid]?.frame.origin.y = dragSectionTop + CGFloat(i) * h   // settle origin rows
-            }
-            if let band = dropBands.first(where: { $0.top <= p.y && p.y < $0.bottom && $0.folderId != draggingOriginFolderId }) {
+            if let band = list.dropBands.first(where: { $0.top <= p.y && p.y < $0.bottom && $0.folderId != section.folderId }) {
                 if !dragTargetActive || dragTargetFolderId != band.folderId {
                     clearDropHighlight()
                     dragTargetActive = true
                     dragTargetFolderId = band.folderId
-                    band.header.layer?.backgroundColor = store.theme.accentbg.cgColor
-                    dragHighlightedHeader = band.header
+                    dragHighlightedKey = band.headerKey
+                    liveHeaders[band.headerKey]?.setDropHighlight(store.theme.accentbg)
                 }
             } else {
                 clearDropHighlight()
             }
         }
+        // Settle the section's other rows into their live-order slots (and build any that scrolled in).
+        materializeList(reconfigure: false)
     }
 
     private func endDrag() {
         guard let token = draggingId else { return }
         draggingId = nil
+        let section = dragSection
         // Snapshot the drop target *before* clearing the highlight — `clearDropHighlight` resets
         // `dragTargetActive`, so reading it after would always miss the move.
         let movedToFolder = dragTargetActive
         let targetFolderId = dragTargetFolderId
+        let order = dragOrder
         clearDropHighlight()
         dragTargetFolderId = nil
+        dragSection = nil
+        dragSlots = nil
+        dragOrder = []
+        liveRows[token]?.setPickedUp(false)
         // A move across folders wins when the drop landed on another section's band; otherwise it's
         // a within-section reorder (a single element shifting slots). Either way the App layer
         // persists and the resulting store update triggers the settling rebuild; a no-op just settles.
-        if movedToFolder, let connId = rowConnId[token] {
+        if movedToFolder, let connId = list.row(token)?.connection.id {
             onMoveConnection?(connId, targetFolderId)
-        } else if let original = sectionConnIdsById[token],
-                  let from = sectionTokensById[token]?.firstIndex(of: token),
-                  let to = dragOrder.firstIndex(of: token), from != to {
-            onReorder?(original.compactMap(UUID.init(uuidString:)), from, to)
+        } else if let section, let from = section.tokens.firstIndex(of: token),
+                  let to = order.firstIndex(of: token), from != to {
+            onReorder?(section.connectionIds.compactMap(UUID.init(uuidString:)), from, to)
         } else {
-            repopulateList()
+            reloadList(scrollToTop: false)
         }
     }
 
     private func clearDropHighlight() {
-        dragHighlightedHeader?.layer?.backgroundColor = nil
-        dragHighlightedHeader = nil
+        if let key = dragHighlightedKey { liveHeaders[key]?.setDropHighlight(nil) }
+        dragHighlightedKey = nil
         dragTargetActive = false
     }
 }
 
 extension ConnectionRailView: NSTextFieldDelegate {
-    /// Live-filter the list as the user types. Updates only the rail-local query and the list
-    /// document — never `store.notify()` — so the field keeps focus while the list below it changes.
+    /// Live-filter the list as the user types. Updates only the rail-local query and the list —
+    /// never `store.notify()` — so the field keeps focus while the list below it changes.
     func controlTextDidChange(_ obj: Notification) {
         guard let field = obj.object as? NSTextField, field === searchField else { return }
         searchQuery = field.stringValue
-        repopulateList()
+        reloadList(scrollToTop: true)
     }
 
     /// Folder rename: Return commits, Esc cancels. Search field: Esc clears an active filter
@@ -969,7 +906,7 @@ extension ConnectionRailView: NSTextFieldDelegate {
               !(searchField?.stringValue.isEmpty ?? true) else { return false }
         searchField?.stringValue = ""
         searchQuery = ""
-        repopulateList()
+        reloadList(scrollToTop: true)
         return true
     }
 

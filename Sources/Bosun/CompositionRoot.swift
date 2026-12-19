@@ -104,7 +104,11 @@ enum CompositionRoot {
         // UI-test mode keeps connections entirely in memory so it never reads or writes the user's real
         // `connections.json` (and skips iCloud); every other run uses the on-disk store.
         if appMode == .uiTest {
-            return connectionServices(store: InMemoryConnectionStore(), icloud: nil)
+            let bulk = UITestFixtures.bulkConnections(
+                count: UITestFixtures.bulkConnectionCount(environment: ProcessInfo.processInfo.environment))
+            let store = InMemoryConnectionStore(connections: UITestFixtures.connections + bulk.connections,
+                                                folders: UITestFixtures.folders + bulk.folders)
+            return connectionServices(store: store, icloud: nil)
         }
         // Local JSON stays the offline source of truth. When the user is signed into iCloud, wrap it
         // in the syncing decorator and let every use case write through that — otherwise the use cases
