@@ -35,7 +35,7 @@ struct MissionTileMetrics: Equatable {
 /// `masksToBounds` + `cornerRadius` or `alphaValue` there made Core Animation redraw the whole tile,
 /// surface included, offscreen on every frame. The corners are covered by small wedges in the window's
 /// color, a dimmed tile gets the scrim on top, and the outline is its own layer whose opacity pulses at
-/// 8–15 fps — only while the window is seen and the app is frontmost (`animates`), and for a waiting
+/// 8–15 fps — only while the window is seen (`animates`), and for a waiting
 /// tile only its first ten seconds (`AttentionPulseBudget`).
 final class MissionTileView: FlippedView {
 
@@ -165,8 +165,8 @@ final class MissionTileView: FlippedView {
     }
     /// Outlines the tile as the place a dragged tile would land.
     var isDropTarget = false { didSet { if oldValue != isDropTarget { applyBorder() } } }
-    /// Whether the outline may pulse and the header's ring turn: the window is seen and the app is
-    /// frontmost (`WindowPresence.animates`, #155). Off holds both still.
+    /// Whether the outline may pulse and the header's ring turn: the window is seen
+    /// (`WindowPresence.isSeen`, #155). Off holds both still.
     var animates = true {
         didSet {
             guard animates != oldValue else { return }

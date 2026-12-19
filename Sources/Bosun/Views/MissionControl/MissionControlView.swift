@@ -151,8 +151,8 @@ final class MissionControlView: FlippedView {
         }
     }
 
-    /// The window came into view or left it, or the app moved to the front or back (#154, #155). Out of
-    /// view the minute clock stops; back in view one full pass brings everything up to date.
+    /// The window came into view or left it (#154, #155). Out of view the minute clock stops and the
+    /// animations pause; back in view one full pass brings everything up to date.
     func presenceChanged(_ next: WindowPresence) {
         let wasSeen = presence.isSeen
         presence = next
@@ -161,10 +161,10 @@ final class MissionControlView: FlippedView {
         if next.isSeen, !wasSeen { needsLayout = true }
     }
 
-    /// Spinners and pulses run only while the window is seen and the app is frontmost (#155); hidden
+    /// Spinners and pulses run only while the window is seen (#155), whichever app is frontmost; hidden
     /// tiles and rings (another page, the classic layout) hold still on their own.
     private func applyAnimates() {
-        let animates = presence.animates
+        let animates = presence.isSeen
         tiles.values.forEach { $0.animates = animates }
         cards.animates = animates
         owners.animates = animates
@@ -797,7 +797,7 @@ final class MissionControlView: FlippedView {
 
     private func makeTile(_ id: UUID) -> MissionTileView {
         let tile = MissionTileView(sessionId: id)
-        tile.animates = presence.animates
+        tile.animates = presence.isSeen
         tile.onFocus = { [weak self] in self?.focusTile(id) }
         tile.onDoubleClick = { [weak self] in self?.switchViewFromHeader(id) }
         tile.onClose = { [weak self] in self?.terminal.requestCloseLentPane(id) }

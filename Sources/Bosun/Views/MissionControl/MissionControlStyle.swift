@@ -95,7 +95,7 @@ final class MissionPill: FlippedView {
 
 /// The "working" mark in a tile header (the demo's `.sdot.working`): a thin ring with its right
 /// quarter open, turning once a second. It stands still while Reduce Motion is on, while `running` is
-/// off (the window isn't seen or the app is in the background, #155), and while it or an ancestor is
+/// off (the window isn't seen, #155), and while it or an ancestor is
 /// hidden (an off-page tile, the classic layout). The turn is capped at 24 fps: an 8pt ring reads as
 /// turning just as well, and the window server composites a third of the frames.
 final class RingSpinnerView: NSView {

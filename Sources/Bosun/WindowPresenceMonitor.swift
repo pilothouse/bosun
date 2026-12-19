@@ -1,8 +1,8 @@
 import AppKit
 import Domain
 
-/// Watches Bosun's main window, the app and the displays, and tells its observers whether anyone can
-/// see the window (`WindowPresence`) — once per actual change (#154, #155). Mission Control skips its
+/// Watches Bosun's main window and the displays, and tells its observers whether anyone can see the
+/// window (`WindowPresence`) — once per actual change (#154, #155). Mission Control skips its
 /// live-title relayouts and pauses its animations on it; any other work that is only worth doing while
 /// the window is seen (polling, clocks) can observe it too.
 ///
@@ -33,10 +33,7 @@ final class WindowPresenceMonitor {
     }
 
     private func startObserving(_ window: NSWindow) {
-        let app = NotificationCenter.default
-        listen(app, NSWindow.didChangeOcclusionStateNotification, object: window) { _ in }
-        listen(app, NSApplication.didBecomeActiveNotification, object: NSApp) { _ in }
-        listen(app, NSApplication.didResignActiveNotification, object: NSApp) { _ in }
+        listen(NotificationCenter.default, NSWindow.didChangeOcclusionStateNotification, object: window) { _ in }
         let workspace = NSWorkspace.shared.notificationCenter
         listen(workspace, NSWorkspace.screensDidSleepNotification, object: nil) { $0.screensAwake = false }
         listen(workspace, NSWorkspace.screensDidWakeNotification, object: nil) { $0.screensAwake = true }
@@ -62,7 +59,7 @@ final class WindowPresenceMonitor {
 
     private func sync() {
         let visible = window.map { $0.isVisible && $0.occlusionState.contains(.visible) } ?? false
-        let next = WindowPresence(windowVisible: visible, screensAwake: screensAwake, appActive: NSApp.isActive)
+        let next = WindowPresence(windowVisible: visible, screensAwake: screensAwake)
         guard next != presence else { return }
         presence = next
         observers.forEach { $0(next) }

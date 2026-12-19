@@ -2,7 +2,7 @@ import XCTest
 @testable import Domain
 
 /// Contract tests for `AttentionPulseBudget` (#155): a waiting tile's outline pulses for ten seconds of
-/// animating per wait, and time spent paused (window hidden, app in the background) doesn't count.
+/// being seen per wait, and time spent out of view (window covered or hidden, displays asleep) doesn't count.
 final class AttentionPulseBudgetTests: XCTestCase {
 
     func testAFreshWaitPulsesForTenSeconds() {
