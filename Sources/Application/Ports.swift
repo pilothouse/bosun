@@ -75,6 +75,14 @@ public protocol GitHubTokenStore: Sendable {
     func load() async throws -> String?
     func save(_ token: String) async throws
     func delete() async throws
+    /// Drop any in-memory copy of the token so the next `load` reads the backing store again. The
+    /// API client calls it on a 401: the token it sent was refused, and the store may hold a newer one.
+    func forgetCachedToken() async
+}
+
+public extension GitHubTokenStore {
+    /// A store that keeps no in-memory copy has nothing to forget.
+    func forgetCachedToken() async {}
 }
 
 /// Injectable delay so the polling use case waits in production but runs instantly in tests.

@@ -4,8 +4,9 @@ import Foundation
 
 /// URLSession adapter for the `GitHubAPI` port — the only place that knows GitHub's HTTP. It
 /// speaks GraphQL for the nested org/repo/item fetches and REST where that's simpler (the
-/// authenticated user, an item's comments). Every request is authorized with the Keychain
-/// token loaded from the injected `GitHubTokenStore`; the token is never logged. HTTP status
+/// authenticated user, an item's comments). Every request is authorized with the token loaded from
+/// the injected `GitHubTokenStore` (in the app, a `CachingTokenStore` in front of the Keychain, so
+/// a request doesn't cost a Keychain read); the token is never logged. HTTP status
 /// codes, decode failures, and rate-limit headers are mapped to `GitHubAPIError` so the App
 /// layer reacts to meaning, not transport. An actor gives free `Sendable` correctness,
 /// mirroring `GitHubDeviceAuthClient`.
@@ -356,6 +357,9 @@ public actor GitHubAPIClient: GitHubAPI {
         guard let http = response as? HTTPURLResponse else {
             throw GitHubAPIError.transport("non-HTTP response")
         }
+        // The token was refused: drop the store's in-memory copy so the next request re-reads the
+        // Keychain, which may hold a newer token than the one just sent.
+        if http.statusCode == 401 { await tokens.forgetCachedToken() }
         try validate(http)
         return (data, http)
     }
