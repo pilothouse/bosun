@@ -281,9 +281,10 @@ final class BosunView: NSView {
         // Reflect the active console tab — or its label — wherever it's shown whenever it changes (#73).
         center.terminal.onActiveTitleChange = { [weak self] in
             self?.updateActiveConsoleTitle()
-            self?.missionControl.needsLayout = true   // the focus ring follows the active pane
+            // The focus ring follows the active pane at once; the focused pane's title tick is paced.
+            self?.missionControl.sessionsChanged()
         }
-        center.terminal.onSessionsChanged = { [weak self] in self?.missionControl.needsLayout = true }
+        center.terminal.onSessionsChanged = { [weak self] in self?.missionControl.sessionsChanged() }
         windowPresence.observe { [weak self] presence in self?.missionControl.presenceChanged(presence) }
         // Branch links (Mission Control): the linker re-checks a pane whenever it settles.
         branchLinker?.terminals = center.terminal

@@ -72,6 +72,13 @@ final class MissionControlView: FlippedView {
     private var ownersClock: Timer?
     /// Whether anyone can see the window (#154, #155), from `BosunView`'s `WindowPresenceMonitor`.
     private var presence = WindowPresence.assumedVisible
+    /// Session changes (a title tick, a bell, a busy flip, a link, an agent label) lay out at most four
+    /// times a second, and not at all while nobody can see the window (#154).
+    private var sessionPacer = RepaintPacer(interval: 0.25)
+    /// The panes, and the pane with the keyboard, as of the last layout: a change to either lays out
+    /// at once, unpaced.
+    private var laidOutPanes: [UUID] = []
+    private var laidOutActivePane: UUID?
     /// Makes a blocker edit (action, blocker key, target key); set by `BosunView` when this app mode
     /// can write. Nil hides the panel's blocker controls.
     var onBlockerEdit: ((BlockerEdit.Action, String, String) -> Void)?
@@ -118,6 +125,31 @@ final class MissionControlView: FlippedView {
     required init?(coder: NSCoder) { fatalError() }
 
     func apply() { needsLayout = true }
+
+    /// A terminal session changed (`TerminalContainerView.onSessionsChanged` / `onActiveTitleChange`).
+    /// A pane that opened or closed, or the keyboard moving to another pane, lays out at once — a
+    /// closed pane's tile must go and the focus ring follows the keyboard. Anything else (titles,
+    /// bells, busy flips, links, agent labels) is paced by `sessionPacer`: the first at once, then at
+    /// most one pass per quarter second picking up everything meanwhile; out of view it waits for the
+    /// window's return, which lays out in full (`presenceChanged`).
+    func sessionsChanged() {
+        guard terminal.lendingSurfaces else { return }   // the switch into Mission Control lays out in full
+        if terminal.activePaneId != laidOutActivePane || terminal.missionPanes.map(\.id) != laidOutPanes {
+            needsLayout = true
+            return
+        }
+        switch sessionPacer.changed(at: CACurrentMediaTime(), seen: presence.isSeen) {
+        case .now:
+            needsLayout = true
+        case .after(let delay):
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.sessionPacer.timerFired(seen: self.presence.isSeen) else { return }
+                self.needsLayout = true
+            }
+        case .wait:
+            break
+        }
+    }
 
     /// The window came into view or left it, or the app moved to the front or back (#154, #155). Out of
     /// view the minute clock stops; back in view one full pass brings everything up to date.
@@ -468,6 +500,10 @@ final class MissionControlView: FlippedView {
         let t = store.theme
         layer?.backgroundColor = t.win.cgColor
         let snap = makeSnapshot()
+        // This pass shows every session change so far, whatever asked for it.
+        sessionPacer.repainted(at: CACurrentMediaTime())
+        laidOutPanes = snap.panes.map(\.id)
+        laidOutActivePane = terminal.activePaneId
         let view = store.missionView
         let barH = z(40), statusH = z(28)
         status.frame = NSRect(x: 0, y: bounds.height - statusH, width: bounds.width, height: statusH)
