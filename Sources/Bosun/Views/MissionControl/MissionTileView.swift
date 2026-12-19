@@ -653,8 +653,16 @@ private final class PassThroughView: NSView {
 /// the tile's bounds; it never takes clicks.
 final class TileCornersView: NSView {
     private let wedges = (0..<4).map { _ in CAShapeLayer() }
+    /// Set on every repaint of the tile; standalone layers would fade to a new color, so the change
+    /// lands at once, and only when the color really changed.
     var color: NSColor = .clear {
-        didSet { wedges.forEach { $0.fillColor = color.cgColor } }
+        didSet {
+            guard color != oldValue else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            wedges.forEach { $0.fillColor = color.cgColor }
+            CATransaction.commit()
+        }
     }
     var radius: CGFloat = 0 {
         didSet { if radius != oldValue { needsLayout = true } }
