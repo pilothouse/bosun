@@ -48,6 +48,13 @@ final class MissionControlView: FlippedView {
     /// Pins made with "attach focused session" (pane id → item key); they win over branch and title
     /// links. Unpinning a pane lets it follow its branch again.
     private var manualLinks: [UUID: String] = [:]
+    /// The store's lists the links were last prepared from, the classic items in scope, and the
+    /// catalog every pane links against — rebuilt only when those lists change (#154).
+    private var linkSources: LinkSources?
+    private var linkItems: [Item] = []
+    private var linkCatalog = SessionLinkCatalog(items: [], fallback: [])
+    /// Each pane's link and what it was resolved from; reused while neither changed.
+    private var paneLinks: [UUID: (key: PaneLinkKey, link: SessionLink?)] = [:]
     /// The item selected in the Owners sidebar or on the board (item key `owner/name#n`).
     private var selectedItemKey: String?
     /// The Owners board, filter and folds; the board as of the last layout, for the sidebar's callbacks.
@@ -548,17 +555,13 @@ final class MissionControlView: FlippedView {
 
     private func makeSnapshot() -> MissionSnapshot {
         let panes = terminal.missionPanes
-        let items = store.visiblePRs + store.visibleIssues
-        // A tab title links to the classic panel's items first, then to the Owners items, so a session
-        // named after one of your items links whichever repo the classic panel shows.
-        let refs = items.map { MissionItemRef(repo: $0.repo, number: $0.number) }
-        let ownersRefs = store.ownersSnapshot.items.map { MissionItemRef(repo: $0.repo, number: $0.number) }
+        prepareLinks(panes)
+        let items = linkItems
         var links: [UUID: String] = [:]
         var reasons: [UUID: SessionLinkReason] = [:]
         let highlight = store.missionHighlightActivity
         let domainTiles = panes.map { pane -> MissionTile in
-            let resolved = SessionItemLink.resolve(manual: manualLinks[pane.id], branch: pane.branchLink,
-                                                   title: pane.title, items: refs, fallback: ownersRefs)
+            let resolved = link(for: pane)
             let link = resolved?.key
             links[pane.id] = link
             reasons[pane.id] = resolved?.reason
@@ -580,6 +583,53 @@ final class MissionControlView: FlippedView {
                                colors: colors, items: items,
                                visible: visible, highlightActivity: highlight,
                                highlightAttention: store.missionHighlightAttention)
+    }
+
+    /// The store's lists a link can point into. The store hands back the same arrays until a load
+    /// changes them, so comparing these is cheap on every pass.
+    private struct LinkSources: Equatable {
+        let prs: [Item]
+        let issues: [Item]
+        let prStates: Set<GitHubItemState>
+        let issueStates: Set<GitHubItemState>
+        let owners: [OwnerItem]
+    }
+
+    /// What a pane's link is resolved from.
+    private struct PaneLinkKey: Equatable {
+        let title: String
+        let manual: String?
+        let branch: BranchLink?
+    }
+
+    /// Rebuild the catalog when the store's lists changed (then every pane links anew). A tab title
+    /// links to the classic panel's items first, then to the Owners items, so a session named after
+    /// one of your items links whichever repo the classic panel shows.
+    private func prepareLinks(_ panes: [TerminalSession]) {
+        let sources = LinkSources(prs: store.prs, issues: store.issues, prStates: store.prStates,
+                                  issueStates: store.issueStates, owners: store.ownersSnapshot.items)
+        if sources != linkSources {
+            linkSources = sources
+            linkItems = store.visiblePRs + store.visibleIssues
+            linkCatalog = SessionLinkCatalog(items: linkItems.map { MissionItemRef(repo: $0.repo, number: $0.number) },
+                                             fallback: sources.owners.map { MissionItemRef(repo: $0.repo, number: $0.number) })
+            paneLinks = [:]
+        }
+        // Closed panes' entries go once they outnumber the open panes.
+        if paneLinks.count > panes.count {
+            let live = Set(panes.map(\.id))
+            paneLinks = paneLinks.filter { live.contains($0.key) }
+        }
+    }
+
+    /// The pane's link: its pin, its branch, or what its title names — resolved again only when one of
+    /// those changed (a title tick that names no item costs a comparison).
+    private func link(for pane: TerminalSession) -> SessionLink? {
+        let key = PaneLinkKey(title: pane.title, manual: manualLinks[pane.id], branch: pane.branchLink)
+        if let known = paneLinks[pane.id], known.key == key { return known.link }
+        let link = linkCatalog.resolve(manual: key.manual, branch: key.branch, title: key.title)
+        paneLinks[pane.id] = (key, link)
+        return link
     }
 
     // MARK: Tiles
