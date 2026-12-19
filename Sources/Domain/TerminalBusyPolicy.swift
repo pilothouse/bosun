@@ -28,7 +28,28 @@ public enum TerminalBusyState: Equatable {
     case determinate(Int)
 }
 
+/// What a console tab draws in its status-dot slot (#94): the plain dot, an indeterminate spinner, or
+/// a determinate ring filled to `percent`. Equatable so the tab strip can tell when it changed (#149).
+public enum TerminalTabIndicator: Equatable {
+    case dot
+    case spinner
+    case ring(percent: Int)
+}
+
 public enum TerminalBusyPolicy {
+    /// The indicator a tab draws for its busy state. With the setting off (`enabled`), always the dot.
+    /// A determinate report shows its ring at once; an indeterminate one shows the spinner only once it
+    /// has outlasted the debounce (`spinnerShown`), so a fast command never flashes it.
+    public static func indicator(for state: TerminalBusyState, spinnerShown: Bool,
+                                 enabled: Bool) -> TerminalTabIndicator {
+        guard enabled else { return .dot }
+        switch state {
+        case .determinate(let percent): return .ring(percent: percent)
+        case .indeterminate where spinnerShown: return .spinner
+        case .indeterminate, .idle: return .dot
+        }
+    }
+
     /// The busy state after this signal. Pure — one rule shared by every surface's activity
     /// callback. Busy starts on an in-flight progress report (INDETERMINATE → `.indeterminate`, or
     /// SET below 100% → `.determinate`) and stops on completion (SET 100%, REMOVE, ERROR, PAUSE) or

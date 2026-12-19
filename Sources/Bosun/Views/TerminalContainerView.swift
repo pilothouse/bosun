@@ -156,8 +156,8 @@ final class TerminalContainerView: FlippedView {
     /// fast failure while offline counts as "still offline", not as a bad host (`ConnectionExitPolicy`).
     private let network = NetworkWatch()
 
-    /// Inline-rename state (#30). Lives on the container, not the tab row, because the strip is
-    /// rebuilt on every `layout()` — the row that received the first click no longer exists by the
+    /// Inline-rename state (#30). Lives on the container, not the tab row, because the strip can be
+    /// rebuilt between two clicks — the row that received the first click may no longer exist by the
     /// second. `editingTabId` is the tab currently in edit mode; `editField` is its live editor;
     /// `lastTabClick*` time a double-click the same way `ConnectionRailView` does.
     private var editingTabId: UUID?
@@ -167,8 +167,8 @@ final class TerminalContainerView: FlippedView {
 
     /// Whole-tab drag-reorder (#87), modelled on `ConnectionRailView`'s row drag (#79): a press past
     /// `tabDragThreshold` becomes a reorder; a release without a drag is a plain select/rename click.
-    /// `dragTabOrder` is a live copy of `tabs.ids` mutated during the drag; `tabRowsById`/`tabDoc`
-    /// are the current strip rows + their scrolling document, rebuilt every `layout()`.
+    /// `dragTabOrder` is a live copy of `tabs.ids` mutated during the drag; `tabRows`/`tabDoc`
+    /// are the current strip rows + their scrolling document, replaced whenever the strip is rebuilt.
     private var tabDownId: UUID?
     private var tabDownPoint: NSPoint = .zero
     private var tabDragging = false
@@ -176,14 +176,21 @@ final class TerminalContainerView: FlippedView {
     private var draggingTabId: UUID?
     private var dragTabOrder: [UUID] = []
     private var dragTabGrabDX: CGFloat = 0
-    private var tabRowsById: [UUID: ClickRow] = [:]
+    private var tabRows: [UUID: TabRow] = [:]
     private weak var tabDoc: FlippedView?
+    /// The strip's `+` button, moved when an in-place relabel changes the tabs' widths (#149).
+    private weak var tabPlus: ClickRow?
 
-    /// Horizontal-scroll state for the tab strip (#21). The strip is rebuilt every `layout()`, so the
-    /// scroll view is too; `tabScroll` is the live one (weak — it's owned by the bar) read at the top
-    /// of the next `layout()` to carry the user's manual scroll offset across a plain repaint.
-    /// `lastFocusedTabId` is the tab we last auto-scrolled into view, so we only reveal the active tab
-    /// when it actually changes (not on every relabel) — the same shape as `RepoPanelView.focusedItemId`.
+    /// The tab strip as last built (#149). Weak — the container owns it as a subview. A layout pass
+    /// keeps it unless `stripGate` says what it draws changed; see `layout()`.
+    private weak var tabBar: FlippedView?
+    private var stripGate = RebuildGate<StripInputs>()
+
+    /// Horizontal-scroll state for the tab strip (#21). The scroll view is rebuilt with the strip;
+    /// `tabScroll` is the live one (weak — it's owned by the bar) read when the strip is rebuilt to
+    /// carry the user's manual scroll offset over to the new one. `lastFocusedTabId` is the tab we
+    /// last auto-scrolled into view, so we only reveal the active tab when it actually changes (not on
+    /// every rebuild) — the same shape as `RepoPanelView.focusedItemId`.
     private weak var tabScroll: NSScrollView?
     private var lastFocusedTabId: UUID?
 
@@ -347,10 +354,11 @@ final class TerminalContainerView: FlippedView {
     /// change no color. Sibling of `relabelConnectionTabs`.
     func syncConnectionTints() {
         guard available else { return }
+        let connections = connectionsById()
         var changed: [TerminalSession] = []
         for session in views.values {
             guard case let .connection(connId) = session.origin else { continue }
-            let color = store.domainConnections.first(where: { $0.id.uuidString == connId })?.color
+            let color = UUID(uuidString: connId).flatMap { connections[$0] }?.color
             guard color != session.tint else { continue }
             session.tint = color
             changed.append(session)
@@ -363,6 +371,13 @@ final class TerminalContainerView: FlippedView {
         ghostty.tick()
         needsLayout = true     // repaint the tab strip's tint and stripe
         onSessionsChanged?()   // Mission Control repaints the tiles' and cards' color
+    }
+
+    /// The store's connections by id, built once per sync: both syncs run on every store notify and
+    /// look up every connection pane, so a scan per pane would cost panes × connections each time.
+    /// The first of any duplicate id wins, as the scan it replaced did.
+    private func connectionsById() -> [UUID: Domain.Connection] {
+        Dictionary(store.domainConnections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// The connection color a tab shows (#102): its first colored pane's, so the tab holds its color
@@ -1092,7 +1107,11 @@ final class TerminalContainerView: FlippedView {
               let resolved = TerminalTitlePolicy.resolved(incoming: title, current: session.title,
                                                           locked: session.lockTitle) else { return }
         session.title = resolved
-        needsLayout = true   // relabel the tab strip; no surface churn
+        // The strip shows only each tab's representative pane (#149): a background split's title
+        // (often a ticking agent spinner) reaches Mission Control alone and costs no layout pass.
+        if let tabId = paneToTab[id], representativeSession(tabId) === session {
+            needsLayout = true   // relabel the tab strip; no surface churn
+        }
         onSessionsChanged?()
         // Only the active tab's *focused* pane drives the window/title-bar label.
         if let tabId = paneToTab[id], tabId == tabs.activeID, focusedPane[tabId] == id { onActiveTitleChange?() }
@@ -1105,10 +1124,11 @@ final class TerminalContainerView: FlippedView {
     /// no-op when nothing changed. Relabels the strip, re-titles the window, and re-persists so the
     /// label survives relaunch.
     func relabelConnectionTabs() {
+        let connections = connectionsById()
         var changed = false
         for session in views.values {
             guard case let .connection(connId) = session.origin,
-                  let conn = store.domainConnections.first(where: { $0.id.uuidString == connId })
+                  let conn = UUID(uuidString: connId).flatMap({ connections[$0] })
             else { continue }
             let title = store.tabTitle(for: conn)
             if session.title != title { session.title = title; changed = true }
@@ -1298,19 +1318,18 @@ final class TerminalContainerView: FlippedView {
         let w = bounds.width, h = bounds.height
         layer?.backgroundColor = t.termBg.cgColor
 
-        // Carry the strip's horizontal scroll offset across this rebuild. Read before the cleanup
-        // below removes the old bar (and its scroll view) — mirrors `RepoPanelView`'s `priorListOffset`.
-        let priorTabOffset = tabScroll?.contentView.bounds.origin
-
-        // Keep every pane surface (and the pooled divider grips + focus ring); rebuild only the chrome
-        // (strip, status). The detail↔terminal resize grip lives on the split container (#84); the
-        // in-tab pane dividers are managed separately in `layoutPanes`.
+        // Keep every pane surface, the pooled divider grips + focus ring, and the tab strip, which
+        // `layoutTabBar` replaces itself when it must rebuild. The detail↔terminal resize grip lives on
+        // the split container (#84); the in-tab pane dividers are managed separately in `layoutPanes`.
         var keep = Set(views.values.map { ObjectIdentifier($0.view) })
         keep.insert(ObjectIdentifier(focusRing))
         for handle in dividerHandles.values { keep.insert(ObjectIdentifier(handle)) }
+        if let tabBar { keep.insert(ObjectIdentifier(tabBar)) }
         subviews.filter { !keep.contains(ObjectIdentifier($0)) }.forEach { $0.removeFromSuperview() }
+        var addedSurface = false
         for session in views.values where session.view.superview !== self {
-            addSubview(session.view)   // the tab bar is re-added every layout, so it stays above the surfaces
+            addSubview(session.view)
+            addedSurface = true
         }
 
         // The dock fills its whole frame: tab bar across the top, the active tab's pane tree below. The
@@ -1319,7 +1338,109 @@ final class TerminalContainerView: FlippedView {
         let barH: CGFloat = z(32)
         let paneArea = NSRect(x: 0, y: content.minY + barH, width: w, height: max(0, content.maxY - content.minY - barH))
         layoutPanes(in: paneArea)
-        layoutTabBar(x: content.minX, w: content.width, y: content.minY, barH: barH, priorOffset: priorTabOffset)
+
+        // The strip is rebuilt only when what it draws changed (#149). Layout runs on every store
+        // notify, every shown title tick, bell, busy change and divider-drag frame; most change nothing
+        // here, and a title change alone is re-texted in place by `relabelTabs`.
+        let inputs = stripInputs(width: content.width)
+        let changed = stripGate.shouldRebuild(for: inputs)
+        if changed || tabBar?.superview !== self || !relabelTabs(barH: barH) {
+            layoutTabBar(inputs, x: content.minX, y: content.minY, barH: barH)
+        } else if addedSurface, let tabBar {
+            addSubview(tabBar)   // re-add → frontmost: the strip stays above a surface added this pass
+        }
+    }
+
+    // MARK: Tab strip gate (#149)
+
+    /// One tab as the strip draws it, title aside: its representative pane's dot and busy indicator,
+    /// whether any of its panes rang the bell, and its connection color (its first colored pane's).
+    private struct StripTab: Equatable {
+        let id: UUID
+        let dot: NSColor
+        let indicator: TerminalTabIndicator
+        let hasBell: Bool
+        let color: ConnectionColor?
+    }
+
+    /// Everything `layoutTabBar` draws from except the tabs' titles, which `relabelTabs` brings up to
+    /// date in place. `layoutTabBar` and `tabView` read these values rather than the live state, so the
+    /// strip can't show something the gate doesn't compare. A miss here is a stale-strip bug.
+    private struct StripInputs: Equatable {
+        /// Every color the strip paints (`Theme.named` is a pure function of the key).
+        let themeKey: String
+        /// `uiScale`: the bar height, every inset and font, and so every tab's width.
+        let scale: CGFloat
+        let width: CGFloat
+        let available: Bool
+        /// The tabs in strip order. A tab without a pane is left out, as the strip leaves it out.
+        let tabs: [StripTab]
+        let activeTabId: UUID?
+        let editingTabId: UUID?
+        /// The quick-snap chevron's glyph: the split axis and whether the terminal is at its large size.
+        let splitAxis: SplitAxis
+        let chevronLarge: Bool
+    }
+
+    private func stripInputs(width: CGFloat) -> StripInputs {
+        let shown = tabs.ids.compactMap { tabId -> StripTab? in
+            guard let session = representativeSession(tabId) else { return nil }
+            let indicator = TerminalBusyPolicy.indicator(for: session.busy, spinnerShown: session.busyShown,
+                                                         enabled: store.terminalBusySpinner)
+            return StripTab(id: tabId, dot: session.dot, indicator: indicator,
+                            hasBell: tabHasBell(tabId), color: tabColor(tabId))
+        }
+        return StripInputs(themeKey: store.themeKey, scale: uiScale, width: width, available: available,
+                           tabs: shown, activeTabId: tabs.activeID, editingTabId: editingTabId,
+                           splitAxis: store.splitAxis, chevronLarge: terminalIsLarge)
+    }
+
+    /// Whether the terminal is at its large size, which the quick-snap chevron toggles: past 500pt in a
+    /// vertical split, past 60% of the width in a horizontal one.
+    private var terminalIsLarge: Bool {
+        store.splitAxis == .vertical ? store.terminalHeight > 500 : Double(store.terminalFraction) > 0.6
+    }
+
+    /// One built strip tab: its row, the views whose frames follow the tab's width (see `placeTab`),
+    /// and the title it was laid out for, which `relabelTabs` compares against.
+    private struct TabRow {
+        let row: ClickRow
+        /// The tab's label, or its rename editor (#30) while `renaming`.
+        let name: NSTextField
+        let renaming: Bool
+        let wash: NSView?
+        let stripe: NSView?
+        let underline: NSView
+        let grip: NSView?
+        let close: NSView
+        let separator: NSView
+        var title: String
+    }
+
+    /// Bring the strip's titles up to date without rebuilding it (#149): re-text each tab whose shown
+    /// title changed, then re-place every tab at its width, and the `+` button after them. A rename
+    /// editor keeps its draft. Returns false, changing nothing, when a title changed mid-drag: the drag
+    /// owns the rows' positions, so the caller rebuilds the strip, as every pass did before #149.
+    private func relabelTabs(barH: CGFloat) -> Bool {
+        let retitled = tabRows.compactMap { tabId, built -> (UUID, String)? in
+            guard let title = representativeSession(tabId)?.title, title != built.title else { return nil }
+            return (tabId, title)
+        }
+        guard !retitled.isEmpty else { return true }
+        guard draggingTabId == nil, let doc = tabDoc, let plus = tabPlus else { return false }
+        for (tabId, title) in retitled {
+            tabRows[tabId]?.title = title
+            if let built = tabRows[tabId], !built.renaming { built.name.stringValue = title }
+        }
+        var x: CGFloat = 0
+        for tabId in tabs.ids {
+            guard let built = tabRows[tabId] else { continue }
+            let tw = tabWidth(for: built.title)
+            placeTab(built, x: x, width: tw, barH: barH)
+            x += tw
+        }
+        placePlus(plus, doc: doc, tabsEnd: x, barH: barH)
+        return true
     }
 
     /// Lay out the active tab's panes within `area` from its `SplitNode` tree, host one resize grip
@@ -1435,15 +1556,22 @@ final class TerminalContainerView: FlippedView {
 
     private func pathKey(_ path: [Int]) -> String { path.map(String.init).joined(separator: ".") }
 
-    private func layoutTabBar(x: CGFloat, w: CGFloat, y: CGFloat, barH: CGFloat, priorOffset: NSPoint?) {
+    /// Build the tab strip from `inputs` and swap it in for the old one.
+    private func layoutTabBar(_ inputs: StripInputs, x: CGFloat, y: CGFloat, barH: CGFloat) {
+        // Carry the strip's horizontal scroll offset over to the new one. Read before the old bar (and
+        // its scroll view) goes — mirrors `RepoPanelView`'s `priorListOffset`.
+        let priorOffset = tabScroll?.contentView.bounds.origin
+        tabBar?.removeFromSuperview()
+
         let t = store.theme
+        let w = inputs.width
         let bar = FlippedView(frame: NSRect(x: x, y: y, width: w, height: barH))
         bar.wantsLayer = true
         bar.layer?.backgroundColor = t.panel.cgColor
         let topB = BoxView(bg: t.line); topB.frame = NSRect(x: 0, y: 0, width: w, height: z(1)); bar.addSubview(topB)
         let botB = BoxView(bg: t.line2); botB.frame = NSRect(x: 0, y: barH - z(1), width: w, height: z(1)); bar.addSubview(botB)
 
-        if available {
+        if inputs.available {
             // Tabs + the `+` button live in a scrolling document so they stay reachable when they
             // overflow the window width (#21). The doc is inset to clear the pinned resize chevron.
             // `AutoHideScrollView` floats its own slim indicator instead of an AppKit scroller (which
@@ -1458,29 +1586,26 @@ final class TerminalContainerView: FlippedView {
             let doc = FlippedView(frame: NSRect(x: 0, y: 0, width: w - z(36), height: barH))
             var x: CGFloat = 0
             var activeRect: NSRect?
-            tabRowsById.removeAll()   // rebuilt each layout; keyed by tab id for the drag reflow (#87)
-            for tabId in tabs.ids {
-                guard let session = representativeSession(tabId) else { continue }
-                let tw = tabWidth(for: session.title)
-                let row = tabView(tabId: tabId, session: session, width: tw, barH: barH, x: x)
-                tabRowsById[tabId] = row
-                doc.addSubview(row)
-                if tabId == tabs.activeID { activeRect = NSRect(x: x, y: 0, width: tw, height: barH) }
+            tabRows.removeAll()   // rebuilt with the strip; keyed by tab id for the drag reflow (#87)
+            for tab in inputs.tabs {
+                let title = representativeSession(tab.id)?.title ?? ""
+                let tw = tabWidth(for: title)
+                let built = tabView(tab, title: title, inputs: inputs, x: x, width: tw, barH: barH)
+                tabRows[tab.id] = built
+                doc.addSubview(built.row)
+                if tab.id == inputs.activeTabId { activeRect = NSRect(x: x, y: 0, width: tw, height: barH) }
                 x += tw
             }
             tabDoc = doc
             // New local tab. Trailing slack keeps the `+` off the right edge of the document.
             let plus = ClickRow(bg: nil)
             plus.hoverColor = t.hover
-            plus.frame = NSRect(x: x + z(4), y: z(5), width: z(22), height: barH - z(10))
             plus.onClick = { [weak self] in self?.openLocalTab() }
+            placePlus(plus, doc: doc, tabsEnd: x, barH: barH)
             let pl = label("+", sys(15), t.txt4, align: .center)
             pl.frame = plus.bounds; plus.addSubview(pl)
             doc.addSubview(plus)
-
-            // Document height must equal the clip height exactly — a taller flipped doc anchors to the
-            // top and can spawn a stray vertical scroller. Width spans the tabs + the `+` button extent.
-            doc.frame = NSRect(x: 0, y: 0, width: x + z(4) + z(22) + z(4), height: barH)
+            tabPlus = plus
             scroll.documentView = doc
             bar.addSubview(scroll)
             tabScroll = scroll
@@ -1492,10 +1617,10 @@ final class TerminalContainerView: FlippedView {
                 scroll.contentView.scroll(to: NSPoint(x: min(off.x, maxX), y: 0))
                 scroll.reflectScrolledClipView(scroll.contentView)
             }
-            if let active = tabs.activeID, let rect = activeRect, active != lastFocusedTabId {
+            if let active = inputs.activeTabId, let rect = activeRect, active != lastFocusedTabId {
                 lastFocusedTabId = active
                 DispatchQueue.main.async { [weak doc] in doc?.scrollToVisible(rect.insetBy(dx: -z(24), dy: 0)) }
-            } else if tabs.activeID == nil {
+            } else if inputs.activeTabId == nil {
                 lastFocusedTabId = nil
             }
             // Resting state: the indicator is invisible until the user actually scrolls (the programmatic
@@ -1512,12 +1637,12 @@ final class TerminalContainerView: FlippedView {
         // and the snap target follow the active split axis: grow/shrink the height in a vertical split,
         // the width fraction in a horizontal one.
         let wideFraction = 0.7
-        let isLarge = store.splitAxis == .vertical ? store.terminalHeight > 500 : Double(store.terminalFraction) > 0.6
+        let isLarge = inputs.chevronLarge
         // An SF Symbol chevron, not a Unicode arrowhead: ⌃/⌄ sit at the top/bottom of their line box
         // (so ⌄ always reads low), whereas the symbol's glyph is centered in its own bounds and an
         // NSImageView then centers that in the button — the same way the titlebar icons align.
-        let symbol = store.splitAxis == .vertical ? (isLarge ? "chevron.down" : "chevron.up")
-                                                  : (isLarge ? "chevron.right" : "chevron.left")
+        let symbol = inputs.splitAxis == .vertical ? (isLarge ? "chevron.down" : "chevron.up")
+                                                   : (isLarge ? "chevron.right" : "chevron.left")
         // Mirror the `+` new-tab button: a 22×(barH-10) hit target at y=5 with the same hover fill.
         let chevBtn = ClickRow(bg: nil)
         chevBtn.hoverColor = t.hover
@@ -1542,6 +1667,16 @@ final class TerminalContainerView: FlippedView {
         }
         bar.addSubview(chevBtn)
         addSubview(bar)
+        tabBar = bar
+    }
+
+    /// Place the `+` button after the tabs (`tabsEnd`) and size the scrolling document to span them
+    /// both, on build and when an in-place relabel changes the tabs' widths (#149). The document's
+    /// height must equal the clip height exactly — a taller flipped doc anchors to the top and can spawn
+    /// a stray vertical scroller. Trailing slack keeps the `+` off the right edge of the document.
+    private func placePlus(_ plus: NSView, doc: NSView, tabsEnd x: CGFloat, barH: CGFloat) {
+        plus.frame = NSRect(x: x + z(4), y: z(5), width: z(22), height: barH - z(10))
+        doc.frame = NSRect(x: 0, y: 0, width: x + z(4) + z(22) + z(4), height: barH)
     }
 
     private func tabWidth(for title: String) -> CGFloat {
@@ -1554,89 +1689,109 @@ final class TerminalContainerView: FlippedView {
         (trees[tabId]?.leafIDs ?? []).contains { views[$0]?.hasBell == true }
     }
 
-    /// The busy indicator to draw in a tab's dot slot, or `nil` to fall back to the dot: a
-    /// determinate ring for a reported percentage, a spinner once an indeterminate report has
-    /// cleared the debounce (`busyShown`), nothing while idle or still debouncing (#94).
-    private func busyIndicator(for session: TerminalSession) -> NSProgressIndicator? {
-        switch session.busy {
-        case .determinate(let percent): return makeProgressRing(size: z(14), percent: percent)
-        case .indeterminate where session.busyShown: return makeSpinner(size: z(14))
-        default: return nil   // .idle, or .indeterminate still inside the debounce window
+    /// The view for a tab's busy indicator (#94), or `nil` for the plain dot.
+    private func indicatorView(_ indicator: TerminalTabIndicator) -> NSProgressIndicator? {
+        switch indicator {
+        case .ring(let percent): return makeProgressRing(size: z(14), percent: percent)
+        case .spinner: return makeSpinner(size: z(14))
+        case .dot: return nil
         }
     }
 
-    private func tabView(tabId: UUID, session: TerminalSession, width tw: CGFloat, barH: CGFloat, x: CGFloat) -> ClickRow {
+    /// Build one tab of the strip from its `StripTab` and current title. Everything it draws comes
+    /// from `tab`, `title` and `inputs`, which keeps the strip gate's comparison complete (#149).
+    private func tabView(_ tab: StripTab, title: String, inputs: StripInputs,
+                         x: CGFloat, width tw: CGFloat, barH: CGFloat) -> TabRow {
         let t = store.theme
-        let active = tabId == tabs.activeID
-        let color = tabColor(tabId)
+        let tabId = tab.id
+        let active = tabId == inputs.activeTabId
+        let color = tab.color
         // The active tab reads as a continuation of the surface below it, so it shares the terminal bg
         // — tinted the same way when the tab's connection has a color (#102).
-        let tab = ClickRow(bg: active ? t.connectionTerminalBackground(color) : nil)
-        tab.hoverColor = active ? nil : t.hover
-        tab.frame = NSRect(x: x, y: 0, width: tw, height: barH)
+        let row = ClickRow(bg: active ? t.connectionTerminalBackground(color) : nil)
+        row.hoverColor = active ? nil : t.hover
         // A colored connection's tab (#102): a faint wash on an inactive tab (beneath everything, so
         // the hover fill still shows) and a solid stripe along the top edge. The bottom underline
         // keeps its meaning — green for active, amber for a bell. Local tabs draw neither.
+        var wash: BoxView?
+        var stripe: BoxView?
         if let color {
             if !active, let tint = t.connectionTint(color, on: .tab) {
-                let wash = BoxView(bg: tint)
-                wash.frame = NSRect(x: 0, y: 0, width: tw, height: barH)
-                tab.addSubview(wash)
+                let view = BoxView(bg: tint)
+                row.addSubview(view)
+                wash = view
             }
-            let stripe = BoxView(bg: t.swatch(color))
-            stripe.frame = NSRect(x: 0, y: 0, width: tw, height: z(2))
-            tab.addSubview(stripe)
+            let view = BoxView(bg: t.swatch(color))
+            row.addSubview(view)
+            stripe = view
         }
         // Click/rename is routed through the drag grip below (so a press can become a drag); the
         // bare `ClickRow` keeps only its hover fill.
 
         // A background tab where *any* pane rang/notified reads as "wants attention": amber underline +
         // dot, mirroring the active tab's green underline (#74). The active tab never flags.
-        let flagged = tabHasBell(tabId) && !active
+        let flagged = tab.hasBell && !active
         let underline = BoxView(bg: active ? Status.green : (flagged ? Status.yellow : .clear))
-        underline.frame = NSRect(x: 0, y: barH - z(2), width: tw, height: z(2)); tab.addSubview(underline)
+        row.addSubview(underline)
         // A busy surface swaps the status dot for a spinner (indeterminate progress) or a ring
         // (determinate 0–99%) while the user has the setting on (#93/#94). The indicator is centered
-        // on the dot's slot and self-stops when the next strip rebuild removes it (see `makeSpinner`
-        // / `makeProgressRing`); busy is independent of `flagged`, so a busy tab spins even if it
-        // also rang the bell. Without an indicator the existing amber/normal dot is drawn.
-        if store.terminalBusySpinner, let indicator = busyIndicator(for: session) {
+        // on the dot's slot; a spinner keeps animating while the strip is kept (#149) and stops when a
+        // rebuild removes it (see `makeSpinner` / `makeProgressRing`). Busy is independent of
+        // `flagged`, so a busy tab spins even if it also rang the bell. Without an indicator the
+        // existing amber/normal dot is drawn.
+        if let indicator = indicatorView(tab.indicator) {
             indicator.frame.origin = NSPoint(x: z(13) + (z(7) - z(14)) / 2, y: (barH - z(14)) / 2)
-            tab.addSubview(indicator)
+            row.addSubview(indicator)
         } else {
-            let d = Dot(flagged ? Status.yellow : session.dot, z(7)); d.frame.origin = NSPoint(x: z(13), y: (barH - z(7)) / 2); tab.addSubview(d)
+            let d = Dot(flagged ? Status.yellow : tab.dot, z(7)); d.frame.origin = NSPoint(x: z(13), y: (barH - z(7)) / 2); row.addSubview(d)
         }
-        let nameFrame = NSRect(x: z(28), y: z(8), width: tw - z(28) - z(24), height: z(16))
-        if tabId == editingTabId {
-            tab.addSubview(renameEditor(session.title, frame: nameFrame, t: t))
-        } else {
-            let nm = label(session.title, sys(11.5, active ? .semibold : .regular), active ? t.txt : t.txt3)
-            nm.frame = nameFrame; tab.addSubview(nm)
-        }
+        let renaming = tabId == inputs.editingTabId
+        let name = renaming ? renameEditor(title, t: t)
+                            : label(title, sys(11.5, active ? .semibold : .regular), active ? t.txt : t.txt3)
+        row.addSubview(name)
 
         // Whole-tab drag handle (#87): a press becomes a reorder past the threshold, else a plain
         // select/rename click. Added over the label/dot but *under* the close × (added next), so
         // close stays clickable; skipped while renaming so the inline editor keeps the clicks.
-        if tabId != editingTabId {
-            let grip = DragGrip(frame: tab.bounds)
-            grip.onDown = { [weak self] e in self?.tabMouseDown(id: tabId, event: e) }
-            grip.onDrag = { [weak self] e in self?.tabMouseDragged(event: e) }
-            grip.onUp = { [weak self] _ in self?.tabMouseUp(id: tabId) }
-            tab.addSubview(grip)
+        var grip: DragGrip?
+        if !renaming {
+            let view = DragGrip()
+            view.onDown = { [weak self] e in self?.tabMouseDown(id: tabId, event: e) }
+            view.onDrag = { [weak self] e in self?.tabMouseDragged(event: e) }
+            view.onUp = { [weak self] _ in self?.tabMouseUp(id: tabId) }
+            row.addSubview(view)
+            grip = view
         }
 
         // Per-tab close (×) — closes the whole tab (all its panes). Sits above the tab, so its click
         // closes without also selecting.
         let close = ClickRow(radius: z(4))
         close.hoverColor = t.hover
-        close.frame = NSRect(x: tw - z(22), y: (barH - z(18)) / 2, width: z(18), height: z(18))
         close.onClick = { [weak self] in self?.requestCloseTab(id: tabId) }
         let xl = label("×", sys(13), t.txt3, align: .center)
-        xl.frame = close.bounds; close.addSubview(xl)
-        tab.addSubview(close)
+        close.addSubview(xl)
+        row.addSubview(close)
 
-        let sep = BoxView(bg: t.line); sep.frame = NSRect(x: tw - z(1), y: 0, width: z(1), height: barH); tab.addSubview(sep)
-        return tab
+        let sep = BoxView(bg: t.line); row.addSubview(sep)
+
+        let built = TabRow(row: row, name: name, renaming: renaming, wash: wash, stripe: stripe,
+                           underline: underline, grip: grip, close: close, separator: sep, title: title)
+        placeTab(built, x: x, width: tw, barH: barH)
+        xl.frame = close.bounds
+        return built
+    }
+
+    /// Frames of a tab's views that follow its width: the one place they are computed, for a new tab
+    /// and when an in-place relabel changes its width (#149). The dot / indicator sit at a fixed inset.
+    private func placeTab(_ tab: TabRow, x: CGFloat, width tw: CGFloat, barH: CGFloat) {
+        tab.row.frame = NSRect(x: x, y: 0, width: tw, height: barH)
+        tab.wash?.frame = NSRect(x: 0, y: 0, width: tw, height: barH)
+        tab.stripe?.frame = NSRect(x: 0, y: 0, width: tw, height: z(2))
+        tab.underline.frame = NSRect(x: 0, y: barH - z(2), width: tw, height: z(2))
+        tab.name.frame = NSRect(x: z(28), y: z(8), width: tw - z(28) - z(24), height: z(16))
+        tab.grip?.frame = NSRect(x: 0, y: 0, width: tw, height: barH)
+        tab.close.frame = NSRect(x: tw - z(22), y: (barH - z(18)) / 2, width: z(18), height: z(18))
+        tab.separator.frame = NSRect(x: tw - z(1), y: 0, width: z(1), height: barH)
     }
 
     // MARK: Drag — reorder tabs by dragging (#87)
@@ -1674,7 +1829,7 @@ final class TerminalContainerView: FlippedView {
     private func tabWidth(forId id: UUID) -> CGFloat { tabWidth(for: representativeSession(id)?.title ?? "") }
 
     private func beginTabDrag(event: NSEvent) {
-        guard let id = tabDownId, let doc = tabDoc, let row = tabRowsById[id] else { return }
+        guard let id = tabDownId, let doc = tabDoc, let row = tabRows[id]?.row else { return }
         draggingTabId = id
         dragTabOrder = tabs.ids
         let p = doc.convert(event.locationInWindow, from: nil)
@@ -1689,7 +1844,7 @@ final class TerminalContainerView: FlippedView {
     }
 
     private func updateTabDrag(event: NSEvent) {
-        guard let id = draggingTabId, let doc = tabDoc, let row = tabRowsById[id] else { return }
+        guard let id = draggingTabId, let doc = tabDoc, let row = tabRows[id]?.row else { return }
         let p = doc.convert(event.locationInWindow, from: nil)
         let dw = tabWidth(forId: id)
         let total = dragTabOrder.reduce(CGFloat(0)) { $0 + tabWidth(forId: $1) }
@@ -1713,7 +1868,7 @@ final class TerminalContainerView: FlippedView {
         // Reflow the other tabs into their slots, reserving (skipping over) the dragged tab's gap.
         var ax: CGFloat = 0
         for tid in dragTabOrder {
-            if tid != id { tabRowsById[tid]?.frame.origin.x = ax }
+            if tid != id { tabRows[tid]?.row.frame.origin.x = ax }
             ax += tabWidth(forId: tid)
         }
     }
@@ -1721,6 +1876,9 @@ final class TerminalContainerView: FlippedView {
     private func endTabDrag() {
         guard let id = draggingTabId else { return }
         draggingTabId = nil
+        // The drag lifted and moved the live rows itself, which the strip's inputs can't see: rebuild
+        // even when the order didn't change (#149).
+        stripGate.invalidate()
         // `from` is the tab's index before the drag (tabs.ids is untouched until we commit); `to`
         // is where it landed in the live order. A real move commits via the Domain rule; otherwise
         // a rebuild settles the lifted row back into place.
@@ -1743,8 +1901,8 @@ final class TerminalContainerView: FlippedView {
     /// The editable field shown in place of a tab's label while it's being renamed (#30). Borderless
     /// and on the terminal bg so it reads like the active label it replaces; styled like that label
     /// (semibold, primary text). Focus + select-all is deferred to the next runloop turn, once the
-    /// field is in the view tree (the strip is built mid-`layout`).
-    private func renameEditor(_ value: String, frame: NSRect, t: Theme) -> NSTextField {
+    /// field is in the view tree (the strip is built mid-`layout`). `placeTab` sets its frame.
+    private func renameEditor(_ value: String, t: Theme) -> NSTextField {
         let tf = NSTextField(string: value)
         tf.font = sys(11.5, .semibold)
         tf.textColor = t.txt
@@ -1758,7 +1916,6 @@ final class TerminalContainerView: FlippedView {
         tf.cell?.isScrollable = true
         tf.appearance = NSAppearance(named: t.key == "light" ? .aqua : .darkAqua)
         tf.delegate = self
-        tf.frame = frame
         editField = tf
         DispatchQueue.main.async { [weak tf] in
             guard let tf, let window = tf.window else { return }
