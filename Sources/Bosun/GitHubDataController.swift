@@ -799,9 +799,7 @@ final class GitHubDataController {
                 guard isCurrent() else { return }
                 let prDelta = GitHubDelta.apply(incoming: prResult.items, to: cachedPRs)
                 let issueDelta = GitHubDelta.apply(incoming: issueResult.items, to: cachedIssues)
-                await cache.saveItems(prDelta.merged, repoKey: repoKey, kind: .pullRequest)
-                await cache.saveItems(issueDelta.merged, repoKey: repoKey, kind: .issue)
-                guard isCurrent() else { return }
+                // Show the fresh lists first, then persist them: the UI never waits on a cache write.
                 store.isLoadingItems = false
                 store.prsTruncated = prResult.reachedHistoryCap
                 store.issuesTruncated = issueResult.reachedHistoryCap
@@ -811,6 +809,10 @@ final class GitHubDataController {
                     reconcileSelectionForScope(establishing: !preserveTab && !hadCache)
                 }
                 loadBlockedByIfNeeded()   // populate the ⊘ tree when this repo opens already in that mode
+                await cache.saveItems(prDelta.merged, repoKey: repoKey, kind: .pullRequest)
+                await cache.saveItems(issueDelta.merged, repoKey: repoKey, kind: .issue)
+                // A repo switch during the writes started a newer load that owns `itemsTask` now.
+                guard isCurrent() else { return }
             } catch {
                 handleFetchError(error) { [weak self] in self?.loadItems(owner: owner, name: name, preserveTab: preserveTab) }
                 if isCurrent() { store.isLoadingItems = false }

@@ -9,13 +9,18 @@ import Foundation
 /// like the preferences adapter: a missing or corrupt file reads as an empty snapshot, and a failed
 /// write is dropped — the cache is an optimization that must never crash the app or block a live
 /// fetch.
+///
+/// Every write re-encodes the whole snapshot, so a save writes only when it changes the snapshot
+/// (most refreshes change nothing), and `saveOrgs` drops the item lists of repos that left the
+/// viewer's orgs and own repos (`GitHubCachePrune`) so the file doesn't grow forever. A save that
+/// does write is on disk when it returns.
 public actor JSONFileGitHubCacheStore: GitHubCacheStore {
     private let url: URL
     private var snapshot: Snapshot?
 
     /// The whole cache as one value. `login` scopes the data so a different account's rows are never
-    /// shown; `items` is keyed by `repoKey#kind` (see `itemsKey`).
-    private struct Snapshot: Codable {
+    /// shown; `items` is keyed by `owner/name#kind` (`GitHubCachePrune.itemsKey`).
+    private struct Snapshot: Codable, Equatable {
         var login: String?
         var orgs: [GitHubOrg]
         var viewerRepos: [GitHubRepo]
@@ -44,24 +49,29 @@ public actor JSONFileGitHubCacheStore: GitHubCacheStore {
     public func loadViewerRepos() async -> [GitHubRepo] { loaded().viewerRepos }
 
     public func loadItems(repoKey: String, kind: GitHubItemKind) async -> [GitHubItem] {
-        loaded().items[Self.itemsKey(repoKey: repoKey, kind: kind)] ?? []
+        loaded().items[GitHubCachePrune.itemsKey(repoKey: repoKey, kind: kind)] ?? []
     }
 
     // MARK: - Writes
 
     public func saveOrgs(_ orgs: [GitHubOrg], viewerRepos: [GitHubRepo], login: String) async {
-        var current = loaded()
+        let current = loaded()
         // A different signed-in user means the cached items belong to another account — drop them.
-        if current.login != login { current = .empty }
-        current.login = login
-        current.orgs = orgs
-        current.viewerRepos = viewerRepos
-        persist(current)
+        var next = current.login == login ? current : .empty
+        next.login = login
+        next.orgs = orgs
+        next.viewerRepos = viewerRepos
+        next.items = GitHubCachePrune.pruned(next.items, orgs: orgs, viewerRepos: viewerRepos)
+        guard next != current else { return }
+        persist(next)
     }
 
     public func saveItems(_ items: [GitHubItem], repoKey: String, kind: GitHubItemKind) async {
         var current = loaded()
-        current.items[Self.itemsKey(repoKey: repoKey, kind: kind)] = items
+        let key = GitHubCachePrune.itemsKey(repoKey: repoKey, kind: kind)
+        // A missing list reads as `[]`, so saving `[]` over it is no change either.
+        guard (current.items[key] ?? []) != items else { return }
+        current.items[key] = items
         persist(current)
     }
 
@@ -74,6 +84,8 @@ public actor JSONFileGitHubCacheStore: GitHubCacheStore {
 
     /// The in-memory mirror, populated from disk on first use. A missing or unreadable/corrupt file
     /// is a cache miss, not an error — it reads as empty so the caller just falls back to a live fetch.
+    /// Decoding doesn't care about whitespace or key order, so files written pretty-printed by
+    /// earlier versions still load.
     private func loaded() -> Snapshot {
         if let snapshot { return snapshot }
         let loaded: Snapshot
@@ -88,18 +100,13 @@ public actor JSONFileGitHubCacheStore: GitHubCacheStore {
     }
 
     /// Update the mirror, then best-effort atomic write — a failure leaves the mirror correct for
-    /// this session and simply means the next launch starts cold.
+    /// this session and simply means the next launch starts cold. Compact output: nobody reads this
+    /// file by hand, and indenting a multi-megabyte cache only costs encode time and bytes.
     private func persist(_ value: Snapshot) {
         snapshot = value
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(value) else { return }
+        guard let data = try? JSONEncoder().encode(value) else { return }
         try? data.write(to: url, options: .atomic)
-    }
-
-    private static func itemsKey(repoKey: String, kind: GitHubItemKind) -> String {
-        "\(repoKey)#\(kind.rawValue)"
     }
 }
