@@ -167,7 +167,8 @@ final class GhosttyApp {
             return
         }
         self.app = app
-        ghostty_app_set_focus(app, true)
+        // From here `AppDelegate` keeps it in step with activation (#148).
+        ghostty_app_set_focus(app, NSApp.isActive)
     }
 
     /// Build a finalized ghostty config: load the user's default files, then override the terminal
