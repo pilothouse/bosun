@@ -61,8 +61,10 @@ final class MissionControlView: FlippedView {
     private var lastFlashedFailure: GitHubAPIError?
     /// The blocker-edit note last flashed (`OwnersEditNote.id`).
     private var lastFlashedNote = 0
-    /// Ticks once a minute while the Owners sidebar shows (`keepOwnersClock`).
+    /// Ticks once a minute while the Owners sidebar shows and the window is seen (`keepOwnersClock`).
     private var ownersClock: Timer?
+    /// Whether anyone can see the window (#154, #155), from `BosunView`'s `WindowPresenceMonitor`.
+    private var presence = WindowPresence.assumedVisible
     /// Makes a blocker edit (action, blocker key, target key); set by `BosunView` when this app mode
     /// can write. Nil hides the panel's blocker controls.
     var onBlockerEdit: ((BlockerEdit.Action, String, String) -> Void)?
@@ -109,6 +111,22 @@ final class MissionControlView: FlippedView {
     required init?(coder: NSCoder) { fatalError() }
 
     func apply() { needsLayout = true }
+
+    /// The window came into view or left it, or the app moved to the front or back (#154, #155). Out of
+    /// view the minute clock stops; back in view one full pass brings everything up to date.
+    func presenceChanged(_ next: WindowPresence) {
+        let wasSeen = presence.isSeen
+        presence = next
+        if !next.isSeen { keepOwnersClock(running: false) }
+        if next.isSeen, !wasSeen { needsLayout = true }
+    }
+
+    /// Back to the classic layout: nothing here shows, so the minute clock stops (the next layout in
+    /// Mission Control starts it again).
+    override func viewDidHide() {
+        super.viewDidHide()
+        keepOwnersClock(running: false)
+    }
 
     private func wireRegions() {
         bar.onView = { [weak self] view in self?.store.missionView = view }
@@ -369,15 +387,18 @@ final class MissionControlView: FlippedView {
     }
 
     /// While the sidebar shows, refresh it — and only it — once a minute, so relative times ("Updated
-    /// 3m ago", "waiting 12m") move on without relaying the window out.
+    /// 3m ago", "waiting 12m") move on without relaying the window out. The tolerance lets the system
+    /// batch the wake-up with others; a minute label a few seconds late reads the same.
     private func keepOwnersClock(running: Bool) {
         guard running != (ownersClock != nil) else { return }
         ownersClock?.invalidate()
         ownersClock = nil
         guard running else { return }
-        ownersClock = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+        let clock = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshOwnersSidebar() }
         }
+        clock.tolerance = 5
+        ownersClock = clock
     }
 
     private func refreshOwnersSidebar() {
@@ -439,7 +460,7 @@ final class MissionControlView: FlippedView {
         ownersBoard = ownersOn ? ownersModel.board(store: store, sessions: sessions) : nil
         followFocus(snap, board: ownersBoard)
         owners.isHidden = !ownersOn
-        keepOwnersClock(running: ownersOn)
+        keepOwnersClock(running: ownersOn && presence.isSeen)
         if ownersOn {
             let width = min(z(344), max(z(280), bounds.width * 0.34))
             owners.frame = NSRect(x: main.maxX - width, y: 0, width: width, height: main.height)

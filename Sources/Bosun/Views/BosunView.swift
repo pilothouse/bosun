@@ -187,6 +187,9 @@ final class BosunView: NSView {
     private var railShown: Bool
     /// Twin of `railShown` for the right organizations panel — see `slidePanel()`.
     private var panelShown: Bool
+    /// Whether anyone can see this window (#154, #155): Mission Control pauses its animations and
+    /// defers live-title relayouts on it. Other work worth doing only while seen can observe it too.
+    let windowPresence = WindowPresenceMonitor()
 
     override var isFlipped: Bool { true }
 
@@ -281,6 +284,7 @@ final class BosunView: NSView {
             self?.missionControl.needsLayout = true   // the focus ring follows the active pane
         }
         center.terminal.onSessionsChanged = { [weak self] in self?.missionControl.needsLayout = true }
+        windowPresence.observe { [weak self] presence in self?.missionControl.presenceChanged(presence) }
         // Branch links (Mission Control): the linker re-checks a pane whenever it settles.
         branchLinker?.terminals = center.terminal
         agentActivity?.terminals = center.terminal   // Claude Code activity in tiles (#137)
@@ -290,6 +294,11 @@ final class BosunView: NSView {
         applyTheme()
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        windowPresence.attach(to: window)
+    }
 
     // MARK: Connection flow
 
