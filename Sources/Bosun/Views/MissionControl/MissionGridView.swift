@@ -84,18 +84,41 @@ final class MissionEmptySlotView: FlippedView {
 /// shows which session is open (#110). A click makes that session the hero. Cards carry no live
 /// terminal, so switching the hero resizes one surface instead of reflowing every session. Styled like
 /// the Owners demo's sidebar: a letter-spaced heading and bordered cards on the panel.
+///
+/// Cards are kept per session (#154): a title tick rewrites one card's title in place, a card whose
+/// state, link, color or selection changed is rebuilt alone, and a working card's ring keeps turning.
 final class MissionFocusCardsView: FlippedView {
     var onFocus: ((UUID) -> Void)?
     /// The card's × (#110): close that session. The owner confirms first.
     var onClose: ((UUID) -> Void)?
-    private let list = MissionListView()
-    private let edge = BoxView()
-    private var head = label("", mono(10.5, .semibold), .gray)
-    private var signature: [String] = []
     /// Whether the cards' rings may turn (#155).
     var animates = true {
         didSet { if animates != oldValue { setSpinners(in: list.doc, running: animates) } }
     }
+    private let list = MissionListView()
+    private let edge = BoxView()
+    private var head = label("", mono(10.5, .semibold), .gray)
+
+    /// What every card's look depends on; a change rebuilds them all.
+    private struct Look: Equatable {
+        let themeKey: String
+        let scale: CGFloat
+        let width: CGFloat
+        let highlightActivity: Bool
+        let highlightAttention: Bool
+    }
+
+    /// What one card shows besides its title.
+    private struct CardSpec: Equatable {
+        let activity: MissionTileActivity
+        let link: String?
+        let color: ConnectionColor?
+        let selected: Bool
+    }
+
+    private var look: Look?
+    private var headCount = -1
+    private var cardViews: [UUID: (spec: CardSpec, view: ClickRow, title: NSTextField)] = [:]
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -109,40 +132,62 @@ final class MissionFocusCardsView: FlippedView {
 
     func update(snap: MissionSnapshot, hero: UUID?, theme t: Theme) {
         let rows = MissionFocusList.rows(visible: snap.visible, hero: hero?.uuidString)
-        let next = rows.map { row -> String in
-            let tile = row.tile
-            let id = UUID(uuidString: tile.id) ?? UUID()
-            let color = snap.colors[id]?.rawValue ?? ""
-            return "\(tile.id)|\(tile.title)|\(tile.activity)|\(snap.links[id] ?? "")|\(color)|\(row.selected)"
+        let nextLook = Look(themeKey: t.key, scale: uiScale, width: bounds.width,
+                            highlightActivity: snap.highlightActivity, highlightAttention: snap.highlightAttention)
+        if nextLook != look {
+            look = nextLook
+            cardViews.values.forEach { $0.view.removeFromSuperview() }
+            cardViews = [:]
+            headCount = -1
+            layer?.backgroundColor = t.panel.cgColor
+            edge.style(bg: t.line)
         }
-            + [t.key, "\(uiScale)", "\(bounds.size)", "\(snap.highlightActivity)", "\(snap.highlightAttention)"]
-        guard next != signature else { return }
-        signature = next
-        layer?.backgroundColor = t.panel.cgColor
-        edge.style(bg: t.line)
         edge.frame = NSRect(x: 0, y: 0, width: 1, height: bounds.height)
         // The heading's text is what the GUI scripts read: keep "SESSIONS · N".
-        head.removeFromSuperview()
-        head = trackedLabel("SESSIONS · \(rows.count)", mono(10.5, .semibold), t.txt2, kern: z(0.84))
-        head.frame = NSRect(x: z(14), y: z(12), width: bounds.width - z(28), height: z(15))
-        addSubview(head)
+        if rows.count != headCount {
+            headCount = rows.count
+            head.removeFromSuperview()
+            head = trackedLabel("SESSIONS · \(rows.count)", mono(10.5, .semibold), t.txt2, kern: z(0.84))
+            head.frame = NSRect(x: z(14), y: z(12), width: bounds.width - z(28), height: z(15))
+            addSubview(head)
+        }
         let top = z(36)
-        list.frame = NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
+        let listFrame = NSRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
+        if list.frame != listFrame { list.frame = listFrame }
         let cardH = z(46), gap = z(5)
-        list.reset(contentHeight: CGFloat(rows.count) * (cardH + gap) + z(8))
+        list.resize(contentHeight: CGFloat(rows.count) * (cardH + gap) + z(8))
+
+        var next: [UUID: (spec: CardSpec, view: ClickRow, title: NSTextField)] = [:]
         for (i, row) in rows.enumerated() {
             guard let id = UUID(uuidString: row.tile.id) else { continue }
-            let card = makeCard(row, id: id, snap: snap, size: NSSize(width: bounds.width - z(16), height: cardH), theme: t)
-            card.frame.origin = NSPoint(x: z(8), y: CGFloat(i) * (cardH + gap))
-            list.doc.addSubview(card)
+            let spec = CardSpec(activity: row.tile.activity, link: snap.links[id], color: snap.colors[id],
+                                selected: row.selected)
+            var card = cardViews[id]
+            if let old = card, old.spec != spec {
+                old.view.removeFromSuperview()
+                card = nil
+            }
+            if card == nil {
+                let made = makeCard(row, id: id, snap: snap, size: NSSize(width: bounds.width - z(16), height: cardH),
+                                    theme: t)
+                card = (spec, made.card, made.title)
+            }
+            guard let card else { continue }
+            if card.title.stringValue != row.tile.title { card.title.stringValue = row.tile.title }
+            let origin = NSPoint(x: z(8), y: CGFloat(i) * (cardH + gap))
+            if card.view.frame.origin != origin { card.view.setFrameOrigin(origin) }
+            if card.view.superview !== list.doc { list.doc.addSubview(card.view) }
+            next[id] = card
         }
+        for (id, old) in cardViews where next[id] == nil { old.view.removeFromSuperview() }
+        cardViews = next
     }
 
     /// One session card (the demo's `.card`): status mark, title, the state and linked item, and ×. Its
     /// title and meta labels sit 22pt in (title 7pt down, meta 25pt) — focuslist-verify.sh and
     /// needsyou-verify.sh find the card's edges from them (MC_CARD_* in scripts/lib/ax.sh).
     private func makeCard(_ row: MissionFocusRow, id: UUID, snap: MissionSnapshot, size: NSSize,
-                          theme t: Theme) -> ClickRow {
+                          theme t: Theme) -> (card: ClickRow, title: NSTextField) {
         let tile = row.tile
         // The hero's card is "selected": accent tint and outline, like the tile focus ring (#110).
         let card = ClickRow(bg: row.selected ? t.accentbg2 : t.card, radius: z(7))
@@ -198,7 +243,7 @@ final class MissionFocusCardsView: FlippedView {
         card.addSubview(meta)
         // The hero is already open: its card only shows where you are.
         if !row.selected { card.onClick = { [weak self] in self?.onFocus?(id) } }
-        return card
+        return (card, name)
     }
 
     /// The card's 8pt status mark, as in a tile header: the ring while working, a dot otherwise. With

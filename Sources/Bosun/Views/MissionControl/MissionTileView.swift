@@ -26,9 +26,10 @@ struct MissionTileMetrics: Equatable {
 /// session's live terminal surface, which the tile hosts while Mission Control borrows it from the
 /// dock. Tiles are pooled per session, so a surface is reparented once when the layout switches in.
 ///
-/// Cheap to repaint: `configure` is a no-op when nothing changed, and the header is rebuilt only when
-/// its content or width changes — a busy shell flipping titles doesn't churn the other tiles, and a
-/// working tile's spinner keeps animating instead of restarting.
+/// Cheap to repaint: `configure` is a no-op when nothing changed; a change to the header's text only
+/// (a title tick, the agent's latest tool call) updates its labels in place (#154); the rest of the
+/// header is rebuilt only when something else in it, or its width, changes — so a working tile's
+/// spinner keeps turning through every title tick.
 ///
 /// Cheap to composite (#155): nothing here clips or fades the container that hosts the live surface —
 /// `masksToBounds` + `cornerRadius` or `alphaValue` there made Core Animation redraw the whole tile,
@@ -71,11 +72,64 @@ final class MissionTileView: FlippedView {
         /// there's room, and the hover text listing recent calls and context size. Nil when unknown.
         var agentLabel: String?
         var agentTooltip: String?
+
+        /// What the header's text row shows: changes on every title tick, applied in place.
+        var text: HeaderText {
+            HeaderText(title: title, linkRef: linkRef, agentLabel: agentLabel, agentTooltip: agentTooltip)
+        }
+
+        /// The same content without the text row: what everything else in the tile is drawn from.
+        var withoutText: Content {
+            Content(title: "", activity: activity, linkLabel: linkLabel, linkRef: nil, linkTooltip: linkTooltip,
+                    repoLabel: repoLabel, emphasis: emphasis, blockedLabel: blockedLabel, focused: focused, color: color,
+                    highlightActivity: highlightActivity, treatment: treatment, reconnecting: reconnecting,
+                    agentLabel: nil, agentTooltip: nil)
+        }
+    }
+
+    /// The header's text row: the title, "· owner/repo#n", and the agent's latest tool call with its
+    /// hover text (on the title too).
+    struct HeaderText: Equatable {
+        let title: String
+        let linkRef: String?
+        let agentLabel: String?
+        let agentTooltip: String?
     }
 
     /// Everything the tile's look depends on; compared to skip redundant repaints.
     private struct Style: Equatable {
         let content: Content
+        let geometry: MissionTileMetrics
+        let themeKey: String
+        let scale: CGFloat
+
+        var withoutText: Style {
+            Style(content: content.withoutText, geometry: geometry, themeKey: themeKey, scale: scale)
+        }
+
+        /// What the header draws besides its text row; it is rebuilt only when this changes, so focus,
+        /// emphasis and title ticks leave it (and a working tile's ring) alone.
+        var headerChrome: HeaderChrome {
+            HeaderChrome(mark: content.reconnecting ? .working : content.activity, reconnecting: content.reconnecting,
+                         highlightActivity: content.highlightActivity, waiting: content.treatment.border == .attention,
+                         color: content.color, linkLabel: content.linkLabel, linkTooltip: content.linkTooltip,
+                         blockedLabel: content.blockedLabel, repoLabel: content.repoLabel, geometry: geometry,
+                         themeKey: themeKey, scale: scale)
+        }
+    }
+
+    /// See `Style.headerChrome`.
+    private struct HeaderChrome: Equatable {
+        let mark: MissionTileActivity
+        let reconnecting: Bool
+        let highlightActivity: Bool
+        /// Waiting under Highlight "needs you" (#112): the faint amber header.
+        let waiting: Bool
+        let color: ConnectionColor?
+        let linkLabel: String?
+        let linkTooltip: String?
+        let blockedLabel: String?
+        let repoLabel: String?
         let geometry: MissionTileMetrics
         let themeKey: String
         let scale: CGFloat
@@ -137,8 +191,15 @@ final class MissionTileView: FlippedView {
     private weak var hosted: NSView?
     private var style: Style?
     private var theme = Theme.operatorTheme
-    /// The (style, width) the header was last built for.
-    private var headerBuiltFor: (Style, CGFloat)?
+    /// The (chrome, width) the header was last built for.
+    private var headerBuiltFor: (HeaderChrome, CGFloat)?
+    /// The header's text row: its labels (the agent's and the ref only while shown), the span it may
+    /// fill between the status mark and the trailing chips, and the text it shows.
+    private var titleLabel: NSTextField?
+    private var refLabel: NSTextField?
+    private var toolLabel: NSTextField?
+    private var textSpan: (start: CGFloat, end: CGFloat, mid: CGFloat) = (0, 0, 0)
+    private var shownText: HeaderText?
     private weak var headerSpinner: RingSpinnerView?
     /// The pulse the outline should run (nil: a steady outline), and the one on its layer now.
     private var wantedPulse: Pulse?
@@ -180,8 +241,12 @@ final class MissionTileView: FlippedView {
     func configure(_ content: Content, geometry: MissionTileMetrics, theme t: Theme) {
         let next = Style(content: content, geometry: geometry, themeKey: t.key, scale: uiScale)
         guard next != style else { return }
+        let textOnly = style.map { $0.withoutText == next.withoutText } ?? false
         style = next
         theme = t
+        // The text row updates in place either way; a header rebuild in `layout()` writes it again.
+        applyHeaderText()
+        if textOnly { return }
         let radius = z(geometry.cornerRadius)
         // The tile's own background shows around the hosted surface; match the surface's tint. Rounded
         // without clipping: the corner wedges cover what pokes out.
@@ -341,22 +406,23 @@ final class MissionTileView: FlippedView {
         outline.frame = bounds
         ring.frame = bounds
         relatedOutline?.frame = bounds
-        if let style, headerBuiltFor.map({ $0.0 != style || $0.1 != bounds.width }) ?? true {
-            headerBuiltFor = (style, bounds.width)
-            buildHeader(style, height: headerHeight)
+        if let chrome = style?.headerChrome, headerBuiltFor.map({ $0.0 != chrome || $0.1 != bounds.width }) ?? true {
+            headerBuiltFor = (chrome, bounds.width)
+            buildHeader(chrome, height: headerHeight)
+            applyHeaderText()
         }
     }
 
     /// The demo's tile header, left to right: the connection stripe, status (8pt dot, ring while
     /// working, check when done), the title, "· owner/repo#n" when linked, then — from the right edge —
     /// ×, the key chip ("#n" / "pin #n") and the repo label when grouping by repo.
-    private func buildHeader(_ style: Style, height h: CGFloat) {
+    private func buildHeader(_ chrome: HeaderChrome, height h: CGFloat) {
         header.subviews.forEach { $0.removeFromSuperview() }
         let t = theme
-        let content = style.content
+        let content = chrome
         let w = bounds.width
         // A waiting tile under Highlight "needs you" (#112) also gets a faint amber header.
-        if content.treatment.border == .attention {
+        if chrome.waiting {
             let wash = BoxView(bg: Status.yellow.withAlphaComponent(0.16))
             wash.frame = NSRect(x: 0, y: 0, width: w, height: h)
             header.addSubview(wash)
@@ -373,7 +439,7 @@ final class MissionTileView: FlippedView {
 
         let mid = (h - 1) / 2   // the content row's centre, above the bottom line
         let dotX = z(10), dotSize = z(8)
-        switch content.reconnecting ? .working : content.activity {
+        switch chrome.mark {
         case .working:
             let ring = RingSpinnerView(size: dotSize, lineWidth: z(1.5), color: t.txt3, running: animates)
             ring.alphaValue = content.reconnecting ? 0.45 : 1
@@ -389,7 +455,7 @@ final class MissionTileView: FlippedView {
             header.addSubview(check)
         case .attention, .idle:
             let quiet = content.highlightActivity ? Status.dim : t.swatch(.green)
-            let dot = Dot(content.activity == .attention ? t.swatch(.yellow) : quiet, dotSize)
+            let dot = Dot(chrome.mark == .attention ? t.swatch(.yellow) : quiet, dotSize)
             dot.frame.origin = NSPoint(x: dotX, y: (mid - dotSize / 2).rounded())
             header.addSubview(dot)
         }
@@ -432,7 +498,7 @@ final class MissionTileView: FlippedView {
             trailing = pill.frame.minX - z(6)
         }
         if let repo = content.repoLabel {
-            let l = label(repo, mono(max(7, style.geometry.nameFontSize - 1)), t.txt3, align: .right)
+            let l = label(repo, mono(max(7, chrome.geometry.nameFontSize - 1)), t.txt3, align: .right)
             l.sizeToFit()
             let lw = min(l.frame.width, w * 0.35)
             l.frame = NSRect(x: trailing - lw, y: (mid - l.frame.height / 2).rounded(), width: lw,
@@ -441,37 +507,68 @@ final class MissionTileView: FlippedView {
             trailing = l.frame.minX - z(8)
         }
 
-        // Title in txt, then the linked item's key in txt2 (the demo's 7pt gap, less the labels' insets).
+        // The text row (title, ref, agent) fills what's left; `applyHeaderText` writes it, here and on
+        // every text-only change.
         let titleX = dotX + dotSize + z(5)
-        let name = label(content.title, mono(style.geometry.nameFontSize, .semibold), t.txt)
-        name.sizeToFit()
-        let nameW = min(fitW(name), max(0, trailing - titleX))
-        name.frame = NSRect(x: titleX, y: (mid - name.frame.height / 2).rounded(), width: nameW,
-                            height: name.frame.height)
+        textSpan = (titleX, trailing, mid)
+        let name = label("", mono(chrome.geometry.nameFontSize, .semibold), t.txt)
         header.addSubview(name)
-        name.toolTip = content.agentTooltip
+        titleLabel = name
+        refLabel = nil
+        toolLabel = nil
+        shownText = nil
+        trailingViews.forEach(header.addSubview)
+    }
+
+    /// Write the text row in place: the title in txt, then the linked item's key in txt2 (the demo's 7pt
+    /// gap, less the labels' insets), then the agent's latest tool call (#137), dimmer — each of the
+    /// last two only when it fits. The ref and the agent label sit right after the title in the
+    /// header's subviews, before the trailing chips (the GUI scripts read them in that order).
+    private func applyHeaderText() {
+        guard let style, let name = titleLabel else { return }
+        let text = style.content.text
+        guard text != shownText else { return }
+        shownText = text
+        let t = theme
+        let size = style.geometry.nameFontSize
+        let (start, trailing, mid) = textSpan
+        if name.stringValue != text.title { name.stringValue = text.title }
+        name.sizeToFit()
+        name.frame = NSRect(x: start, y: (mid - name.frame.height / 2).rounded(),
+                            width: min(fitW(name), max(0, trailing - start)), height: name.frame.height)
+        name.toolTip = text.agentTooltip
         var textEnd = name.frame.maxX
-        if let key = content.linkRef, trailing - name.frame.maxX > z(40) {
-            let ref = label("· " + key, mono(style.geometry.nameFontSize, .medium), t.txt2)
+        if let key = text.linkRef, trailing - name.frame.maxX > z(40) {
+            let ref = refLabel ?? label("", mono(size, .medium), t.txt2)
+            ref.stringValue = "· " + key
             ref.sizeToFit()
             let refX = name.frame.maxX + z(2)
             ref.frame = NSRect(x: refX, y: (mid - ref.frame.height / 2).rounded(), width: min(fitW(ref), trailing - refX),
                                height: ref.frame.height)
-            header.addSubview(ref)
+            if refLabel == nil { header.addSubview(ref, positioned: .above, relativeTo: name) }
+            refLabel = ref
             textEnd = ref.frame.maxX
+        } else {
+            refLabel?.removeFromSuperview()
+            refLabel = nil
         }
-        // The agent's latest tool call (#137), dimmer than the title and the ref, only when it fits.
-        if let agent = content.agentLabel, trailing - textEnd > z(40) {
-            let tool = label("· " + agent, mono(style.geometry.nameFontSize, .regular), t.txt3)
+        if let agent = text.agentLabel, trailing - textEnd > z(40) {
+            let tool = toolLabel ?? label("", mono(size, .regular), t.txt3)
+            tool.stringValue = "· " + agent
             tool.sizeToFit()
             let toolX = textEnd + z(2)
             tool.frame = NSRect(x: toolX, y: (mid - tool.frame.height / 2).rounded(),
                                 width: min(fitW(tool), trailing - toolX), height: tool.frame.height)
-            tool.toolTip = content.agentTooltip
-            tool.setAccessibilityIdentifier("mission-tile-agent")
-            header.addSubview(tool)
+            tool.toolTip = text.agentTooltip
+            if toolLabel == nil {
+                tool.setAccessibilityIdentifier("mission-tile-agent")
+                header.addSubview(tool, positioned: .above, relativeTo: refLabel ?? name)
+            }
+            toolLabel = tool
+        } else {
+            toolLabel?.removeFromSuperview()
+            toolLabel = nil
         }
-        trailingViews.forEach(header.addSubview)
     }
 }
 

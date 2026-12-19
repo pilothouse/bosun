@@ -344,8 +344,9 @@ final class MissionControlView: FlippedView {
     // MARK: Owners sidebar
 
     /// Select an Owners item (nil clears): unfold its owner, turn the filter chip to one that shows it,
-    /// and scroll its card into view. The tiles' emphasis follows on the next layout.
-    private func selectOwnersItem(_ key: String?) {
+    /// and scroll its card into view. The tiles' emphasis follows on the next layout — or, with
+    /// `relayout` off, later in the layout pass that is running (`followFocus`), which reads it all.
+    private func selectOwnersItem(_ key: String?, relayout: Bool = true) {
         // The message line belongs to the item an edit was made on; picking another lets it go.
         if store.ownersEditNote.map({ $0.itemKey != key }) == true { store.ownersEditNote = nil }
         selectedItemKey = key
@@ -354,12 +355,13 @@ final class MissionControlView: FlippedView {
             ownersModel.collapsed.remove(item.owner.lowercased())
             pendingReveal = key
         }
-        needsLayout = true
+        if relayout { needsLayout = true }
     }
 
     /// Focusing a tile (a click, ⌃⌘←→, Return on a card) selects its item in the sidebar, so the focus
     /// ring and the highlight agree; a tile on no item (or one that isn't yours) clears the selection.
-    /// Only when focus moves, so an item picked by hand in the sidebar stays picked.
+    /// Only when focus moves, so an item picked by hand in the sidebar stays picked. Runs inside
+    /// `layout()` before the sidebar and the tiles are drawn, so it asks for no second pass (#154).
     private func followFocus(_ snap: MissionSnapshot, board: OwnersBoard?) {
         let active = terminal.activePaneId
         guard active != lastFocusedPane else { return }
@@ -367,7 +369,7 @@ final class MissionControlView: FlippedView {
         guard let board else { return }
         let key = active.flatMap { snap.links[$0] }.flatMap { board.item($0)?.key }
         guard key != selectedItemKey else { return }
-        selectOwnersItem(key)
+        selectOwnersItem(key, relayout: false)
     }
 
     /// Return on a card: put the keyboard in the selected item's first session (widening the tile
@@ -529,7 +531,7 @@ final class MissionControlView: FlippedView {
 
     /// Fixed presets that would shrink terminals below the usable minimum in the current grid area.
     private func crampedPresets() -> Set<MissionLayoutPreset> {
-        let area = grid.bounds.size, minimum = minimumTileSize
+        let area = grid.bounds.size, minimum = minimumTileSize()
         return Set(MissionLayoutPreset.fixed.filter { preset in
             guard let s = preset.shape else { return false }
             return !MissionPagePolicy.fits(columns: s.columns, rows: s.rows, areaWidth: area.width, areaHeight: area.height,
@@ -644,9 +646,10 @@ final class MissionControlView: FlippedView {
         visibleOrder = snap.visibleIds
         let area = grid.bounds.size
 
+        let minimum = minimumTileSize()
         let shape = MissionPagePolicy.shape(preset: store.missionLayout, count: visibleOrder.count,
                                             areaWidth: area.width, areaHeight: area.height,
-                                            minTileWidth: minimumTileSize.width, minTileHeight: minimumTileSize.height,
+                                            minTileWidth: minimum.width, minTileHeight: minimum.height,
                                             gap: z(MissionTileMetrics.forColumns(3).gap))
         resolvedPreset = shape.preset
         perPage = shape.perPage
@@ -771,15 +774,31 @@ final class MissionControlView: FlippedView {
         return tile
     }
 
+    /// What `minimumTileSize` is measured from, and the size it measured last.
+    private struct TileSizeInputs: Equatable {
+        let fontFamily: String
+        let fontSize: Double
+        let scale: CGFloat
+        let paddingX: Int
+        let paddingY: Int
+    }
+    private var measuredTileSize: (inputs: TileSizeInputs, size: CGSize)?
+
     /// The smallest tile Auto accepts: a 64×16-cell terminal at the configured terminal font, plus the
-    /// (tallest) header. Fixed presets ignore it — what the user picks is what they get.
-    private var minimumTileSize: CGSize {
-        let size = CGFloat(terminalConfig.fontSize) * uiScale
-        let font = NSFont(name: terminalConfig.fontFamily, size: size) ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+    /// (tallest) header. Fixed presets ignore it — what the user picks is what they get. Measured once
+    /// per font, zoom and padding: a font lookup and a text measurement every pass added up (#154).
+    private func minimumTileSize() -> CGSize {
+        let inputs = TileSizeInputs(fontFamily: terminalConfig.fontFamily, fontSize: terminalConfig.fontSize,
+                                    scale: uiScale, paddingX: terminalConfig.paddingX, paddingY: terminalConfig.paddingY)
+        if let measuredTileSize, measuredTileSize.inputs == inputs { return measuredTileSize.size }
+        let size = CGFloat(inputs.fontSize) * inputs.scale
+        let font = NSFont(name: inputs.fontFamily, size: size) ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
         let cellW = ("M" as NSString).size(withAttributes: [.font: font]).width
         let cellH = ceil(font.ascender - font.descender + font.leading)
-        let padX = CGFloat(terminalConfig.paddingX) * 2, padY = CGFloat(terminalConfig.paddingY) * 2
-        return CGSize(width: 64 * cellW + padX, height: 16 * cellH + padY + z(MissionTileMetrics.tallestHeader))
+        let padX = CGFloat(inputs.paddingX) * 2, padY = CGFloat(inputs.paddingY) * 2
+        let minimum = CGSize(width: 64 * cellW + padX, height: 16 * cellH + padY + z(MissionTileMetrics.tallestHeader))
+        measuredTileSize = (inputs, minimum)
+        return minimum
     }
 
     // MARK: Drag to reorder

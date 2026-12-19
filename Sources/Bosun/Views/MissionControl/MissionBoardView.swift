@@ -16,9 +16,13 @@ func missionTrackerEntries(_ snap: MissionSnapshot, repoKey: String?) -> [Tracke
 }
 
 /// One rendered item row's inputs — what a rebuild depends on.
-private func rowSignature(_ item: Item, snap: MissionSnapshot, selectedKey: String?) -> String {
-    let sessions = snap.links.values.filter { $0 == item.missionKey }.count
-    return "\(item.missionKey)|\(item.title)|\(item.statusLabel)|\(sessions)|\(selectedKey == item.missionKey)"
+private func rowSignature(_ item: Item, sessions: Int, selectedKey: String?) -> String {
+    "\(item.missionKey)|\(item.title)|\(item.statusLabel)|\(sessions)|\(selectedKey == item.missionKey)"
+}
+
+/// How many sessions link to each item key, counted once per update (#154) rather than once per row.
+private func sessionCounts(_ snap: MissionSnapshot) -> [String: Int] {
+    snap.links.values.reduce(into: [:]) { counts, key in counts[key, default: 0] += 1 }
 }
 
 /// Board mode's four-column issue/PR board (`TrackerGrouping.board`). Rebuilt only when its inputs change.
@@ -29,9 +33,10 @@ final class MissionBoardView: FlippedView {
     func update(snap: MissionSnapshot, selectedKey: String?, repoKey: String?, theme t: Theme) {
         let itemsByKey = Dictionary(snap.items.map { ($0.missionKey, $0) }, uniquingKeysWith: { first, _ in first })
         let columns = TrackerGrouping.board(missionTrackerEntries(snap, repoKey: repoKey))
+        let counts = sessionCounts(snap)
         var next = columns.flatMap { column in
             ["#\(column.column.rawValue)"] + column.entries.compactMap { itemsByKey[$0.key] }
-                .map { rowSignature($0, snap: snap, selectedKey: selectedKey) }
+                .map { rowSignature($0, sessions: counts[$0.missionKey] ?? 0, selectedKey: selectedKey) }
         }
         next += [t.key, "\(uiScale)", "\(bounds.size)"]
         guard next != signature else { return }
@@ -58,8 +63,7 @@ final class MissionBoardView: FlippedView {
             list.reset(contentHeight: CGFloat(column.entries.count) * (cardH + z(5)) + z(6))
             for (j, entry) in column.entries.enumerated() {
                 guard let item = itemsByKey[entry.key] else { continue }
-                let sessions = snap.links.values.filter { $0 == entry.key }.count
-                let row = missionItemRow(item, sessions: sessions, selected: entry.key == selectedKey,
+                let row = missionItemRow(item, sessions: counts[entry.key] ?? 0, selected: entry.key == selectedKey,
                                          width: colW - z(14), height: cardH, theme: t) { [weak self] in
                     self?.onSelect?(item)
                 }
