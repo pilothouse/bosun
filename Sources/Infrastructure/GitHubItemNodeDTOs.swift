@@ -73,17 +73,26 @@ struct ItemNode: Decodable {
     let milestone: MilestoneRef?
     let reviewRequests: ReviewRequestConnection?
     let latestReviews: LatestReviewConnection?
+    let blockedBy: BlockerConnection?
 
     /// The sub-issue parent, when this issue is one — only its `number` is needed to group locally.
     struct ParentRef: Decodable { let number: Int }
     /// The item's milestone — only its `title` is surfaced.
     struct MilestoneRef: Decodable { let title: String }
+    /// An issue's "blocked by" list: each blocker's number and repo. Issue-only (a PR has no
+    /// `blockedBy`). A node is null when the token can't read the blocker (another org's private
+    /// repo), so the elements are optional and the nulls drop out.
+    struct BlockerConnection: Decodable {
+        let nodes: [Blocker?]
+        struct Blocker: Decodable { let number: Int; let repository: RepositoryRef }
+        struct RepositoryRef: Decodable { let nameWithOwner: String }
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, number, title, body, createdAt, state, author, labels
         case isDraft, additions, deletions, headRefName, isCrossRepository, commits, files, parent
         case assignees, milestone, mergeable, mergeStateStatus, baseRefName
-        case reviewRequests, latestReviews
+        case reviewRequests, latestReviews, blockedBy
         case typeName = "__typename"
     }
 
@@ -129,7 +138,22 @@ struct ItemNode: Decodable {
             milestone: milestone?.title,
             labelColors: labelColorMap,
             mergeable: mergeableBool, mergeStateStatus: mergeStateStatus, baseRefName: baseRefName,
-            reviewers: reviewers, isCrossRepository: isCrossRepository)
+            reviewers: reviewers, isCrossRepository: isCrossRepository,
+            blockedBy: sameRepoBlockers(in: repoNameWithOwner))
+    }
+
+    /// The numbers of this issue's blockers in its own repo, or nil when there are none — keeps PRs,
+    /// unblocked issues and the cache from gaining an empty array. A blocker in another repo is
+    /// dropped, as the REST `dependencies/blocked_by` path did (its number could collide with a
+    /// local one). GitHub names are case-insensitive, so the repo match is too.
+    private func sameRepoBlockers(in repoNameWithOwner: String) -> [Int]? {
+        let numbers = (blockedBy?.nodes ?? []).compactMap { node -> Int? in
+            guard let node,
+                  node.repository.nameWithOwner.caseInsensitiveCompare(repoNameWithOwner) == .orderedSame
+            else { return nil }
+            return node.number
+        }
+        return numbers.isEmpty ? nil : numbers
     }
 
     /// GitHub's `MergeableState` enum (MERGEABLE/CONFLICTING/UNKNOWN) flattened to the Domain's
