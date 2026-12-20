@@ -60,6 +60,15 @@ enum GitHubGraphQLQueries {
     }
     """
 
+    /// An issue's first blockers with their repo, so the client keeps the same-repo ones. Rides the
+    /// issue list queries instead of one REST `dependencies/blocked_by` call per item. The `first:`
+    /// size doesn't change the point cost (a nested connection costs one request per parent node,
+    /// measured: a 50-issue page goes from 1 to 2 points at both 5 and 20). 20 matches the Owners
+    /// queries and leaves room for a same-repo blocker listed after cross-repo or unreadable ones,
+    /// which the client drops before the grouping reads the first. Needs the `sub_issues` feature
+    /// header, which the transport always sends.
+    static let blockedByField = "blockedBy(first: 20) { nodes { number repository { nameWithOwner } } }"
+
     /// Issues in a repo in the requested `$states` (open by default), newest first. Paged via `$cursor`.
     static let issues = """
     query($owner: String!, $repo: String!, $cursor: String, $states: [IssueState!]) {
@@ -79,6 +88,7 @@ enum GitHubGraphQLQueries {
             assignees(first: 10) { nodes { login avatarUrl } }
             milestone { title }
             parent { number }
+            \(blockedByField)
           }
         }
       }
@@ -172,10 +182,12 @@ enum GitHubGraphQLQueries {
         let isIssue = kind == .issue
         let stateType = isIssue ? "IssueState" : "PullRequestState"
         let field = isIssue ? "issues" : "pullRequests"
-        // PR-only lead fields; issues instead carry the sub-issue parent — mirrors the per-repo
-        // `issues`/`pullRequests` documents so the shared `ItemNode` decoder needs no special case.
+        // PR-only lead fields; issues instead carry the sub-issue parent and their blockers — mirrors
+        // the per-repo `issues`/`pullRequests` documents so the shared `ItemNode` decoder needs no
+        // special case.
         let prFields = "isDraft\n            additions\n            deletions\n            headRefName"
-        let extraFields = isIssue ? "parent { number }" : prFields
+        let issueFields = "parent { number }\n            \(blockedByField)"
+        let extraFields = isIssue ? issueFields : prFields
 
         var varDecls = ["$states: [\(stateType)!]"]
         for index in 0..<repoCount {

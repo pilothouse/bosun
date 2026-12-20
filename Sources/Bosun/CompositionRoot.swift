@@ -145,8 +145,10 @@ enum CompositionRoot {
         switch appMode {
         case .normal:
             // The shipping path: Keychain token + live client (one client serves reads, writes, branch
-            // lookups and the Owners searches).
-            let tokenStore = KeychainTokenStore()
+            // lookups and the Owners searches). One in-memory token cache in front of the Keychain,
+            // shared by the client and the sign-in / sign-out paths (`assembleAuthServices` hands this
+            // same instance to both), so a save or delete changes what the next request sends.
+            let tokenStore = CachingTokenStore(backing: KeychainTokenStore())
             let client = GitHubAPIClient(tokenStore: tokenStore)
             return assembleAuthServices(tokenStore: tokenStore, api: client,
                                         cache: JSONFileGitHubCacheStore(url: JSONFileGitHubCacheStore.defaultURL()),

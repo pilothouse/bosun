@@ -57,7 +57,7 @@ enum UITestOwnersFixtures {
                   createdAt: hoursAgo(66), updatedAt: hoursAgo(26), author: "ravi-n",
                   requestedReviewers: [viewer], checks: .passing, lastCommitAt: hoursAgo(30),
                   matches: [.reviewRequests]),
-        // Blocked: the tracking issue waits on the repro in #480 (as `UITestFixtures.blockedBy`).
+        // Blocked: the tracking issue waits on the repro in #480 (as the classic list's #468 `blockedBy`).
         OwnerItem(nodeID: nodeID(atlasAPI, 468), repo: atlasAPI, number: 468, kind: .issue,
                   title: streamLogsIssue, url: url(atlasAPI, .issue, 468),
                   createdAt: hoursAgo(240), updatedAt: hoursAgo(20), author: viewer,

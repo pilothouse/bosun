@@ -111,9 +111,9 @@ extension Item {
             branch: it.branch,
             add: it.additions,
             del: it.deletions,
-            // Blocked-by is enriched lazily by the controller (one REST call per issue), only when
-            // the "By blocked-by" grouping is active — so it starts nil and is filled in later.
-            blocked: nil,
+            // The first same-repo blocker rides the issue list fetch (nil for PRs and unblocked
+            // issues); it nests the item in the "By blocked-by" tree and shows the ⊘ marker.
+            blocked: it.blockedBy?.first.map(String.init),
             // The sub-issue parent rides the list fetch; key it by number to match this `id`.
             parent: it.parentNumber.map(String.init),
             epic: isEpic,

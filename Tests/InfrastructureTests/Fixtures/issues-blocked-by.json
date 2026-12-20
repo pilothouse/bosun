@@ -1,0 +1,51 @@
+{
+  "data": {
+    "repository": {
+      "issues": {
+        "pageInfo": { "hasNextPage": false, "endCursor": "c1" },
+        "nodes": [
+          {
+            "id": "I_482",
+            "number": 482,
+            "title": "Rate limiter drops bursts",
+            "body": "",
+            "createdAt": "2026-06-01T12:00:00Z",
+            "state": "OPEN",
+            "author": { "login": "maya" },
+            "labels": { "nodes": [] },
+            "blockedBy": { "nodes": [
+              { "number": 12, "repository": { "nameWithOwner": "other-org/some-lib" } },
+              { "number": 440, "repository": { "nameWithOwner": "acme-corp/api-gateway" } },
+              null,
+              { "number": 441, "repository": { "nameWithOwner": "Acme-Corp/API-Gateway" } }
+            ] }
+          },
+          {
+            "id": "I_440",
+            "number": 440,
+            "title": "Epic: observability",
+            "body": "",
+            "createdAt": "2026-05-20T09:30:00Z",
+            "state": "OPEN",
+            "author": null,
+            "labels": { "nodes": [] },
+            "blockedBy": { "nodes": [] }
+          },
+          {
+            "id": "I_441",
+            "number": 441,
+            "title": "Only blocked from another repo",
+            "body": "",
+            "createdAt": "2026-05-19T09:30:00Z",
+            "state": "OPEN",
+            "author": null,
+            "labels": { "nodes": [] },
+            "blockedBy": { "nodes": [
+              { "number": 7, "repository": { "nameWithOwner": "other-org/some-lib" } }
+            ] }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -211,7 +211,9 @@ enum UITestFixtures {
                        repositoryNameWithOwner: "harborworks/atlas-api", labels: ["performance"],
                        tasks: [GitHubTask(title: "Streaming writer", isDone: false),
                                GitHubTask(title: "Tail view", isDone: false)],
-                       milestone: "1.0", labelColors: ["performance": "0e8a16"]),
+                       milestone: "1.0", labelColors: ["performance": "0e8a16"],
+                       // Blocked by the repro in #480 (the "By blocked-by" grouping nests it there).
+                       blockedBy: [480]),
             GitHubItem(id: "I_harborworks_atlas-api_455", number: 455, kind: .issue,
                        title: "Flaky integration test: `DispatchPolicyTests.testPause`",
                        state: .open, author: miraQ, createdAt: hoursAgo(400),
@@ -264,10 +266,6 @@ enum UITestFixtures {
                        reviewers: [], isCrossRepository: false),
         ],
     ]
-
-    /// Same-repo blocked-by dependencies (for the "By blocked-by" grouping): repoKey → issue → its
-    /// blockers. The tracking issue #468 waits on the repro in #480.
-    static let blockedBy: [String: [Int: [Int]]] = ["harborworks/atlas-api": [468: [480]]]
 
     /// The label palette per repo, for the edit pane's label picker.
     static let labels: [String: [GitHubLabel]] = [
@@ -402,8 +400,9 @@ actor FakeGitHubAPI: GitHubAPI {
         return item
     }
 
+    /// Same answer the item lists carry: the item's own `blockedBy` (the grouping reads that field).
     func issueDependencies(owner: String, repo: String, number: Int) async throws -> [Int] {
-        UITestFixtures.blockedBy[key(owner, repo)]?[number] ?? []
+        itemsByRepo[key(owner, repo)]?.first(where: { $0.number == number })?.blockedBy ?? []
     }
 
     func repositoryLabels(owner: String, repo: String) async throws -> [GitHubLabel] {
@@ -513,7 +512,7 @@ private extension GitHubItem {
                    assignees: assignees ?? self.assignees, milestone: milestone,
                    labelColors: labelColors, mergeable: mergeable, mergeStateStatus: mergeStateStatus,
                    baseRefName: baseRefName, reviewers: reviewers ?? self.reviewers,
-                   isCrossRepository: isCrossRepository)
+                   isCrossRepository: isCrossRepository, blockedBy: blockedBy)
     }
 }
 

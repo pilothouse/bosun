@@ -16,9 +16,6 @@ final class RepoPanelView: FlippedView {
     /// The status filter changed — ask the data controller to re-fetch the current repo in the new
     /// scope. Wired to the data controller.
     var onChangeFilter: (() -> Void)?
-    /// The grouping ("View") changed — lets the data controller lazily fetch blocked-by data the
-    /// first time the user enters "By blocked-by". Wired to the data controller.
-    var onChangeGroup: (() -> Void)?
 
     /// The item the list was last auto-scrolled to, so we focus the open item once when the
     /// selection changes (e.g. restored on launch) without fighting the user's manual scrolling.
@@ -779,7 +776,6 @@ final class RepoPanelView: FlippedView {
                 row.onClick = { [weak self] in
                     self?.store.groupBy = g
                     self?.store.viewMenuOpen = false
-                    self?.onChangeGroup?()   // lazily load blocked-by data on first entering that mode
                 }
                 menu.addSubview(row); my += z(36)
             }

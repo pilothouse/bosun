@@ -81,6 +81,13 @@ public struct GitHubItem: Sendable, Equatable, Identifiable, Codable {
     /// `PRClosePolicy.branchDeletable`). Optional so an older cache written before this key still
     /// decodes (to nil), and so a nil (un-hydrated) reading hides the delete affordance until known.
     public let isCrossRepository: Bool?
+    /// The numbers of the same-repo issues blocking this one ("blocked by"), or nil when it has none
+    /// or the fetch didn't carry them (pull requests, REST-decoded items, older caches). Rides the
+    /// issue list fetch, so the "By blocked-by" grouping needs no per-item request. Cross-repo
+    /// blockers are left out: the grouping nests an item under a same-repo number, and another
+    /// repo's number could collide with a local one. Optional so an older cache missing the key
+    /// still decodes (to nil).
+    public let blockedBy: [Int]?
 
     public init(id: String, number: Int, kind: GitHubItemKind, title: String,
                 state: GitHubItemState, author: GitHubActor, createdAt: Date, body: String,
@@ -91,7 +98,8 @@ public struct GitHubItem: Sendable, Equatable, Identifiable, Codable {
                 assignees: [GitHubActor]? = nil, milestone: String? = nil,
                 labelColors: [String: String]? = nil, mergeable: Bool? = nil,
                 mergeStateStatus: String? = nil, baseRefName: String? = nil,
-                reviewers: [GitHubReviewer]? = nil, isCrossRepository: Bool? = nil) {
+                reviewers: [GitHubReviewer]? = nil, isCrossRepository: Bool? = nil,
+                blockedBy: [Int]? = nil) {
         self.id = id
         self.number = number
         self.kind = kind
@@ -119,5 +127,6 @@ public struct GitHubItem: Sendable, Equatable, Identifiable, Codable {
         self.baseRefName = baseRefName
         self.reviewers = reviewers
         self.isCrossRepository = isCrossRepository
+        self.blockedBy = blockedBy
     }
 }

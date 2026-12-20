@@ -70,11 +70,13 @@ final class GitHubRefreshScheduler {
         inFlight = true
         defer { inFlight = false }
 
-        let rateLimit = await api.rateLimitSnapshot()
+        // One snapshot per GitHub budget: the planner checks each unit against the budget it spends
+        // (GraphQL for both list refreshes), so REST/search traffic can't pause or mask it.
+        let budgets = await api.rateLimitBudgets()
         let interval = TimeInterval(store.githubAutoRefreshIntervalMinutes * 60)
         guard let unit = RefreshPlanner.next(
             now: Date(), interval: interval, lastRefreshed: lastRefreshed,
-            applicable: applicableUnits(), rateLimit: rateLimit) else { return }
+            applicable: applicableUnits(), budgets: budgets) else { return }
         lastRefreshed[unit] = Date()
         await data.backgroundRefresh(unit)
     }

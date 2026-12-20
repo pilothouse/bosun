@@ -260,7 +260,6 @@ final class BosunView: NSView {
         repoPanel.onSelectItem = { [weak self] item in self?.data.selectItem(item) }
         repoPanel.onManageOrgs = { [weak self] in self?.store.manageOrgsOpen = true }
         repoPanel.onChangeFilter = { [weak self] in self?.data.reloadCurrentItems() }
-        repoPanel.onChangeGroup = { [weak self] in self?.data.loadBlockedByIfNeeded() }
         center.detail.onSubmitComment = { [weak self] body, done in self?.data.submitComment(body: body, completion: done) }
         center.detail.onRefreshDetail = { [weak self] in self?.data.refreshDetail() }
         center.detail.onMergePullRequest = { [weak self] merge, done in self?.data.mergePullRequest(merge, completion: done) }

@@ -29,8 +29,8 @@ final class GitHubDataController {
     private let manageReviewersUseCase: ManageReviewersUseCase
 
     /// The current repo's label palette and assignable users, cached per repo so re-opening a picker
-    /// doesn't refetch (mirrors `blockedByLoaded`'s per-scope memo). Keyed by `owner/name`; cleared on
-    /// a repo/item-scope change in `loadItems`/`loadOrgItems`. Reads have no business rule, so they're
+    /// doesn't refetch. Keyed by `owner/name`; cleared on a repo/item-scope change in
+    /// `loadItems`/`loadOrgItems`. Reads have no business rule, so they're
     /// fetched straight through `api` (like `itemDetail`), not behind a use case.
     private var editChoicesCache: [String: ([LabelChoice], [Assignee])] = [:]
 
@@ -62,10 +62,6 @@ final class GitHubDataController {
     /// mutually-exclusive selection scopes (see `RepoSelection`). Used so a stale org fetch is
     /// dropped when the scope moves on, mirroring `currentRepo`.
     private var currentOrg: String?
-
-    /// Repos (`owner/name`) whose blocked-by relationships have already been merged this session, so
-    /// re-entering the "By blocked-by" grouping doesn't refetch. Cleared per repo on each item load.
-    private var blockedByLoaded: Set<String> = []
 
     init(api: GitHubAPI, cache: GitHubCacheStore, store: Store, addComment: AddCommentUseCase,
          mergePullRequest: MergePullRequestUseCase, closePullRequest: ClosePullRequestUseCase,
@@ -242,88 +238,16 @@ final class GitHubDataController {
         loadOrgItems(orgId: id)
     }
 
-    /// Lazily fetch GitHub issue dependencies and mark blocked items — but only while the user is in
-    /// the "By blocked-by" grouping, since it costs one REST call per item. Works for a single repo
-    /// and for the aggregate org view: items can span repos, so blockers are fetched per repo and
-    /// keyed by each item's composite id (`repo#number`) to avoid same-number collisions across repos.
-    /// Idempotent per scope for the session (the flag is cleared on each item load, so a refresh
-    /// re-fetches). Wired to the View's group-mode change and re-run after items land so entering a
-    /// scope already in that mode populates. A no-op in any other grouping.
-    func loadBlockedByIfNeeded() {
-        guard store.groupBy == .blocked else { return }
-        let scopeKey: String
-        if let repo = currentRepo { scopeKey = "\(repo.owner)/\(repo.name)" }
-        else if let org = currentOrg { scopeKey = "org:\(org)" }
-        else { return }
-        guard !blockedByLoaded.contains(scopeKey) else { return }
-        blockedByLoaded.insert(scopeKey)
-        let api = self.api
-        let (scopeRepo, scopeOrg) = (currentRepo, currentOrg)
-        Task { @MainActor in
-            @MainActor func isCurrent() -> Bool {
-                currentRepo?.owner == scopeRepo?.owner && currentRepo?.name == scopeRepo?.name
-                    && currentOrg == scopeOrg
-            }
-            // Dependencies are same-repo, so group the (possibly multi-repo) items by repo, fetch
-            // each repo's blockers, and key them by composite id so two repos' #N can't collide.
-            let byRepo = Dictionary(grouping: store.issues + store.prs, by: \.repo)
-            guard !byRepo.isEmpty else { return }
-            var blockers: [String: [Int]] = [:]
-            for (repoKey, repoItems) in byRepo {
-                let parts = repoKey.split(separator: "/", maxSplits: 1)
-                guard parts.count == 2 else { continue }
-                let perRepo = await Self.fetchBlockers(
-                    api: api, owner: String(parts[0]), name: String(parts[1]),
-                    numbers: repoItems.map(\.number))
-                for (num, deps) in perRepo where !deps.isEmpty { blockers["\(repoKey)#\(num)"] = deps }
-            }
-            guard isCurrent() else { return }
-            store.prs = store.prs.map { Self.applyBlocked(blockers, to: $0) }
-            store.issues = store.issues.map { Self.applyBlocked(blockers, to: $0) }
-            // The open detail is a separate copy that outranks the list item in `selectedItem`, so
-            // refresh its blocked marker too. Without this, a detail built before enrichment landed —
-            // e.g. the restored selection on relaunch, whose detail loads first — keeps an empty
-            // marker until the item is re-opened.
-            if let detail = store.selectedItemDetail {
-                let updated = Self.applyBlocked(blockers, to: detail)
-                if updated.blocked != detail.blocked { store.selectedItemDetail = updated }
-            }
-        }
-    }
-
-    /// Fetch each item's blockers concurrently, bounded so a big repo doesn't open dozens of
-    /// sockets at once. A per-item failure (e.g. the feature isn't enabled) counts as no blockers.
-    private static func fetchBlockers(api: GitHubAPI, owner: String, name: String,
-                                      numbers: [Int]) async -> [Int: [Int]] {
-        let maxConcurrent = 8
-        var iterator = numbers.makeIterator()
-        return await withTaskGroup(of: (Int, [Int]).self) { group in
-            func addNext() {
-                guard let number = iterator.next() else { return }
-                group.addTask {
-                    let deps = (try? await api.issueDependencies(
-                        owner: owner, repo: name, number: number)) ?? []
-                    return (number, deps)
-                }
-            }
-            for _ in 0..<maxConcurrent { addNext() }
-            var result: [Int: [Int]] = [:]
-            for await (number, deps) in group {
-                result[number] = deps
-                addNext()
-            }
-            return result
-        }
-    }
-
-    /// Set the item's first blocker (so the grouped list nests it and shows the ⊘ badge), or leave
-    /// it untouched when it has none. Keyed by the item's composite id (`repo#number`) so the org
-    /// view, whose items span repos, can't cross-apply one repo's blockers to another's same number.
-    private static func applyBlocked(_ blockers: [String: [Int]], to item: Item) -> Item {
-        guard let first = blockers[item.id]?.first else { return item }
-        var copy = item
-        copy.blocked = String(first)
-        return copy
+    /// Mirror the open item's list-row blocker onto its detail copy. The detail outranks the row in
+    /// `selectedItem` and its fetch carries no blockers (`loadDetail` copies the row's), so when a list
+    /// load changes a row's blocker — e.g. the first live refresh over a cache written before blockers
+    /// rode the item lists — the detail's ⊘ marker would otherwise stay stale until the item is reopened.
+    private func syncDetailBlocked() {
+        guard var detail = store.selectedItemDetail,
+              let row = (store.prs + store.issues).first(where: { $0.id == detail.id }),
+              row.blocked != detail.blocked else { return }
+        detail.blocked = row.blocked
+        store.selectedItemDetail = detail
     }
 
     /// Re-run the current repo's item fetch after the status filter changed — the new selection is
@@ -735,7 +659,6 @@ final class GitHubDataController {
         loadTask?.cancel(); itemsTask?.cancel(); detailTask?.cancel()
         currentRepo = nil
         currentOrg = nil
-        blockedByLoaded = []
         editChoicesCache = [:]
         consecutiveUnauthorized = 0   // a fresh streak starts next session; `awaitingRevalidation`
                                       // intentionally survives (clear() runs during recovery itself)
@@ -768,7 +691,6 @@ final class GitHubDataController {
         detailTask?.cancel()
         store.dataError = nil
         let repoKey = "\(owner)/\(name)"
-        blockedByLoaded.remove(repoKey)   // a fresh load re-fetches blockers if "By blocked-by" is on
         itemsTask = Task { @MainActor in
             // Only the task whose repo is still the current one owns the spinner and the store: a
             // stale/cancelled response for a superseded repo must not stomp the newer fetch.
@@ -808,7 +730,7 @@ final class GitHubDataController {
                 if !hadCache || !prDelta.isUnchanged || !issueDelta.isUnchanged {
                     reconcileSelectionForScope(establishing: !preserveTab && !hadCache)
                 }
-                loadBlockedByIfNeeded()   // populate the ⊘ tree when this repo opens already in that mode
+                syncDetailBlocked()   // blockers ride the item lists; keep the open detail's ⊘ in step
                 await cache.saveItems(prDelta.merged, repoKey: repoKey, kind: .pullRequest)
                 await cache.saveItems(issueDelta.merged, repoKey: repoKey, kind: .issue)
                 // A repo switch during the writes started a newer load that owns `itemsTask` now.
@@ -831,7 +753,6 @@ final class GitHubDataController {
         itemsTask?.cancel()
         detailTask?.cancel()
         store.dataError = nil
-        blockedByLoaded.remove("org:\(orgId)")   // a fresh load re-fetches blockers if "By blocked-by" is on
         // The "All organizations" sentinel unions every visible org's repos; a real org resolves to
         // its own. Everything downstream (the `OrgItemScope` filter, the batched-by-owner fetch, the
         // per-repo delta/cache) is scope-agnostic, so a multi-owner union just flows through.
@@ -888,7 +809,7 @@ final class GitHubDataController {
                 if !hadCache || !prDelta.isUnchanged || !issueDelta.isUnchanged {
                     reconcileSelectionForScope(establishing: !preserveTab && !hadCache)
                 }
-                loadBlockedByIfNeeded()   // populate the ⊘ tree when the org opens already in that mode
+                syncDetailBlocked()   // blockers ride the item lists; keep the open detail's ⊘ in step
             } catch {
                 handleFetchError(error) { [weak self] in self?.loadOrgItems(orgId: orgId, preserveTab: preserveTab) }
                 if isCurrent() { store.isLoadingItems = false }
@@ -1076,10 +997,10 @@ final class GitHubDataController {
                 let detail = try await api.itemDetail(owner: owner, repo: name, number: number)
                 // Drop a stale detail if the selection moved on while this was in flight.
                 guard isCurrent() else { return }
-                // Carry the lazily-enriched blocked-by marker (set on the list item only, in
-                // `applyBlocked`) onto the hydrated detail item — `Item(domain:)` hardcodes it nil
-                // because the detail GraphQL fetch doesn't include dependencies. Without this the
-                // detail item (which outranks the list item in `selectedItem`) drops the ⊘ badge.
+                // Carry the list row's blocked-by marker onto the hydrated detail item: blockers ride
+                // the item lists, but the detail GraphQL fetch doesn't select them, so `Item(domain:)`
+                // reads nil here. Without this the detail item (which outranks the list item in
+                // `selectedItem`) drops the ⊘ badge.
                 var hydrated = Item(domain: detail)
                 if let prior = (store.prs + store.issues).first(where: { $0.id == hydrated.id }) {
                     hydrated.blocked = prior.blocked
