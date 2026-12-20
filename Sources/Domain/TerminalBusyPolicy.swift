@@ -71,4 +71,11 @@ public enum TerminalBusyPolicy {
     public static func isBusy(_ signal: TerminalBusySignal) -> Bool {
         state(signal) != .idle
     }
+
+    /// Whether going from `old` to `new` changes what Mission Control shows (#154): a session there
+    /// is working or not, so only a flip between idle and busy counts — not a progress step (a new
+    /// percentage, or indeterminate ↔ determinate), which the tab strip alone draws.
+    public static func flipsWorking(from old: TerminalBusyState, to new: TerminalBusyState) -> Bool {
+        (old == .idle) != (new == .idle)
+    }
 }

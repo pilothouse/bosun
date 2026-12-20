@@ -73,11 +73,12 @@ final class HatchView: NSView {
     }
 }
 
-/// A session's 8pt status mark, as in a tile header: amber while it needs you, the ring while working.
-func ownersSessionMark(_ activity: MissionTileActivity, theme t: Theme) -> NSView {
+/// A session's 8pt status mark, as in a tile header: amber while it needs you, the ring while working
+/// (turning while `running`, #155).
+func ownersSessionMark(_ activity: MissionTileActivity, theme t: Theme, running: Bool) -> NSView {
     let size = z(8)
     switch activity {
-    case .working: return RingSpinnerView(size: size, lineWidth: z(1.5), color: t.txt3)
+    case .working: return RingSpinnerView(size: size, lineWidth: z(1.5), color: t.txt3, running: running)
     case .attention: return Dot(t.swatch(.yellow), size)
     case .done, .idle: return Dot(t.swatch(.green), size)
     }

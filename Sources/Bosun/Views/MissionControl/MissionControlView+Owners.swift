@@ -19,8 +19,11 @@ struct OwnersSession: Equatable {
 }
 
 /// Mission Control's Owners side, kept apart from the view: builds the board from the store's items
-/// (the last load with pending blocker edits laid over it) and the sessions' links (memoized per minute, since layout runs on every title tick), maps
-/// it onto `OwnersSidebarModel` for the sidebar, and answers the tiles' emphasis and "blocked by" pill.
+/// (the last load with pending blocker edits laid over it) and the sessions' links, maps it onto
+/// `OwnersSidebarModel` for the sidebar, and answers the tiles' emphasis and "blocked by" pill. Both
+/// the board and the sidebar model are memoized on their inputs (the board per minute), since layout
+/// runs on session changes: a title tick changes neither, and the memoized model hands the sidebar
+/// the same arrays, so its own comparisons cost nothing (#154).
 /// Holds the sidebar's session-only state: the filter chip and the folded owners.
 @MainActor
 final class MissionOwnersModel {
@@ -38,6 +41,35 @@ final class MissionOwnersModel {
         let minute: Int
     }
     private var memo: (inputs: BoardInputs, board: OwnersBoard)?
+
+    /// Everything `sidebar` reads besides the board's own inputs (which these cover too: items,
+    /// orgs, sessions, the board's minute). Sessions count by id, item and activity — not by title,
+    /// which the sidebar applies in place.
+    private struct SidebarInputs: Equatable {
+        let viewer: String?
+        let boardMinute: Date?
+        let filter: OwnersFilter
+        let collapsed: Set<String>
+        let chosenBlocker: [String: String]
+        let selectedKey: String?
+        let focusedPin: String?
+        let hasFocusedPane: Bool
+        let canEditBlockers: Bool
+        let authState: Store.AuthState
+        let snapshot: OwnersSnapshot
+        let orgs: [Org]
+        let editNote: OwnersEditNote?
+        let pendingEdits: [BlockerEdit]
+        let sessions: [SessionInputs]
+        let footer: [OwnersFooterLine]
+    }
+
+    private struct SessionInputs: Equatable {
+        let id: UUID
+        let itemKey: String?
+        let activity: MissionTileActivity
+    }
+    private var sidebarMemo: (inputs: SidebarInputs, model: OwnersSidebarModel)?
 
     // MARK: Board
 
@@ -101,7 +133,24 @@ final class MissionOwnersModel {
         let now: Date
     }
 
+    /// The sidebar for `board` (the latest `board(store:sessions:)`), rebuilt only when an input changed.
     func sidebar(board: OwnersBoard?, _ c: Context) -> OwnersSidebarModel {
+        let footer = footer(c.store.ownersSnapshot, now: c.now)
+        let inputs = SidebarInputs(viewer: board?.viewer, boardMinute: board?.now, filter: filter, collapsed: collapsed,
+                                   chosenBlocker: chosenBlocker, selectedKey: c.selectedKey, focusedPin: c.focusedPin,
+                                   hasFocusedPane: c.hasFocusedPane, canEditBlockers: c.canEditBlockers,
+                                   authState: c.store.authState, snapshot: c.store.ownersSnapshot,
+                                   orgs: c.store.visibleOrgs, editNote: c.store.ownersEditNote,
+                                   pendingEdits: c.store.ownersPendingEdits,
+                                   sessions: c.sessions.map { SessionInputs(id: $0.id, itemKey: $0.itemKey, activity: $0.activity) },
+                                   footer: footer)
+        if let sidebarMemo, sidebarMemo.inputs == inputs { return sidebarMemo.model }
+        let model = buildSidebar(board: board, c, footer: footer)
+        sidebarMemo = (inputs, model)
+        return model
+    }
+
+    private func buildSidebar(board: OwnersBoard?, _ c: Context, footer: [OwnersFooterLine]) -> OwnersSidebarModel {
         let snapshot = c.store.ownersSnapshot
         let counts = board?.counts
         let chips = OwnersFilter.allCases.map {
@@ -111,7 +160,7 @@ final class MissionOwnersModel {
         let ownerCount = Set(followed.map { $0.lowercased() }).count
         func model(_ body: OwnersSidebarModel.Body, cards: [String] = []) -> OwnersSidebarModel {
             OwnersSidebarModel(ownerCount: ownerCount, chips: chips, body: body,
-                               footer: footer(snapshot, now: c.now), cardKeys: cards, selectedKey: c.selectedKey)
+                               footer: footer, cardKeys: cards, selectedKey: c.selectedKey)
         }
         guard c.store.authState == .signedIn else { return model(.message("Sign in to GitHub to see your owners")) }
         guard let board, snapshot.fetchedAt != nil else {

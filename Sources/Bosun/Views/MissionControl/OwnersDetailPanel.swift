@@ -64,13 +64,16 @@ final class OwnersDetailPanel: FlippedView {
     /// Each session row's live parts: its title label, status mark and the activity the mark shows.
     private var sessionParts: [UUID: (title: NSTextField, mark: NSView, activity: MissionTileActivity)] = [:]
     private var live: [UUID: OwnersLiveSession]
+    /// Whether the session rows' rings may turn (#155).
+    private var animates: Bool
 
     init(_ spec: OwnersDetailSpec, width: CGFloat, theme t: Theme, actions: OwnersDetailActions,
-         live: [UUID: OwnersLiveSession]) {
+         live: [UUID: OwnersLiveSession], animates: Bool) {
         self.spec = spec
         self.theme = t
         self.actions = actions
         self.live = live
+        self.animates = animates
         self.inner = width - z(20)
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: 0))
         wantsLayer = true
@@ -110,12 +113,19 @@ final class OwnersDetailPanel: FlippedView {
             guard let session = next[id] else { continue }
             if parts.title.stringValue != session.title { parts.title.stringValue = session.title }
             guard session.activity != parts.activity, let row = parts.mark.superview else { continue }
-            let mark = ownersSessionMark(session.activity, theme: theme)
+            let mark = ownersSessionMark(session.activity, theme: theme, running: animates)
             mark.frame.origin = parts.mark.frame.origin
             parts.mark.removeFromSuperview()
             row.addSubview(mark)
             sessionParts[id] = (parts.title, mark, session.activity)
         }
+    }
+
+    /// Turn the session rows' rings on or off (the window went out of view or came back, #155).
+    func setAnimates(_ animates: Bool) {
+        guard animates != self.animates else { return }
+        self.animates = animates
+        setSpinners(in: self, running: animates)
     }
 
     // MARK: Pieces
@@ -319,7 +329,7 @@ final class OwnersDetailPanel: FlippedView {
         row.frame = NSRect(x: 0, y: 0, width: w, height: h)
         row.onClick = { [actions] in actions.focusSession(session.id) }
         row.toolTip = "Focus this session"
-        let mark = ownersSessionMark(now.activity, theme: theme)
+        let mark = ownersSessionMark(now.activity, theme: theme, running: animates)
         mark.frame.origin = NSPoint(x: z(6), y: (h - z(8)) / 2)
         row.addSubview(mark)
         let why = label(session.label, sys(11), theme.txt3, align: .right)

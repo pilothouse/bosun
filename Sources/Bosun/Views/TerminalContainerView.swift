@@ -812,11 +812,15 @@ final class TerminalContainerView: FlippedView {
         case .idle: wasVisible = false
         }
 
+        let wasDone = session.isDone
+        let flipped = TerminalBusyPolicy.flipsWorking(from: session.busy, to: new)
         session.isDone = TerminalDonePolicy.next(isDone: session.isDone, wasVisiblyBusy: wasVisible,
                                                  isBusy: new != .idle, isFocused: id == activePaneId,
                                                  timedOut: timedOut)
         session.busy = new
-        onSessionsChanged?()
+        // Mission Control shows working / not working and the "done" mark; a progress step (OSC 9;4
+        // percent) changes neither, and only the tab strip below redraws for it (#154).
+        if flipped || session.isDone != wasDone { onSessionsChanged?() }
         if new == .idle { onPaneSettled?(id) }   // a turn ended — it may have switched branches
         session.busyDebounce?.cancel(); session.busyDebounce = nil
         session.busyShown = false

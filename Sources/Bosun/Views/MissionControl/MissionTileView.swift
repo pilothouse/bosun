@@ -26,9 +26,17 @@ struct MissionTileMetrics: Equatable {
 /// session's live terminal surface, which the tile hosts while Mission Control borrows it from the
 /// dock. Tiles are pooled per session, so a surface is reparented once when the layout switches in.
 ///
-/// Cheap to repaint: `configure` is a no-op when nothing changed, and the header is rebuilt only when
-/// its content or width changes — a busy shell flipping titles doesn't churn the other tiles, and a
-/// working tile's spinner keeps animating instead of restarting.
+/// Cheap to repaint: `configure` is a no-op when nothing changed; a change to the header's text only
+/// (a title tick, the agent's latest tool call) updates its labels in place (#154); the rest of the
+/// header is rebuilt only when something else in it, or its width, changes — so a working tile's
+/// spinner keeps turning through every title tick.
+///
+/// Cheap to composite (#155): nothing here clips or fades the container that hosts the live surface —
+/// `masksToBounds` + `cornerRadius` or `alphaValue` there made Core Animation redraw the whole tile,
+/// surface included, offscreen on every frame. The corners are covered by small wedges in the window's
+/// color, a dimmed tile gets the scrim on top, and the outline is its own layer whose opacity pulses at
+/// 8–15 fps — only while the window is seen (`animates`), and for a waiting
+/// tile only its first ten seconds (`AttentionPulseBudget`).
 final class MissionTileView: FlippedView {
 
     /// What the header shows and how the tile is emphasized. Built by `MissionControlView`.
@@ -64,6 +72,28 @@ final class MissionTileView: FlippedView {
         /// there's room, and the hover text listing recent calls and context size. Nil when unknown.
         var agentLabel: String?
         var agentTooltip: String?
+
+        /// What the header's text row shows: changes on every title tick, applied in place.
+        var text: HeaderText {
+            HeaderText(title: title, linkRef: linkRef, agentLabel: agentLabel, agentTooltip: agentTooltip)
+        }
+
+        /// The same content without the text row: what everything else in the tile is drawn from.
+        var withoutText: Content {
+            Content(title: "", activity: activity, linkLabel: linkLabel, linkRef: nil, linkTooltip: linkTooltip,
+                    repoLabel: repoLabel, emphasis: emphasis, blockedLabel: blockedLabel, focused: focused, color: color,
+                    highlightActivity: highlightActivity, treatment: treatment, reconnecting: reconnecting,
+                    agentLabel: nil, agentTooltip: nil)
+        }
+    }
+
+    /// The header's text row: the title, "· owner/repo#n", and the agent's latest tool call with its
+    /// hover text (on the title too).
+    struct HeaderText: Equatable {
+        let title: String
+        let linkRef: String?
+        let agentLabel: String?
+        let agentTooltip: String?
     }
 
     /// Everything the tile's look depends on; compared to skip redundant repaints.
@@ -72,6 +102,44 @@ final class MissionTileView: FlippedView {
         let geometry: MissionTileMetrics
         let themeKey: String
         let scale: CGFloat
+
+        var withoutText: Style {
+            Style(content: content.withoutText, geometry: geometry, themeKey: themeKey, scale: scale)
+        }
+
+        /// What the header draws besides its text row; it is rebuilt only when this changes, so focus,
+        /// emphasis and title ticks leave it (and a working tile's ring) alone.
+        var headerChrome: HeaderChrome {
+            HeaderChrome(mark: content.reconnecting ? .working : content.activity, reconnecting: content.reconnecting,
+                         highlightActivity: content.highlightActivity, waiting: content.treatment.border == .attention,
+                         color: content.color, linkLabel: content.linkLabel, linkTooltip: content.linkTooltip,
+                         blockedLabel: content.blockedLabel, repoLabel: content.repoLabel, geometry: geometry,
+                         themeKey: themeKey, scale: scale)
+        }
+    }
+
+    /// See `Style.headerChrome`.
+    private struct HeaderChrome: Equatable {
+        let mark: MissionTileActivity
+        let reconnecting: Bool
+        let highlightActivity: Bool
+        /// Waiting under Highlight "needs you" (#112): the faint amber header.
+        let waiting: Bool
+        let color: ConnectionColor?
+        let linkLabel: String?
+        let linkTooltip: String?
+        let blockedLabel: String?
+        let repoLabel: String?
+        let geometry: MissionTileMetrics
+        let themeKey: String
+        let scale: CGFloat
+    }
+
+    /// The outline's two pulses: "needs you" runs faster than "working", so the two read differently.
+    private enum Pulse: Equatable {
+        case working, attention
+
+        var period: CFTimeInterval { self == .attention ? 0.6 : 0.9 }
     }
 
     let sessionId: UUID
@@ -97,40 +165,61 @@ final class MissionTileView: FlippedView {
     }
     /// Outlines the tile as the place a dragged tile would land.
     var isDropTarget = false { didSet { if oldValue != isDropTarget { applyBorder() } } }
+    /// Whether the outline may pulse and the header's ring turn: the window is seen
+    /// (`WindowPresence.isSeen`, #155). Off holds both still.
+    var animates = true {
+        didSet {
+            guard animates != oldValue else { return }
+            headerSpinner?.running = animates
+            syncPulse()
+        }
+    }
 
     private let header = MissionTileHeader()
     private let body = FlippedView()
-    /// Dims a quiet tile's terminal while "Highlight activity" is on (#103). Above the surface, below
-    /// the header (which stays readable) and the ring. Clicks pass through to the terminal.
+    /// Dims a quiet tile's terminal while "Highlight activity" is on (#103): above the surface, below
+    /// the header (which stays readable). A tile dimmed against the Owners selection is dimmed whole:
+    /// the scrim then covers the tile and sits on top. Clicks pass through to the terminal.
     private let scrim = PassThroughView()
+    /// Rounds the tile's corners without clipping it (see the type's comment).
+    private let corners = TileCornersView()
+    /// The tile's outline: the plain border, an activity outline, "needs you", or the drop target.
+    private let outline = PassThroughView()
     private let ring = PaneFocusRingView()
     /// The "related to the selection" outline: dashed, so it reads apart from the solid highlight.
     private var relatedOutline: DashedOutlineView?
     private weak var hosted: NSView?
     private var style: Style?
     private var theme = Theme.operatorTheme
-    /// The (style, width) the header was last built for.
-    private var headerBuiltFor: (Style, CGFloat)?
-    /// The color the working-pulse animation runs with; nil while no pulse runs. Lets a repaint that
-    /// changes nothing else (a Claude title tick) keep the pulse going instead of restarting it.
-    private var pulseColor: NSColor?
-    private var pulsePeriod: CFTimeInterval = 0
+    /// The (chrome, width) the header was last built for.
+    private var headerBuiltFor: (HeaderChrome, CGFloat)?
+    /// The header's text row: its labels (the agent's and the ref only while shown), the span it may
+    /// fill between the status mark and the trailing chips, and the text it shows.
+    private var titleLabel: NSTextField?
+    private var refLabel: NSTextField?
+    private var toolLabel: NSTextField?
+    private var textSpan: (start: CGFloat, end: CGFloat, mid: CGFloat) = (0, 0, 0)
+    private var shownText: HeaderText?
+    private weak var headerSpinner: RingSpinnerView?
+    /// The pulse the outline should run (nil: a steady outline), and the one on its layer now.
+    private var wantedPulse: Pulse?
+    private var runningPulse: Pulse?
+    /// What is left of the current wait's ten pulsing seconds; a new wait starts a fresh one.
+    private var attentionBudget = AttentionPulseBudget()
     private static let pulseKey = "activityPulse"
+    /// 8–15 fps: a slow fade reads the same as at the display's 60/120 Hz, for an eighth of the frames.
+    private static let pulseFrameRate = CAFrameRateRange(minimum: 8, maximum: 15, preferred: 15)
 
     init(sessionId: UUID) {
         self.sessionId = sessionId
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.masksToBounds = true
-        layer?.borderWidth = 1
         body.wantsLayer = true
         scrim.wantsLayer = true
         scrim.isHidden = true
+        outline.wantsLayer = true
         ring.wantsLayer = true
-        addSubview(body)
-        addSubview(scrim)
-        addSubview(header)
-        addSubview(ring)
+        [body, scrim, header, corners, outline, ring].forEach(addSubview)
         header.onClick = { [weak self] in self?.onFocus?() }
         header.onDoubleClick = { [weak self] in self?.onDoubleClick?() }
         header.onDragBegin = { [weak self] event in self?.onDragBegin?(event) }
@@ -152,17 +241,23 @@ final class MissionTileView: FlippedView {
     func configure(_ content: Content, geometry: MissionTileMetrics, theme t: Theme) {
         let next = Style(content: content, geometry: geometry, themeKey: t.key, scale: uiScale)
         guard next != style else { return }
+        let textOnly = style.map { $0.withoutText == next.withoutText } ?? false
         style = next
         theme = t
+        // The text row updates in place either way; a header rebuild in `layout()` writes it again.
+        applyHeaderText()
+        if textOnly { return }
         let radius = z(geometry.cornerRadius)
+        // The tile's own background shows around the hosted surface; match the surface's tint. Rounded
+        // without clipping: the corner wedges cover what pokes out.
         layer?.cornerRadius = radius
-        // The tile's own background shows around the hosted surface; match the surface's tint.
         layer?.backgroundColor = t.connectionTerminalBackground(content.color).cgColor
+        corners.color = t.win
+        corners.radius = radius
+        outline.layer?.cornerRadius = radius
         applyBorder()
-        alphaValue = content.emphasis == .dimmed ? 0.45 : 1
-        // The scrim is never an ancestor of the terminal (first responder), so hiding it is safe.
         scrim.layer?.backgroundColor = t.win.withAlphaComponent(0.55).cgColor
-        scrim.isHidden = !content.treatment.dimmed
+        placeScrim(content)
         ring.layer?.cornerRadius = radius
         ring.layer?.borderWidth = content.focused ? 1.6 : 0
         ring.layer?.borderColor = t.accent.cgColor
@@ -172,6 +267,21 @@ final class MissionTileView: FlippedView {
         needsLayout = true
     }
 
+    /// A quiet tile under "Highlight activity" dims its terminal only; a tile dimmed against the Owners
+    /// selection dims whole — what `alphaValue = 0.45` did, without the offscreen pass: the scrim's
+    /// 55 % of the window color over the tile is the same mix.
+    private func placeScrim(_ content: Content) {
+        let whole = content.emphasis == .dimmed
+        scrim.isHidden = !whole && !content.treatment.dimmed
+        let onTop = subviews.last === scrim
+        if whole, !onTop {
+            addSubview(scrim)
+        } else if !whole, onTop {
+            addSubview(scrim, positioned: .above, relativeTo: body)
+        }
+        scrim.frame = whole ? bounds : body.frame
+    }
+
     /// Outline precedence: drop target, then "needs you" (#112), then the Owners highlight (the tile
     /// works on the selected item), then the activity outline (#103), then the plain tile border (the
     /// demo's `line2`, none under the dashed "related" outline; the connection color is the header
@@ -179,25 +289,26 @@ final class MissionTileView: FlippedView {
     private func applyBorder() {
         guard let content = style?.content else { return }
         relatedOutline?.isHidden = !showsRelatedOutline
+        // A wait that ended (or never began) leaves a full budget for the next one.
+        if content.treatment.border != .attention { attentionBudget = AttentionPulseBudget() }
         if isDropTarget {
-            setBorder(width: 2, color: theme.accent, pulsing: false)
+            setBorder(width: 2, color: theme.accent, pulse: nil)
             return
         }
         if content.emphasis == .highlighted, content.treatment.border != .attention {
-            setBorder(width: 2, color: theme.accent, pulsing: false)
+            setBorder(width: 2, color: theme.accent, pulse: nil)
             return
         }
         switch content.treatment.border {
         case .attention:
-            // Faster than the working pulse, so "waiting for you" and "busy" read differently. The
-            // tile clips its layer, so this is an inside outline, not an outer glow.
-            setBorder(width: 2.5, color: Status.yellow, pulsing: true, period: 0.6)
+            // An inside outline, like the tile's own border was, not an outer glow.
+            setBorder(width: 2.5, color: Status.yellow, pulse: .attention)
         case .working:
-            setBorder(width: 2, color: theme.accent, pulsing: true)
+            setBorder(width: 2, color: theme.accent, pulse: .working)
         case .done:
-            setBorder(width: 2, color: Status.green, pulsing: false)
+            setBorder(width: 2, color: Status.green, pulse: nil)
         case .standard:
-            setBorder(width: showsRelatedOutline ? 0 : 1, color: theme.line2, pulsing: false)
+            setBorder(width: showsRelatedOutline ? 0 : 1, color: theme.line2, pulse: nil)
         }
     }
 
@@ -220,28 +331,68 @@ final class MissionTileView: FlippedView {
         relatedOutline = outline
     }
 
-    /// Set the outline, starting or stopping the slow working pulse. Reduce Motion keeps it static.
-    private func setBorder(width: CGFloat, color: NSColor, pulsing: Bool, period: CFTimeInterval = 0.9) {
-        guard let layer else { return }
-        layer.borderWidth = width
-        layer.borderColor = color.cgColor
-        let pulse = pulsing && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if !pulse {
-            layer.removeAnimation(forKey: Self.pulseKey)
-            pulseColor = nil
+    private func setBorder(width: CGFloat, color: NSColor, pulse: Pulse?) {
+        outline.layer?.borderWidth = width
+        outline.layer?.borderColor = color.cgColor
+        wantedPulse = pulse
+        syncPulse()
+    }
+
+    /// Start, keep or stop the outline's pulse: it runs while the content asks for one, the tile can be
+    /// seen (`animates`, in a window, not hidden on another page) and Reduce Motion is off. The pulse
+    /// fades the outline's opacity and never fades it out, so the outline stays readable; a "needs you"
+    /// pulse ends after the wait's budget and leaves the steady outline.
+    private func syncPulse() {
+        guard let layer = outline.layer else { return }
+        let now = CACurrentMediaTime()
+        let visible = animates && window != nil && !isHiddenOrHasHiddenAncestor
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        guard let pulse = wantedPulse, visible else {
+            if runningPulse == .attention { attentionBudget.pause(at: now) }
+            stopPulse()
             return
         }
-        guard pulseColor != color || pulsePeriod != period || layer.animation(forKey: Self.pulseKey) == nil else { return }
-        let animation = CABasicAnimation(keyPath: "borderColor")
-        animation.fromValue = color.cgColor
-        animation.toValue = color.withAlphaComponent(0.45).cgColor   // never fades out: the outline stays readable
-        animation.duration = period
-        animation.autoreverses = true
-        animation.repeatCount = .infinity
-        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        layer.add(animation, forKey: Self.pulseKey)
-        pulseColor = color
-        pulsePeriod = period
+        if pulse == runningPulse, layer.animation(forKey: Self.pulseKey) != nil { return }
+        stopPulse()
+        let repeats: Float
+        switch pulse {
+        case .working:
+            repeats = .infinity
+        case .attention:
+            guard let left = attentionBudget.start(at: now) else { return }   // spent: steady outline
+            repeats = Float((left / (2 * pulse.period)).rounded(.up))   // whole cycles end at full opacity
+        }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0.45
+        fade.duration = pulse.period
+        fade.autoreverses = true
+        fade.repeatCount = repeats
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        fade.preferredFrameRateRange = Self.pulseFrameRate
+        layer.add(fade, forKey: Self.pulseKey)
+        runningPulse = pulse
+    }
+
+    private func stopPulse() {
+        outline.layer?.removeAnimation(forKey: Self.pulseKey)
+        runningPulse = nil
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncPulse()
+    }
+
+    /// Also sent when an ancestor is hidden or shown (a page flip, the classic layout).
+    override func viewDidHide() {
+        super.viewDidHide()
+        syncPulse()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        syncPulse()
     }
 
     override func layout() {
@@ -250,25 +401,28 @@ final class MissionTileView: FlippedView {
         header.frame = NSRect(x: 0, y: 0, width: bounds.width, height: headerHeight)
         body.frame = NSRect(x: 0, y: headerHeight, width: bounds.width, height: max(0, bounds.height - headerHeight))
         if let hosted, hosted.superview === body, hosted.frame != body.bounds { hosted.frame = body.bounds }
-        scrim.frame = body.frame
+        scrim.frame = style?.content.emphasis == .dimmed ? bounds : body.frame
+        corners.frame = bounds
+        outline.frame = bounds
         ring.frame = bounds
         relatedOutline?.frame = bounds
-        if let style, headerBuiltFor.map({ $0.0 != style || $0.1 != bounds.width }) ?? true {
-            headerBuiltFor = (style, bounds.width)
-            buildHeader(style, height: headerHeight)
+        if let chrome = style?.headerChrome, headerBuiltFor.map({ $0.0 != chrome || $0.1 != bounds.width }) ?? true {
+            headerBuiltFor = (chrome, bounds.width)
+            buildHeader(chrome, height: headerHeight)
+            applyHeaderText()
         }
     }
 
     /// The demo's tile header, left to right: the connection stripe, status (8pt dot, ring while
     /// working, check when done), the title, "· owner/repo#n" when linked, then — from the right edge —
     /// ×, the key chip ("#n" / "pin #n") and the repo label when grouping by repo.
-    private func buildHeader(_ style: Style, height h: CGFloat) {
+    private func buildHeader(_ chrome: HeaderChrome, height h: CGFloat) {
         header.subviews.forEach { $0.removeFromSuperview() }
         let t = theme
-        let content = style.content
+        let content = chrome
         let w = bounds.width
         // A waiting tile under Highlight "needs you" (#112) also gets a faint amber header.
-        if content.treatment.border == .attention {
+        if chrome.waiting {
             let wash = BoxView(bg: Status.yellow.withAlphaComponent(0.16))
             wash.frame = NSRect(x: 0, y: 0, width: w, height: h)
             header.addSubview(wash)
@@ -285,12 +439,13 @@ final class MissionTileView: FlippedView {
 
         let mid = (h - 1) / 2   // the content row's centre, above the bottom line
         let dotX = z(10), dotSize = z(8)
-        switch content.reconnecting ? .working : content.activity {
+        switch chrome.mark {
         case .working:
-            let ring = RingSpinnerView(size: dotSize, lineWidth: z(1.5), color: t.txt3)
+            let ring = RingSpinnerView(size: dotSize, lineWidth: z(1.5), color: t.txt3, running: animates)
             ring.alphaValue = content.reconnecting ? 0.45 : 1
             ring.frame.origin = NSPoint(x: dotX, y: (mid - dotSize / 2).rounded())
             header.addSubview(ring)
+            headerSpinner = ring
         case .done:
             let check = NSImageView()
             check.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: "Done")
@@ -300,7 +455,7 @@ final class MissionTileView: FlippedView {
             header.addSubview(check)
         case .attention, .idle:
             let quiet = content.highlightActivity ? Status.dim : t.swatch(.green)
-            let dot = Dot(content.activity == .attention ? t.swatch(.yellow) : quiet, dotSize)
+            let dot = Dot(chrome.mark == .attention ? t.swatch(.yellow) : quiet, dotSize)
             dot.frame.origin = NSPoint(x: dotX, y: (mid - dotSize / 2).rounded())
             header.addSubview(dot)
         }
@@ -343,7 +498,7 @@ final class MissionTileView: FlippedView {
             trailing = pill.frame.minX - z(6)
         }
         if let repo = content.repoLabel {
-            let l = label(repo, mono(max(7, style.geometry.nameFontSize - 1)), t.txt3, align: .right)
+            let l = label(repo, mono(max(7, chrome.geometry.nameFontSize - 1)), t.txt3, align: .right)
             l.sizeToFit()
             let lw = min(l.frame.width, w * 0.35)
             l.frame = NSRect(x: trailing - lw, y: (mid - l.frame.height / 2).rounded(), width: lw,
@@ -352,37 +507,68 @@ final class MissionTileView: FlippedView {
             trailing = l.frame.minX - z(8)
         }
 
-        // Title in txt, then the linked item's key in txt2 (the demo's 7pt gap, less the labels' insets).
+        // The text row (title, ref, agent) fills what's left; `applyHeaderText` writes it, here and on
+        // every text-only change.
         let titleX = dotX + dotSize + z(5)
-        let name = label(content.title, mono(style.geometry.nameFontSize, .semibold), t.txt)
-        name.sizeToFit()
-        let nameW = min(fitW(name), max(0, trailing - titleX))
-        name.frame = NSRect(x: titleX, y: (mid - name.frame.height / 2).rounded(), width: nameW,
-                            height: name.frame.height)
+        textSpan = (titleX, trailing, mid)
+        let name = label("", mono(chrome.geometry.nameFontSize, .semibold), t.txt)
         header.addSubview(name)
-        name.toolTip = content.agentTooltip
+        titleLabel = name
+        refLabel = nil
+        toolLabel = nil
+        shownText = nil
+        trailingViews.forEach(header.addSubview)
+    }
+
+    /// Write the text row in place: the title in txt, then the linked item's key in txt2 (the demo's 7pt
+    /// gap, less the labels' insets), then the agent's latest tool call (#137), dimmer — each of the
+    /// last two only when it fits. The ref and the agent label sit right after the title in the
+    /// header's subviews, before the trailing chips (the GUI scripts read them in that order).
+    private func applyHeaderText() {
+        guard let style, let name = titleLabel else { return }
+        let text = style.content.text
+        guard text != shownText else { return }
+        shownText = text
+        let t = theme
+        let size = style.geometry.nameFontSize
+        let (start, trailing, mid) = textSpan
+        if name.stringValue != text.title { name.stringValue = text.title }
+        name.sizeToFit()
+        name.frame = NSRect(x: start, y: (mid - name.frame.height / 2).rounded(),
+                            width: min(fitW(name), max(0, trailing - start)), height: name.frame.height)
+        name.toolTip = text.agentTooltip
         var textEnd = name.frame.maxX
-        if let key = content.linkRef, trailing - name.frame.maxX > z(40) {
-            let ref = label("· " + key, mono(style.geometry.nameFontSize, .medium), t.txt2)
+        if let key = text.linkRef, trailing - name.frame.maxX > z(40) {
+            let ref = refLabel ?? label("", mono(size, .medium), t.txt2)
+            ref.stringValue = "· " + key
             ref.sizeToFit()
             let refX = name.frame.maxX + z(2)
             ref.frame = NSRect(x: refX, y: (mid - ref.frame.height / 2).rounded(), width: min(fitW(ref), trailing - refX),
                                height: ref.frame.height)
-            header.addSubview(ref)
+            if refLabel == nil { header.addSubview(ref, positioned: .above, relativeTo: name) }
+            refLabel = ref
             textEnd = ref.frame.maxX
+        } else {
+            refLabel?.removeFromSuperview()
+            refLabel = nil
         }
-        // The agent's latest tool call (#137), dimmer than the title and the ref, only when it fits.
-        if let agent = content.agentLabel, trailing - textEnd > z(40) {
-            let tool = label("· " + agent, mono(style.geometry.nameFontSize, .regular), t.txt3)
+        if let agent = text.agentLabel, trailing - textEnd > z(40) {
+            let tool = toolLabel ?? label("", mono(size, .regular), t.txt3)
+            tool.stringValue = "· " + agent
             tool.sizeToFit()
             let toolX = textEnd + z(2)
             tool.frame = NSRect(x: toolX, y: (mid - tool.frame.height / 2).rounded(),
                                 width: min(fitW(tool), trailing - toolX), height: tool.frame.height)
-            tool.toolTip = content.agentTooltip
-            tool.setAccessibilityIdentifier("mission-tile-agent")
-            header.addSubview(tool)
+            tool.toolTip = text.agentTooltip
+            if toolLabel == nil {
+                tool.setAccessibilityIdentifier("mission-tile-agent")
+                header.addSubview(tool, positioned: .above, relativeTo: refLabel ?? name)
+            }
+            toolLabel = tool
+        } else {
+            toolLabel?.removeFromSuperview()
+            toolLabel = nil
         }
-        trailingViews.forEach(header.addSubview)
     }
 }
 
@@ -460,4 +646,70 @@ final class MissionTileHeader: FlippedView {
 private final class PassThroughView: NSView {
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// Four small wedges in the color behind a tile that cover the square corners of its header and its
+/// live terminal surface, so the tile reads as rounded without clipping anything (#155). Its frame is
+/// the tile's bounds; it never takes clicks.
+final class TileCornersView: NSView {
+    private let wedges = (0..<4).map { _ in CAShapeLayer() }
+    /// Set on every repaint of the tile; standalone layers would fade to a new color, so the change
+    /// lands at once, and only when the color really changed.
+    var color: NSColor = .clear {
+        didSet {
+            guard color != oldValue else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            wedges.forEach { $0.fillColor = color.cgColor }
+            CATransaction.commit()
+        }
+    }
+    var radius: CGFloat = 0 {
+        didSet { if radius != oldValue { needsLayout = true } }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        wedges.forEach { layer?.addSublayer($0) }
+    }
+    convenience init() { self.init(frame: .zero) }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        wedges.forEach { $0.contentsScale = window?.backingScaleFactor ?? 2 }
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)   // standalone layers would animate the change
+        defer { CATransaction.commit() }
+        let r = min(radius, bounds.width / 2, bounds.height / 2)
+        for (index, wedge) in wedges.enumerated() {
+            let atMinX = index % 2 == 0, atMinY = index < 2
+            wedge.frame = CGRect(x: atMinX ? 0 : bounds.width - r, y: atMinY ? 0 : bounds.height - r,
+                                 width: r, height: r)
+            wedge.path = r > 0 ? Self.wedge(radius: r, atMinX: atMinX, atMinY: atMinY) : nil
+        }
+    }
+
+    /// The part of an r×r corner square outside the rounded corner: from the corner point along both
+    /// edges, closed by the arc that a `cornerRadius` of r draws there.
+    private static func wedge(radius r: CGFloat, atMinX: Bool, atMinY: Bool) -> CGPath {
+        let corner = CGPoint(x: atMinX ? 0 : r, y: atMinY ? 0 : r)
+        let alongX = CGPoint(x: atMinX ? r : 0, y: corner.y)
+        let alongY = CGPoint(x: corner.x, y: atMinY ? r : 0)
+        let path = CGMutablePath()
+        path.move(to: alongX)
+        path.addLine(to: corner)
+        path.addLine(to: alongY)
+        path.addArc(tangent1End: corner, tangent2End: alongX, radius: r)
+        path.closeSubpath()
+        return path
+    }
 }

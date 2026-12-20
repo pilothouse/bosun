@@ -48,6 +48,13 @@ final class MissionControlView: FlippedView {
     /// Pins made with "attach focused session" (pane id → item key); they win over branch and title
     /// links. Unpinning a pane lets it follow its branch again.
     private var manualLinks: [UUID: String] = [:]
+    /// The store's lists the links were last prepared from, the classic items in scope, and the
+    /// catalog every pane links against — rebuilt only when those lists change (#154).
+    private var linkSources: LinkSources?
+    private var linkItems: [Item] = []
+    private var linkCatalog = SessionLinkCatalog(items: [], fallback: [])
+    /// Each pane's link and what it was resolved from; reused while neither changed.
+    private var paneLinks: [UUID: (key: PaneLinkKey, link: SessionLink?)] = [:]
     /// The item selected in the Owners sidebar or on the board (item key `owner/name#n`).
     private var selectedItemKey: String?
     /// The Owners board, filter and folds; the board as of the last layout, for the sidebar's callbacks.
@@ -61,8 +68,17 @@ final class MissionControlView: FlippedView {
     private var lastFlashedFailure: GitHubAPIError?
     /// The blocker-edit note last flashed (`OwnersEditNote.id`).
     private var lastFlashedNote = 0
-    /// Ticks once a minute while the Owners sidebar shows (`keepOwnersClock`).
+    /// Ticks once a minute while the Owners sidebar shows and the window is seen (`keepOwnersClock`).
     private var ownersClock: Timer?
+    /// Whether anyone can see the window (#154, #155), from `BosunView`'s `WindowPresenceMonitor`.
+    private var presence = WindowPresence.assumedVisible
+    /// Session changes (a title tick, a bell, a busy flip, a link, an agent label) lay out at most four
+    /// times a second, and not at all while nobody can see the window (#154).
+    private var sessionPacer = RepaintPacer(interval: 0.25)
+    /// The panes, and the pane with the keyboard, as of the last layout: a change to either lays out
+    /// at once, unpaced.
+    private var laidOutPanes: [UUID] = []
+    private var laidOutActivePane: UUID?
     /// Makes a blocker edit (action, blocker key, target key); set by `BosunView` when this app mode
     /// can write. Nil hides the panel's blocker controls.
     var onBlockerEdit: ((BlockerEdit.Action, String, String) -> Void)?
@@ -109,6 +125,57 @@ final class MissionControlView: FlippedView {
     required init?(coder: NSCoder) { fatalError() }
 
     func apply() { needsLayout = true }
+
+    /// A terminal session changed (`TerminalContainerView.onSessionsChanged` / `onActiveTitleChange`).
+    /// A pane that opened or closed, or the keyboard moving to another pane, lays out at once — a
+    /// closed pane's tile must go and the focus ring follows the keyboard. Anything else (titles,
+    /// bells, busy flips, links, agent labels) is paced by `sessionPacer`: the first at once, then at
+    /// most one pass per quarter second picking up everything meanwhile; out of view it waits for the
+    /// window's return, which lays out in full (`presenceChanged`).
+    func sessionsChanged() {
+        guard terminal.lendingSurfaces else { return }   // the switch into Mission Control lays out in full
+        if terminal.activePaneId != laidOutActivePane || terminal.missionPanes.map(\.id) != laidOutPanes {
+            needsLayout = true
+            return
+        }
+        switch sessionPacer.changed(at: CACurrentMediaTime(), seen: presence.isSeen) {
+        case .now:
+            needsLayout = true
+        case .after(let delay):
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.sessionPacer.timerFired(seen: self.presence.isSeen) else { return }
+                self.needsLayout = true
+            }
+        case .wait:
+            break
+        }
+    }
+
+    /// The window came into view or left it (#154, #155). Out of view the minute clock stops and the
+    /// animations pause; back in view one full pass brings everything up to date.
+    func presenceChanged(_ next: WindowPresence) {
+        let wasSeen = presence.isSeen
+        presence = next
+        applyAnimates()
+        if !next.isSeen { keepOwnersClock(running: false) }
+        if next.isSeen, !wasSeen { needsLayout = true }
+    }
+
+    /// Spinners and pulses run only while the window is seen (#155), whichever app is frontmost; hidden
+    /// tiles and rings (another page, the classic layout) hold still on their own.
+    private func applyAnimates() {
+        let animates = presence.isSeen
+        tiles.values.forEach { $0.animates = animates }
+        cards.animates = animates
+        owners.animates = animates
+    }
+
+    /// Back to the classic layout: nothing here shows, so the minute clock stops (the next layout in
+    /// Mission Control starts it again).
+    override func viewDidHide() {
+        super.viewDidHide()
+        keepOwnersClock(running: false)
+    }
 
     private func wireRegions() {
         bar.onView = { [weak self] view in self?.store.missionView = view }
@@ -309,8 +376,9 @@ final class MissionControlView: FlippedView {
     // MARK: Owners sidebar
 
     /// Select an Owners item (nil clears): unfold its owner, turn the filter chip to one that shows it,
-    /// and scroll its card into view. The tiles' emphasis follows on the next layout.
-    private func selectOwnersItem(_ key: String?) {
+    /// and scroll its card into view. The tiles' emphasis follows on the next layout — or, with
+    /// `relayout` off, later in the layout pass that is running (`followFocus`), which reads it all.
+    private func selectOwnersItem(_ key: String?, relayout: Bool = true) {
         // The message line belongs to the item an edit was made on; picking another lets it go.
         if store.ownersEditNote.map({ $0.itemKey != key }) == true { store.ownersEditNote = nil }
         selectedItemKey = key
@@ -319,12 +387,13 @@ final class MissionControlView: FlippedView {
             ownersModel.collapsed.remove(item.owner.lowercased())
             pendingReveal = key
         }
-        needsLayout = true
+        if relayout { needsLayout = true }
     }
 
     /// Focusing a tile (a click, ⌃⌘←→, Return on a card) selects its item in the sidebar, so the focus
     /// ring and the highlight agree; a tile on no item (or one that isn't yours) clears the selection.
-    /// Only when focus moves, so an item picked by hand in the sidebar stays picked.
+    /// Only when focus moves, so an item picked by hand in the sidebar stays picked. Runs inside
+    /// `layout()` before the sidebar and the tiles are drawn, so it asks for no second pass (#154).
     private func followFocus(_ snap: MissionSnapshot, board: OwnersBoard?) {
         let active = terminal.activePaneId
         guard active != lastFocusedPane else { return }
@@ -332,7 +401,7 @@ final class MissionControlView: FlippedView {
         guard let board else { return }
         let key = active.flatMap { snap.links[$0] }.flatMap { board.item($0)?.key }
         guard key != selectedItemKey else { return }
-        selectOwnersItem(key)
+        selectOwnersItem(key, relayout: false)
     }
 
     /// Return on a card: put the keyboard in the selected item's first session (widening the tile
@@ -369,15 +438,18 @@ final class MissionControlView: FlippedView {
     }
 
     /// While the sidebar shows, refresh it — and only it — once a minute, so relative times ("Updated
-    /// 3m ago", "waiting 12m") move on without relaying the window out.
+    /// 3m ago", "waiting 12m") move on without relaying the window out. The tolerance lets the system
+    /// batch the wake-up with others; a minute label a few seconds late reads the same.
     private func keepOwnersClock(running: Bool) {
         guard running != (ownersClock != nil) else { return }
         ownersClock?.invalidate()
         ownersClock = nil
         guard running else { return }
-        ownersClock = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+        let clock = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshOwnersSidebar() }
         }
+        clock.tolerance = 5
+        ownersClock = clock
     }
 
     private func refreshOwnersSidebar() {
@@ -428,6 +500,10 @@ final class MissionControlView: FlippedView {
         let t = store.theme
         layer?.backgroundColor = t.win.cgColor
         let snap = makeSnapshot()
+        // This pass shows every session change so far, whatever asked for it.
+        sessionPacer.repainted(at: CACurrentMediaTime())
+        laidOutPanes = snap.panes.map(\.id)
+        laidOutActivePane = terminal.activePaneId
         let view = store.missionView
         let barH = z(40), statusH = z(28)
         status.frame = NSRect(x: 0, y: bounds.height - statusH, width: bounds.width, height: statusH)
@@ -439,7 +515,7 @@ final class MissionControlView: FlippedView {
         ownersBoard = ownersOn ? ownersModel.board(store: store, sessions: sessions) : nil
         followFocus(snap, board: ownersBoard)
         owners.isHidden = !ownersOn
-        keepOwnersClock(running: ownersOn)
+        keepOwnersClock(running: ownersOn && presence.isSeen)
         if ownersOn {
             let width = min(z(344), max(z(280), bounds.width * 0.34))
             owners.frame = NSRect(x: main.maxX - width, y: 0, width: width, height: main.height)
@@ -491,7 +567,7 @@ final class MissionControlView: FlippedView {
 
     /// Fixed presets that would shrink terminals below the usable minimum in the current grid area.
     private func crampedPresets() -> Set<MissionLayoutPreset> {
-        let area = grid.bounds.size, minimum = minimumTileSize
+        let area = grid.bounds.size, minimum = minimumTileSize()
         return Set(MissionLayoutPreset.fixed.filter { preset in
             guard let s = preset.shape else { return false }
             return !MissionPagePolicy.fits(columns: s.columns, rows: s.rows, areaWidth: area.width, areaHeight: area.height,
@@ -517,17 +593,13 @@ final class MissionControlView: FlippedView {
 
     private func makeSnapshot() -> MissionSnapshot {
         let panes = terminal.missionPanes
-        let items = store.visiblePRs + store.visibleIssues
-        // A tab title links to the classic panel's items first, then to the Owners items, so a session
-        // named after one of your items links whichever repo the classic panel shows.
-        let refs = items.map { MissionItemRef(repo: $0.repo, number: $0.number) }
-        let ownersRefs = store.ownersSnapshot.items.map { MissionItemRef(repo: $0.repo, number: $0.number) }
+        prepareLinks(panes)
+        let items = linkItems
         var links: [UUID: String] = [:]
         var reasons: [UUID: SessionLinkReason] = [:]
         let highlight = store.missionHighlightActivity
         let domainTiles = panes.map { pane -> MissionTile in
-            let resolved = SessionItemLink.resolve(manual: manualLinks[pane.id], branch: pane.branchLink,
-                                                   title: pane.title, items: refs, fallback: ownersRefs)
+            let resolved = link(for: pane)
             let link = resolved?.key
             links[pane.id] = link
             reasons[pane.id] = resolved?.reason
@@ -551,6 +623,53 @@ final class MissionControlView: FlippedView {
                                highlightAttention: store.missionHighlightAttention)
     }
 
+    /// The store's lists a link can point into. The store hands back the same arrays until a load
+    /// changes them, so comparing these is cheap on every pass.
+    private struct LinkSources: Equatable {
+        let prs: [Item]
+        let issues: [Item]
+        let prStates: Set<GitHubItemState>
+        let issueStates: Set<GitHubItemState>
+        let owners: [OwnerItem]
+    }
+
+    /// What a pane's link is resolved from.
+    private struct PaneLinkKey: Equatable {
+        let title: String
+        let manual: String?
+        let branch: BranchLink?
+    }
+
+    /// Rebuild the catalog when the store's lists changed (then every pane links anew). A tab title
+    /// links to the classic panel's items first, then to the Owners items, so a session named after
+    /// one of your items links whichever repo the classic panel shows.
+    private func prepareLinks(_ panes: [TerminalSession]) {
+        let sources = LinkSources(prs: store.prs, issues: store.issues, prStates: store.prStates,
+                                  issueStates: store.issueStates, owners: store.ownersSnapshot.items)
+        if sources != linkSources {
+            linkSources = sources
+            linkItems = store.visiblePRs + store.visibleIssues
+            linkCatalog = SessionLinkCatalog(items: linkItems.map { MissionItemRef(repo: $0.repo, number: $0.number) },
+                                             fallback: sources.owners.map { MissionItemRef(repo: $0.repo, number: $0.number) })
+            paneLinks = [:]
+        }
+        // Closed panes' entries go once they outnumber the open panes.
+        if paneLinks.count > panes.count {
+            let live = Set(panes.map(\.id))
+            paneLinks = paneLinks.filter { live.contains($0.key) }
+        }
+    }
+
+    /// The pane's link: its pin, its branch, or what its title names — resolved again only when one of
+    /// those changed (a title tick that names no item costs a comparison).
+    private func link(for pane: TerminalSession) -> SessionLink? {
+        let key = PaneLinkKey(title: pane.title, manual: manualLinks[pane.id], branch: pane.branchLink)
+        if let known = paneLinks[pane.id], known.key == key { return known.link }
+        let link = linkCatalog.resolve(manual: key.manual, branch: key.branch, title: key.title)
+        paneLinks[pane.id] = (key, link)
+        return link
+    }
+
     // MARK: Tiles
 
     /// Place the tiles for the current view and return the page shown.
@@ -563,9 +682,10 @@ final class MissionControlView: FlippedView {
         visibleOrder = snap.visibleIds
         let area = grid.bounds.size
 
+        let minimum = minimumTileSize()
         let shape = MissionPagePolicy.shape(preset: store.missionLayout, count: visibleOrder.count,
                                             areaWidth: area.width, areaHeight: area.height,
-                                            minTileWidth: minimumTileSize.width, minTileHeight: minimumTileSize.height,
+                                            minTileWidth: minimum.width, minTileHeight: minimum.height,
                                             gap: z(MissionTileMetrics.forColumns(3).gap))
         resolvedPreset = shape.preset
         perPage = shape.perPage
@@ -677,6 +797,7 @@ final class MissionControlView: FlippedView {
 
     private func makeTile(_ id: UUID) -> MissionTileView {
         let tile = MissionTileView(sessionId: id)
+        tile.animates = presence.isSeen
         tile.onFocus = { [weak self] in self?.focusTile(id) }
         tile.onDoubleClick = { [weak self] in self?.switchViewFromHeader(id) }
         tile.onClose = { [weak self] in self?.terminal.requestCloseLentPane(id) }
@@ -689,15 +810,31 @@ final class MissionControlView: FlippedView {
         return tile
     }
 
+    /// What `minimumTileSize` is measured from, and the size it measured last.
+    private struct TileSizeInputs: Equatable {
+        let fontFamily: String
+        let fontSize: Double
+        let scale: CGFloat
+        let paddingX: Int
+        let paddingY: Int
+    }
+    private var measuredTileSize: (inputs: TileSizeInputs, size: CGSize)?
+
     /// The smallest tile Auto accepts: a 64×16-cell terminal at the configured terminal font, plus the
-    /// (tallest) header. Fixed presets ignore it — what the user picks is what they get.
-    private var minimumTileSize: CGSize {
-        let size = CGFloat(terminalConfig.fontSize) * uiScale
-        let font = NSFont(name: terminalConfig.fontFamily, size: size) ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+    /// (tallest) header. Fixed presets ignore it — what the user picks is what they get. Measured once
+    /// per font, zoom and padding: a font lookup and a text measurement every pass added up (#154).
+    private func minimumTileSize() -> CGSize {
+        let inputs = TileSizeInputs(fontFamily: terminalConfig.fontFamily, fontSize: terminalConfig.fontSize,
+                                    scale: uiScale, paddingX: terminalConfig.paddingX, paddingY: terminalConfig.paddingY)
+        if let measuredTileSize, measuredTileSize.inputs == inputs { return measuredTileSize.size }
+        let size = CGFloat(inputs.fontSize) * inputs.scale
+        let font = NSFont(name: inputs.fontFamily, size: size) ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
         let cellW = ("M" as NSString).size(withAttributes: [.font: font]).width
         let cellH = ceil(font.ascender - font.descender + font.leading)
-        let padX = CGFloat(terminalConfig.paddingX) * 2, padY = CGFloat(terminalConfig.paddingY) * 2
-        return CGSize(width: 64 * cellW + padX, height: 16 * cellH + padY + z(MissionTileMetrics.tallestHeader))
+        let padX = CGFloat(inputs.paddingX) * 2, padY = CGFloat(inputs.paddingY) * 2
+        let minimum = CGSize(width: 64 * cellW + padX, height: 16 * cellH + padY + z(MissionTileMetrics.tallestHeader))
+        measuredTileSize = (inputs, minimum)
+        return minimum
     }
 
     // MARK: Drag to reorder

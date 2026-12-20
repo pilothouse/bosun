@@ -94,12 +94,22 @@ final class MissionPill: FlippedView {
 }
 
 /// The "working" mark in a tile header (the demo's `.sdot.working`): a thin ring with its right
-/// quarter open, turning once a second. It stands still while Reduce Motion is on.
+/// quarter open, turning once a second. It stands still while Reduce Motion is on, while `running` is
+/// off (the window isn't seen, #155), and while it or an ancestor is
+/// hidden (an off-page tile, the classic layout). The turn is capped at 24 fps: an 8pt ring reads as
+/// turning just as well, and the window server composites a third of the frames.
 final class RingSpinnerView: NSView {
     private let ring = CAShapeLayer()
     private static let spinKey = "spin"
+    static let frameRate = CAFrameRateRange(minimum: 12, maximum: 24, preferred: 24)
 
-    init(size: CGFloat, lineWidth: CGFloat, color: NSColor) {
+    /// Whether the ring may turn; the owner turns it off while nobody can see it move.
+    var running: Bool {
+        didSet { if running != oldValue { spin() } }
+    }
+
+    init(size: CGFloat, lineWidth: CGFloat, color: NSColor, running: Bool = true) {
+        self.running = running
         super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
         wantsLayer = true
         ring.fillColor = nil
@@ -126,6 +136,17 @@ final class RingSpinnerView: NSView {
         ring.contentsScale = window?.backingScaleFactor ?? 2
     }
 
+    /// Also sent when an ancestor is hidden or shown.
+    override func viewDidHide() {
+        super.viewDidHide()
+        spin()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        spin()
+    }
+
     /// A 270° arc: the demo draws the ring as a circle border with a transparent right border, which
     /// leaves out the quarter between -45° and 45°.
     private func shapeRing() {
@@ -140,12 +161,13 @@ final class RingSpinnerView: NSView {
         ring.path = path
     }
 
-    /// (Re)start the turn whenever the view lands in a window; a removed layer drops its animation.
-    /// The turn is phase-locked to the clock: a tile header rebuilds on every title tick and makes a new
-    /// ring, which must pick up where the old one was rather than jump back to 0 (it would never turn).
+    /// (Re)start the turn when the ring can be seen turning, stop it otherwise. The turn is phase-locked
+    /// to the clock: a ring made anew (a rebuilt header) or resumed picks up where a ring would be
+    /// rather than jumping back to 0.
     private func spin() {
         ring.removeAnimation(forKey: Self.spinKey)
-        guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        guard window != nil, running, !isHiddenOrHasHiddenAncestor,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         let period: CFTimeInterval = 1
         let turn = CABasicAnimation(keyPath: "transform.rotation.z")
         turn.fromValue = 0
@@ -154,7 +176,19 @@ final class RingSpinnerView: NSView {
         turn.repeatCount = .infinity
         turn.isRemovedOnCompletion = false
         turn.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: period)
+        turn.preferredFrameRateRange = Self.frameRate
         ring.add(turn, forKey: Self.spinKey)
+    }
+}
+
+/// Turn every `RingSpinnerView` under `root` on or off — for a region whose rows each may carry one.
+func setSpinners(in root: NSView, running: Bool) {
+    for view in root.subviews {
+        if let spinner = view as? RingSpinnerView {
+            spinner.running = running
+        } else {
+            setSpinners(in: view, running: running)
+        }
     }
 }
 
