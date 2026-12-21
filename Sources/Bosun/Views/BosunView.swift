@@ -170,6 +170,7 @@ final class BosunView: NSView {
     private let auth: GitHubAuthController
     private let data: GitHubDataController
     private let titlebar: TitlebarView
+    private let stallNotice = StallNoticeView()
     private let rail: ConnectionRailView
     private let center: CenterColumnView
     private let repoPanel: RepoPanelView
@@ -220,7 +221,10 @@ final class BosunView: NSView {
         addSubview(missionControl)
         addSubview(rail)
         addSubview(titlebar)
+        addSubview(stallNotice)
         missionControl.isHidden = true
+        stallNotice.isHidden = true
+        stallNotice.onQuit = { NSApp.terminate(nil) }
 
         titlebar.onToggleSidebar = { [weak self] in self?.store.railCollapsed.toggle() }
         // The right icon: the Owners sidebar in Mission Control, the organizations panel otherwise.
@@ -482,6 +486,8 @@ final class BosunView: NSView {
     private func applyTheme() {
         layer?.backgroundColor = store.theme.win.cgColor
         titlebar.apply(); rail.apply()
+        stallNotice.isHidden = !store.dispatchStalled
+        if store.dispatchStalled { stallNotice.apply(store.theme) }
         // The classic center + repo panel are hidden under Mission Control; rebuilding them on every
         // notify (a full issue list, a markdown detail) is wasted work, so they catch up on switch-back.
         if store.workspaceLayout == .missionControl {
@@ -735,7 +741,10 @@ final class BosunView: NSView {
         // sidebar and orgs panel scale their fixed widths the same way so their scaled contents fit.
         let barH: CGFloat = z(34)
         titlebar.frame = NSRect(x: 0, y: 0, width: w, height: barH)
-        let rowY = barH, rowH = h - barH
+        // The stall notice, when shown, sits under the titlebar and pushes the rows down.
+        let noticeH: CGFloat = store.dispatchStalled ? z(34) : 0
+        stallNotice.frame = NSRect(x: 0, y: barH, width: w, height: noticeH)
+        let rowY = barH + noticeH, rowH = h - rowY
         // The rail keeps a fixed 266pt width (× zoom) and is parked off-screen to the left when
         // collapsed, so a toggle is a pure horizontal slide of the panel. `railSpace` is the gap it
         // leaves for the center column: 0 when collapsed (center reclaims the room), else its width.

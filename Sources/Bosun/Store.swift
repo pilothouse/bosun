@@ -130,6 +130,9 @@ final class Store {
     var selectedItemDetail: Item? { didSet { if oldValue != selectedItemDetail { notify() } } }
     /// A user-facing message when a fetch fails (e.g. signed out, rate-limited); nil when healthy.
     var dataError: String? { didSet { if oldValue != dataError { notify() } } }
+    /// The app's dispatch pool stopped running work (`DispatchHealthMonitor`): the window shows
+    /// `StallNoticeView`. Not persisted.
+    var dispatchStalled = false { didSet { if oldValue != dispatchStalled { notify() } } }
     /// Why the device-flow sheet was opened, when sign-in was *forced* by an expired/revoked token
     /// (vs. a user-initiated sign-in, which leaves this nil and shows no subtitle). Set by the auth
     /// controller's recovery; the sheet renders it under the title. Not persisted.
