@@ -47,8 +47,11 @@ public actor GitCLIReader: GitWorkspaceReader {
     }
 
     /// The command's trimmed stdout when it exits 0 with output, else nil (failure, timeout, or a
-    /// missing executable). Output is one short line, so reading it after exit can't fill the pipe.
-    private func run(_ executable: URL, _ arguments: [String]) async -> String? {
+    /// missing executable). Output is one short line, so it is all in the pipe when the command exits:
+    /// it is read without waiting for end of file, which never comes while another process still holds
+    /// the pipe (a shell that inherited it, a background child of the command). Waiting there parked
+    /// a dispatch thread for as long as that process lived.
+    func run(_ executable: URL, _ arguments: [String]) async -> String? {
         let timeout = timeout
         return await withCheckedContinuation { continuation in
             let process = Process()
@@ -58,12 +61,12 @@ public actor GitCLIReader: GitWorkspaceReader {
             environment["GIT_OPTIONAL_LOCKS"] = "0"
             environment["GIT_TERMINAL_PROMPT"] = "0"
             process.environment = environment
-            let output = Pipe()
+            let output = CloseOnExecPipe.make()
             process.standardOutput = output
             process.standardError = FileHandle.nullDevice
             process.standardInput = FileHandle.nullDevice
             process.terminationHandler = { finished in
-                let data = output.fileHandleForReading.readDataToEndOfFile()
+                let data = Self.readAvailable(output.fileHandleForReading)
                 let text = String(bytes: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let succeeded = finished.terminationStatus == 0 && text?.isEmpty == false
                 continuation.resume(returning: succeeded ? text : nil)
@@ -78,6 +81,21 @@ public actor GitCLIReader: GitWorkspaceReader {
                 if process.isRunning { process.terminate() }
             }
         }
+    }
+
+    /// Everything already in the pipe, without blocking: stops at end of file or when nothing more is
+    /// buffered.
+    private static func readAvailable(_ handle: FileHandle) -> Data {
+        let descriptor = handle.fileDescriptor
+        _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = read(descriptor, &buffer, buffer.count)
+            guard count > 0 else { break }
+            data.append(buffer, count: count)
+        }
+        return data
     }
 }
 #endif

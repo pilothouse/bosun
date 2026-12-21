@@ -341,6 +341,23 @@ enum UITestFixtures {
 
     static let folders: [Domain.Folder] = [harborFolder, lighthouseFolder]
 
+    // MARK: Starved dispatch pool (scripts/quit-verify.sh)
+
+    /// `BOSUN_UI_TEST_PARK_WORKERS=<n>`: two seconds after launch, block `n` dispatch workers for good —
+    /// the starved pool in which macOS drops the Quit Apple event and AppKit hangs on ⌘Q. UI-test mode
+    /// only; only `scripts/quit-verify.sh` sets it.
+    @MainActor
+    static func parkWorkersIfRequested(environment: [String: String]) {
+        guard CompositionRoot.appMode == .uiTest,
+              let count = Int(environment["BOSUN_UI_TEST_PARK_WORKERS"] ?? ""), count > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            for _ in 0..<count {
+                DispatchQueue.global(qos: .default).async { while true { sleep(3600) } }
+            }
+            Log.app.notice("ui-test: parked \(count) dispatch workers")
+        }
+    }
+
     // MARK: Bulk connections (scripts/rail-verify.sh)
 
     /// How many generated connections to add to the seed: `BOSUN_UI_TEST_CONNECTIONS=<n>`, 0 when unset

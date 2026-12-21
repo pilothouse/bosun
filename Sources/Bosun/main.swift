@@ -5,7 +5,8 @@ import AppKit
 // terminal dock — see GhosttyApp.availability and issue #16.
 GhosttyApp.shared.initializeRuntime()
 
-let app = NSApplication.shared
+// `BosunApplication.shared` is the first call, so the shared app is a BosunApplication.
+let app = BosunApplication.shared as! BosunApplication
 let delegate = AppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.regular)

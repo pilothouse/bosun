@@ -18,6 +18,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Loads the Mission Control Owners sidebar while it shows. Nil in perf mode.
     private var ownersController: OwnersController?
     private var store: Store?
+    /// Watches the dispatch pool from its own thread; a stall shows the notice and saves a report.
+    private var dispatchHealth: DispatchHealthMonitor?
+    /// Where stall reports go (`StallReporter.directory`), resolved at launch.
+    private var stallReportFolder: URL?
+    private var quitWatchdogArmed = false
     let ghostty = GhosttyApp.shared
     /// In-app auto-update via Sparkle (#57). Created at launch so the menu and Settings can ask whether
     /// updates are offered (they aren't on the Mac App Store). The only owner of the Sparkle dependency.
@@ -45,6 +50,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let preferences = CompositionRoot.makePreferencesStore()
         let store = Store(preferences: preferences)
         self.store = store
+        let stallReportFolder = StallReporter.directory(appMode: CompositionRoot.appMode,
+                                                        environment: ProcessInfo.processInfo.environment)
+        self.stallReportFolder = stallReportFolder
+        let dispatchHealth = DispatchHealthMonitor(reportFolder: stallReportFolder) { [weak store] stalled in
+            store?.dispatchStalled = stalled
+        }
+        dispatchHealth.start()
+        self.dispatchHealth = dispatchHealth
+        (NSApp as? BosunApplication)?.onTerminate = { [weak self] in self?.quitStarted() }
+        UITestFixtures.parkWorkersIfRequested(environment: ProcessInfo.processInfo.environment)
         let services = CompositionRoot.makeConnectionServices()
         let githubServices = CompositionRoot.makeGitHubAuthServices()
         let auth = GitHubAuthController(services: githubServices, store: store)
@@ -152,6 +167,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// Quitting always finishes. With a starved dispatch pool AppKit waits forever, on ⌘Q for its
+    /// window-state save and after a Quit Apple event for its delegate round-trip, so the app could only
+    /// be force-killed. `BosunApplication.terminate` calls this as every quit starts: it saves the
+    /// preferences (`applicationWillTerminate` may never run) and arms a watchdog that ends the process if
+    /// it is still running `QuitWatchdog.delay` later, after saving a stack report. A normal quit ends the
+    /// process, watchdog included, in a fraction of a second.
+    func quitStarted() {
+        guard !quitWatchdogArmed, let folder = stallReportFolder else { return }
+        quitWatchdogArmed = true
+        store?.persist()
+        Self.armQuitWatchdog(after: QuitWatchdog.delay(poolStalled: dispatchHealth?.isStalled ?? false),
+                             reportFolder: folder)
+    }
+
+    private static func armQuitWatchdog(after delay: TimeInterval, reportFolder: URL) {
+        let thread = Thread {
+            Thread.sleep(forTimeInterval: delay)
+            Log.app.fault("quit: still running \(delay, privacy: .public) s after quit was approved; ending the process")
+            StallReporter.capture(.quit, into: reportFolder)
+            _exit(0)
+        }
+        thread.name = "bosun.quit-watchdog"
+        thread.start()
+    }
 
     /// libghostty's app-wide focus follows Bosun's activation (#148); each surface tracks its own focus.
     func applicationDidBecomeActive(_ notification: Notification) { ghostty.setFocus(true) }
