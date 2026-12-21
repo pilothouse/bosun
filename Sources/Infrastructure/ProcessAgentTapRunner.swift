@@ -33,8 +33,9 @@ public struct ProcessAgentTapRunner: AgentTapRunner {
         process.executableURL = URL(fileURLWithPath: invocation.executable)
         process.arguments = invocation.arguments
         process.environment = ProcessInfo.processInfo.environment.merging(invocation.environment) { _, new in new }
-        let input = Pipe()
-        let output = Pipe()
+        // Close-on-exec, so a terminal shell started meanwhile can't hold the poll's stdout open.
+        let input = CloseOnExecPipe.make()
+        let output = CloseOnExecPipe.make()
         // The script is a few KB, far below the pipe buffer, so writing it before launch can't block, and
         // can't raise SIGPIPE either: our own read end is still open.
         input.fileHandleForWriting.write(Data(invocation.stdin.utf8))
