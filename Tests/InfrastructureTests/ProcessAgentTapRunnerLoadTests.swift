@@ -80,6 +80,23 @@ final class ProcessAgentTapRunnerLoadTests: XCTestCase {
         XCTAssertEqual(all, Array(repeating: Data("done\n".utf8), count: 100))
     }
 
+    // MARK: A script bigger than the pipe
+
+    /// macOS gives a new pipe only 512 bytes while the system's pipe memory runs high. The runner wrote
+    /// the 4 KB poll script into the stdin pipe before the child started, so with nobody reading yet the
+    /// write never returned: each stuck poll parked a Swift concurrency thread for good, and once one
+    /// per core was parked no task or default-QoS dispatch work ran again. A script bigger than any
+    /// pipe (64 KB) stands in for that small pipe without touching the machine's pipe memory.
+    func testAScriptBiggerThanAnyPipeBufferStillRuns() async throws {
+        let filler = String(repeating: "# pads the script past the biggest pipe buffer macOS hands out\n",
+                            count: 2_000)
+        let finished = expectation(description: "the poll returned")
+        let outputs = startPolls(1, of: shell(filler + "echo done\n"), timeout: 5, finished: finished)
+        await fulfillment(of: [finished], timeout: 8)
+        let all = await outputs.all
+        XCTAssertEqual(all, [Data("done\n".utf8)])
+    }
+
     // MARK: Past the deadline
 
     func testAPollPastItsDeadlineReturnsEmpty() async throws {
