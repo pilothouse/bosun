@@ -83,8 +83,12 @@ final class Store {
     /// The lifecycle states the PR and issue lists are filtered to (and fetched for). Default
     /// open-only — the cheap fast path. Persisted; a change re-filters the list instantly and
     /// triggers a re-fetch in the matching scope (see `GitHubDataController.reloadCurrentItems`).
-    var prStates: Set<GitHubItemState> = [.open] { didSet { if oldValue != prStates { listItemsMemo = nil; changed() } } }
-    var issueStates: Set<GitHubItemState> = [.open] { didSet { if oldValue != issueStates { listItemsMemo = nil; changed() } } }
+    var prStates: Set<GitHubItemState> = [.open] {
+        didSet { if oldValue != prStates { listItemsMemo = nil; changed() } }
+    }
+    var issueStates: Set<GitHubItemState> = [.open] {
+        didSet { if oldValue != issueStates { listItemsMemo = nil; changed() } }
+    }
     var viewMenuOpen = false { didSet { if oldValue != viewMenuOpen { notify() } } }
     var statusMenuOpen = false { didSet { if oldValue != statusMenuOpen { notify() } } }
     /// Window-coordinate rects of an open dropdown's menu and its toggle buttons — the regions where

@@ -411,7 +411,8 @@ final class RepoPanelView: FlippedView {
                     let oww = max(z(20), ow.intrinsicContentSize.width + z(12))
                     open.frame = NSRect(x: w - oww - z(14), y: z(6), width: oww, height: z(16))
                     ow.frame = open.bounds; open.addSubview(ow); rr.addSubview(open)
-                    orgsRowStyles.append((isSelected: { [store] in store.selectedRepoKey == repoKey }, apply: { selected in
+                    let isSelected = { [store] in store.selectedRepoKey == repoKey }
+                    orgsRowStyles.append((isSelected: isSelected, apply: { selected in
                         rr.setBase(selected ? t.accentbg : nil)
                         g.textColor = selected ? t.accent : t.txt4
                         rn.textColor = selected ? t.txt : t.txt2
