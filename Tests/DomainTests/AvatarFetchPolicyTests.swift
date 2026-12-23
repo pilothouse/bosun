@@ -34,6 +34,20 @@ final class AvatarFetchPolicyTests: XCTestCase {
         XCTAssertTrue(AvatarFetchPolicy.sized(url, pixels: 128).absoluteString.contains("s=128"))
     }
 
+    func testTheSizeIsAppendedToTheQueryAsItIs() throws {
+        let url = try XCTUnwrap(URL(string: "https://avatars.githubusercontent.com/u/9919?v=4"))
+        XCTAssertEqual(AvatarFetchPolicy.sized(url, pixels: 128).absoluteString,
+                       "https://avatars.githubusercontent.com/u/9919?v=4&s=128")
+    }
+
+    /// Decoding and re-encoding the query would turn `%2B` into `+`, which a server reads as a space,
+    /// breaking a signed or tokenised URL.
+    func testAnEncodedQueryKeepsItsEncoding() throws {
+        let url = try XCTUnwrap(URL(string: "https://avatars.githubusercontent.com/u/1?token=a%2Bb%3D&s=460&v=4"))
+        XCTAssertEqual(AvatarFetchPolicy.sized(url, pixels: 128).absoluteString,
+                       "https://avatars.githubusercontent.com/u/1?token=a%2Bb%3D&v=4&s=128")
+    }
+
     func testAnImageOnAnotherHostIsLeftAlone() throws {
         let url = try XCTUnwrap(URL(string: "https://example.com/avatars/u/3?v=4"))
         XCTAssertEqual(AvatarFetchPolicy.sized(url, pixels: 128), url)

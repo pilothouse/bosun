@@ -8,13 +8,17 @@ public enum AvatarFetchPolicy {
     /// How long a failed avatar keeps its placeholder before the next draw asks again.
     public static let failureRetryDelay: TimeInterval = 300
 
-    /// `url` asking GitHub's avatar host for a `pixels`-wide image; any other URL as it is.
+    /// `url` asking GitHub's avatar host for a `pixels`-wide image; any other URL as it is. The query
+    /// is edited as the raw string — any `s=` pair dropped, `s=<pixels>` appended — because decoding
+    /// and re-encoding it would turn a `%2B` into a `+`, which a server reads as a space.
     public static func sized(_ url: URL, pixels: Int) -> URL {
         guard let host = url.host?.lowercased(), host.hasPrefix("avatars"), host.hasSuffix(".githubusercontent.com"),
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
-        var query = (components.queryItems ?? []).filter { $0.name != "s" }
-        query.append(URLQueryItem(name: "s", value: String(pixels)))
-        components.queryItems = query
+        let kept = (components.percentEncodedQuery ?? "")
+            .split(separator: "&")
+            .filter { $0 != "s" && !$0.hasPrefix("s=") }
+            .map(String.init)
+        components.percentEncodedQuery = (kept + ["s=\(pixels)"]).joined(separator: "&")
         return components.url ?? url
     }
 
