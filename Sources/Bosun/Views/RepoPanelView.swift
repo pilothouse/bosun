@@ -861,8 +861,9 @@ final class RepoPanelView: FlippedView {
         leftLine?.frame.size.height = bounds.height
         listScroll.frame = NSRect(x: 0, y: builtListTop, width: bounds.width,
                                   height: bounds.height - builtListTop - z(8))
-        // The list content is unchanged, so this only re-stretches `listDoc` to the new viewport.
-        reconcileListDoc(into: listScroll, width: bounds.width, t: store.theme)
+        // The list content is unchanged, so this only re-stretches `listDoc` to the new viewport — unless
+        // the selection moved in the same pass: then it restyles the rows for it and scrolls it into view.
+        focusSelectedItem(at: reconcileListDoc(into: listScroll, width: bounds.width, t: store.theme))
         if orgsHandle.superview != nil { layoutOrgsHandle(seamY: orgsH, width: bounds.width, t: store.theme) }
         placedFor = (bounds.height, store.orgsListHeight)
     }
@@ -904,7 +905,6 @@ final class RepoPanelView: FlippedView {
         }
 
         let selectedRect = reconcileListDoc(into: listScroll, width: w, t: t)
-        listSelection = store.selectedItemId
 
         // Restore the user's place. A different list starts at the top; a same-list refresh re-pins the
         // captured anchor (clamped to the new content) so what the user was viewing stays put.
@@ -926,7 +926,8 @@ final class RepoPanelView: FlippedView {
 
     /// Only the selected item changed (↑/↓, a click): nothing else the panel shows did, so rebuild just
     /// the row that lost the selection and the one that gained it, in place (#159) — not the chrome,
-    /// and not a pass over every row. The next full reconcile finds both rows' signatures current.
+    /// and not a pass over every row. Both rows' signatures and `listSelection` stay current, so the
+    /// list's no-change fast path still holds for the next geometry-only pass (an orgs splitter drag).
     private func restyleListSelection() {
         let started = ProcessInfo.processInfo.systemUptime
         defer { Log.ui.debug("repo panel selection: \(Self.millis(since: started), privacy: .public) ms") }
@@ -1057,7 +1058,7 @@ final class RepoPanelView: FlippedView {
         if listDoc.superview == nil { scroll.documentView = listDoc }
         let viewportH = scroll.frame.height
         let sig = listSignature(width: w, t: t)
-        if sig == lastListSig {
+        if sig == lastListSig, store.selectedItemId == listSelection {
             // Nothing the list renders changed — only (maybe) the viewport height. Keep rows put.
             listDoc.frame.size = NSSize(width: w, height: max(lastListContentH, viewportH))
             return nil
@@ -1131,6 +1132,7 @@ final class RepoPanelView: FlippedView {
         }
 
         lastListSig = sig
+        listSelection = store.selectedItemId    // every row is now styled for this selection
         lastListContentH = ly
         listDoc.frame.size = NSSize(width: w, height: max(ly, viewportH))
         Log.ui.debug("list reconcile: built \(built, privacy: .public), reused \(reused, privacy: .public)")
@@ -1216,7 +1218,8 @@ final class RepoPanelView: FlippedView {
         h.combine(store.isOrgScope)
         for k in store.selectedOrgRepoKeys { h.combine(k) }
         for id in store.collapsedItems.sorted() { h.combine(id) }
-        h.combine(store.selectedItemId)          // the selected card is styled differently
+        // Not the selection: the fast path also checks `listSelection`, which `restyleListSelection`
+        // keeps current when it restyles the two rows in place, so a selection doesn't void the signature.
         h.combine(store.listTruncated); h.combine(store.isLoadingItems)
         h.combine(searchQuery)
         for it in store.listItems {
