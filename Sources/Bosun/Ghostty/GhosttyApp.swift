@@ -14,6 +14,13 @@ final class GhosttyApp {
     /// At most one wakeup tick waits on the main queue (#157). `wakeup_cb` runs on any thread.
     private let wakeups = OSAllocatedUnfairLock(initialState: TickCoalescer())
 
+    /// Brackets every config build (#158): each re-reads the user's ghostty files and writes a temp
+    /// file. `log stream --signpost` or Instruments counts them.
+    private static let signposter = OSSignposter(logger: Log.ghostty)
+
+    /// Colored panes' tinted configs by override text, built on first use (`surfaceConfig`, #158).
+    private var surfaceConfigs: [String: ghostty_config_t] = [:]
+
     /// Whether the terminal subsystem came up, and if not, where it failed. Read by the App layer
     /// to render an error state instead of a dead surface (issue #16).
     private(set) var availability: TerminalAvailability = .ready
@@ -37,7 +44,7 @@ final class GhosttyApp {
 
         // Build the initial config from the default theme's terminal palette. The persisted theme
         // (which may differ) is applied live once it loads, via `applyPalette` (issue #9).
-        guard let cfg = makeConfig(Theme.named("operator").terminalPalette) else {
+        guard let cfg = makeConfig(overrideText(Theme.named("operator").terminalPalette)) else {
             Log.ghostty.error("ghostty_config_new failed")
             availability = .unavailable(.configuration)
             return
@@ -174,13 +181,10 @@ final class GhosttyApp {
         ghostty_app_set_focus(app, NSApp.isActive)
     }
 
-    /// Build a finalized ghostty config: load the user's default files, then override the terminal
-    /// palette (from the active theme) and font so ours win. libghostty parses config from text, so
-    /// the override is written to a temp file and loaded. Returns nil only if libghostty can't
-    /// allocate a config.
-    private func makeConfig(_ palette: TerminalPalette) -> ghostty_config_t? {
-        guard let cfg = ghostty_config_new() else { return nil }
-        ghostty_config_load_default_files(cfg)
+    /// The override text a config for `palette` loads over the user's default files: the terminal
+    /// palette (from the active theme), the font and the user's options. It determines the whole
+    /// config, so it also keys the tinted-config cache (#158).
+    private func overrideText(_ palette: TerminalPalette) -> String {
         // The user's terminal options (#67), mirrored into the `terminalConfig` global by `Store`.
         // Loaded after the defaults so the theme palette and these win, before finalize. The font
         // size is the user's base size × the current UI zoom, so the terminal scales in lockstep
@@ -203,10 +207,20 @@ final class GhosttyApp {
         // ghostty closed the surface itself when ssh ended: the tab vanished instead of showing the exit
         // or reconnecting. The SHOW_CHILD_EXITED handler in this file decides the outcome for every
         // surface (a local shell's pane is closed there explicitly), so waiting is always right.
-        let text = overrides + "\nwait-after-command = true\n"
+        return overrides + "\nwait-after-command = true\n"
+    }
+
+    /// Build a finalized ghostty config: load the user's default files, then `overrides` so ours win.
+    /// libghostty parses config from text, so the override is written to a temp file and loaded.
+    /// Returns nil only if libghostty can't allocate a config.
+    private func makeConfig(_ overrides: String) -> ghostty_config_t? {
+        let signpost = Self.signposter.beginInterval("makeConfig")
+        defer { Self.signposter.endInterval("makeConfig", signpost) }
+        guard let cfg = ghostty_config_new() else { return nil }
+        ghostty_config_load_default_files(cfg)
         let confURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("bosun-workbench.ghostty.conf")
-        if (try? text.write(to: confURL, atomically: true, encoding: .utf8)) != nil {
+        if (try? overrides.write(to: confURL, atomically: true, encoding: .utf8)) != nil {
             confURL.path.withCString { ghostty_config_load_file(cfg, $0) }
         }
         ghostty_config_finalize(cfg)
@@ -216,29 +230,32 @@ final class GhosttyApp {
     /// Rebuild the config for a new terminal palette and push it to the running app, returning the
     /// finalized config so the dock can update its live surfaces too. The previous config is freed
     /// once the app has adopted the new one — libghostty copies what it needs (the same assumption
-    /// `start()` relies on when the override text goes out of scope). No-op (nil) when the terminal
-    /// never came up.
+    /// `start()` relies on when the override text goes out of scope). The cached tinted configs go
+    /// too: they were built for the old theme, zoom or options, and the next ones re-read the user's
+    /// ghostty files like this one does. No-op (nil) when the terminal never came up.
     func applyPalette(_ palette: TerminalPalette) -> ghostty_config_t? {
-        guard let app, let cfg = makeConfig(palette) else { return nil }
+        guard let app, let cfg = makeConfig(overrideText(palette)) else { return nil }
         ghostty_app_update_config(app, cfg)
         if let old = config { ghostty_config_free(old) }
         config = cfg
+        surfaceConfigs.values.forEach { ghostty_config_free($0) }
+        surfaceConfigs.removeAll()
         return cfg
     }
 
     /// A finalized config for one surface's own palette — a colored connection's tinted terminal
     /// background (#102) — that the app does **not** adopt. The caller pushes it with
-    /// `GhosttySurfaceView.updateConfig` and then releases it with `freeConfig`: libghostty derives its
-    /// own copies when a surface takes a config, so it can be freed right after the push. Nil when the
-    /// terminal never came up.
-    func makeSurfaceConfig(_ palette: TerminalPalette) -> ghostty_config_t? {
+    /// `GhosttySurfaceView.updateConfig`; libghostty derives its own copies when a surface takes a
+    /// config. Built once per override text and cached until `applyPalette` (#158): restoring or
+    /// reconnecting ten panes of one color builds one config, not ten. Owned by this object; never
+    /// free it. Nil when the terminal never came up.
+    func surfaceConfig(_ palette: TerminalPalette) -> ghostty_config_t? {
         guard app != nil else { return nil }
-        return makeConfig(palette)
-    }
-
-    /// Release a config built by `makeSurfaceConfig` once it has been pushed.
-    func freeConfig(_ cfg: ghostty_config_t) {
-        ghostty_config_free(cfg)
+        let overrides = overrideText(palette)
+        if let cached = surfaceConfigs[overrides] { return cached }
+        guard let cfg = makeConfig(overrides) else { return nil }
+        surfaceConfigs[overrides] = cfg
+        return cfg
     }
 
     /// The config the app (and every untinted surface) currently runs on — what a surface returns to

@@ -73,14 +73,20 @@ final class TerminalSession {
     /// What the pane's Claude Code session is doing, as `AgentActivityMonitor` last read it (#137).
     /// Ephemeral, not persisted; kept across a reconnect.
     var agentActivity: AgentActivity = .none
+    /// A restored local pane that hasn't been shown yet (#158): `view` is an empty stand-in, with no
+    /// surface or shell behind it. The dock swaps in a live session under the same id when its tab is
+    /// first shown, or when Mission Control borrows the panes.
+    let isDormant: Bool
 
-    init(id: UUID = UUID(), view: NSView, title: String, dot: NSColor, origin: TabOrigin, lockTitle: Bool = false) {
+    init(id: UUID = UUID(), view: NSView, title: String, dot: NSColor, origin: TabOrigin, lockTitle: Bool = false,
+         isDormant: Bool = false) {
         self.id = id
         self.view = view
         self.title = title
         self.dot = dot
         self.origin = origin
         self.lockTitle = lockTitle
+        self.isDormant = isDormant
     }
 
     var surfaceView: GhosttySurfaceView? { view as? GhosttySurfaceView }
@@ -213,6 +219,8 @@ final class TerminalContainerView: FlippedView {
         didSet {
             guard oldValue != lendingSurfaces else { return }
             if !lendingSurfaces { for session in views.values { session.view.alphaValue = 1 } }
+            // Every pane becomes a tile, so every restored pane still waiting starts now (#158).
+            if lendingSurfaces { tabs.ids.forEach(startDormantPanes(inTab:)) }
             needsLayout = true
         }
     }
@@ -336,14 +344,14 @@ final class TerminalContainerView: FlippedView {
     }
 
     /// Push each colored pane's tinted config to its surface (#102): one config per distinct color,
-    /// built from the current theme (and the current zoom/terminal options, like the app config), then
-    /// freed — the surface keeps its own copy. Uncolored panes are skipped; they run on the app config.
+    /// for the current theme (and the current zoom/terminal options, like the app config). `GhosttyApp`
+    /// builds each once and keeps it until the theme, zoom or options change (#158); the surface keeps
+    /// its own copy. Uncolored panes are skipped; they run on the app config.
     private func pushTintedConfigs(to sessions: [TerminalSession]) {
         let colored = sessions.compactMap { session in session.tint.map { (color: $0, session: session) } }
         for (color, group) in Dictionary(grouping: colored, by: \.color) {
-            guard let cfg = ghostty.makeSurfaceConfig(store.theme.connectionTerminalPalette(color)) else { continue }
+            guard let cfg = ghostty.surfaceConfig(store.theme.connectionTerminalPalette(color)) else { continue }
             for entry in group { entry.session.surfaceView?.updateConfig(cfg) }
-            ghostty.freeConfig(cfg)
         }
     }
 
@@ -624,12 +632,13 @@ final class TerminalContainerView: FlippedView {
 
     // MARK: Session plumbing
 
-    private func makeLocalSession() -> TerminalSession {
+    /// A live local shell. `id` is the pane's id: new for a new pane, the existing one when a dormant
+    /// restored pane starts (#158).
+    private func makeLocalSession(id: UUID = UUID()) -> TerminalSession {
         guard let app = ghostty.app else {
-            return TerminalSession(view: TerminalUnavailableView(stage: .application),
+            return TerminalSession(id: id, view: TerminalUnavailableView(stage: .application),
                                    title: "terminal", dot: Status.red, origin: .local)
         }
-        let id = UUID()
         var env = BusyShellIntegration.envVars(enabled: store.terminalBusySpinner, isLocalShell: true)
         if store.claudeActivity { env.append(Self.paneTag(id)) }   // #137
         let surface = GhosttySurfaceView(app: app, env: env)
@@ -637,6 +646,26 @@ final class TerminalContainerView: FlippedView {
                            surface: surface)
         session.agentTapTarget = store.claudeActivity ? .local : nil
         return session
+    }
+
+    /// A restored local pane that waits for its first showing (#158, `TerminalRestorePolicy`): its tab,
+    /// title and place in the saved layout, with no surface or shell yet. Saved again like any pane.
+    private func makeDormantLocalSession() -> TerminalSession {
+        TerminalSession(view: NSView(), title: "zsh", dot: Status.green, origin: .local, isDormant: true)
+    }
+
+    /// Start the dormant panes of `tabId` (#158): each gets a live local shell under its own pane id,
+    /// keeping its title and title lock. Runs when the tab is shown in the dock (`layout`, `focusPane`)
+    /// and, for every tab, when Mission Control borrows the panes. A no-op once every pane runs.
+    private func startDormantPanes(inTab tabId: UUID) {
+        for paneId in trees[tabId]?.leafIDs ?? [] {
+            guard let dormant = views[paneId], dormant.isDormant else { continue }
+            let live = makeLocalSession(id: paneId)
+            live.title = dormant.title
+            live.lockTitle = dormant.lockTitle
+            dormant.view.removeFromSuperview()
+            views[paneId] = live
+        }
     }
 
     /// Hook a surface's lifecycle/native-action callbacks back to this dock, keyed by session id.
@@ -1036,7 +1065,8 @@ final class TerminalContainerView: FlippedView {
     }
 
     /// Reopen the saved tabs at launch (called once connections are loaded). Local shells are
-    /// re-seeded; connection tabs are re-resolved by id and reconnected (re-running their SSH /
+    /// re-seeded — in the classic layout only once their tab is first shown, until then they're
+    /// dormant panes (#158); connection tabs are re-resolved by id and reconnected (re-running their SSH /
     /// folder command). Each tab's saved name is restored — a renamed local tab also restores its
     /// title lock so the shell can't overwrite it (#30); connection tabs stay locked (#29). The tab
     /// that was active is re-selected by its saved id, so a dropped earlier tab doesn't shift it. A
@@ -1069,8 +1099,10 @@ final class TerminalContainerView: FlippedView {
             // pruned by `compacted`, collapsing its sibling up (#68).
             let liveTree = stateTree.mapLeaves { state -> UUID? in
                 let session: TerminalSession?
+                // A local shell in the classic layout waits until its tab is shown (#158).
+                let waits = TerminalRestorePolicy.defersSurface(kind: state.kind, missionControl: lendingSurfaces)
                 switch state.kind {
-                case .local: session = makeLocalSession()
+                case .local: session = waits ? makeDormantLocalSession() : makeLocalSession()
                 case .connection(let id): session = connById[id].flatMap { makeConnectionSession($0, route: routes[$0.id]) }
                 }
                 guard let session else { return nil }   // connection was deleted
@@ -1286,6 +1318,8 @@ final class TerminalContainerView: FlippedView {
     /// the tab's activity badge (#74). Used for both the active-tab focus paths and the split / focus-
     /// move actions (#68).
     private func focusPane(_ paneId: UUID) {
+        // A restored pane shown for the first time starts here, before it can take focus (#158).
+        if let tabId = paneToTab[paneId] { startDormantPanes(inTab: tabId) }
         guard let view = views[paneId]?.surfaceView else { return }
         if let tabId = paneToTab[paneId] { focusedPane[tabId] = paneId }
         // On the open-tab (#75), split, and restore paths the surface is attached to the window only
@@ -1321,6 +1355,9 @@ final class TerminalContainerView: FlippedView {
         let t = store.theme
         let w = bounds.width, h = bounds.height
         layer?.backgroundColor = t.termBg.cgColor
+        // The active tab is on screen: any of its restored panes still waiting start (#158). Every
+        // path that changes the active tab also focuses it, which already did; this is the backstop.
+        if let active = tabs.activeID { startDormantPanes(inTab: active) }
 
         // Keep every pane surface, the pooled divider grips + focus ring, and the tab strip, which
         // `layoutTabBar` replaces itself when it must rebuild. The detail↔terminal resize grip lives on
