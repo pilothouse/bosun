@@ -12,7 +12,8 @@ extension AgentTap {
     cap=\(chunkCap)
     # A poll runs no rc files, so tmux from Homebrew or /usr/local may be off PATH.
     PATH="$PATH:/usr/local/bin:/opt/homebrew/bin"
-    tagged=""; listed=""
+    # Read once per run, on the first search that needs them (#156): a run's cost doesn't grow with its panes.
+    tagged=""; listed=""; clients=""; clients_listed=""; ptable=""
     # Every tagged process on macOS as `<pid> <pane id>` words, from one `ps -E` for all panes of the run.
     # Only tags in the UUID alphabet: the list is word-split unquoted below.
     list_tagged() {
@@ -75,11 +76,11 @@ extension AgentTap {
       d=$(config_dir_of "$1")
       if [ -n "$d" ] && [ -f "$d/sessions/$1.json" ]; then best="$d/sessions/$1.json"; fi
     }
-    # The given pids and every process below them.
+    # The given pids and every process below them, from the process table (`ptable`).
     tree_of() {
       roots=$(echo $1)
       [ -n "$roots" ] || return 0
-      ps -A -o pid= -o ppid= 2>/dev/null | awk -v roots="$roots" '
+      echo "$ptable" | awk -v roots="$roots" '
         BEGIN { n = split(roots, r, " "); for (i = 1; i <= n; i++) keep[r[i]] = 1 }
         { parent[$1] = $2 }
         END {
@@ -91,20 +92,27 @@ extension AgentTap {
           for (p in keep) print p
         }'
     }
-    # tmux (#144): a tab that attaches to tmux tags only the tmux client; Claude runs under the server, which
-    # is usually older than the tab. For each tmux server of this user whose client carries the tag: a
-    # `client` line, `active <pid>` for the pane the client shows, `pane <pid>` for every pane of its session.
-    tmux_view() {
+    # Every client of this user's tmux servers as `<client pid> <session id> <active pane pid> <socket>`.
+    list_clients() {
       command -v tmux >/dev/null 2>&1 || return 0
       for sock in "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"/*; do
         [ -e "$sock" ] || continue
         tmux -S "$sock" list-clients -F '#{client_pid} #{session_id} #{pane_pid}' 2>/dev/null |
-          while read -r cpid sess active; do
-            printf '%s\\n' $1 | grep -qx "$cpid" || continue
-            echo "client"
-            [ -n "$active" ] && echo "active $active"
-            tmux -S "$sock" list-panes -s -t "$sess" -F '#{pane_pid}' 2>/dev/null | sed 's/^/pane /'
-          done
+          while read -r cpid sess active; do echo "$cpid $sess $active $sock"; done
+      done
+    }
+    # tmux (#144): a tab that attaches to tmux tags only the tmux client; Claude runs under the server, which
+    # is usually older than the tab. For each client (`clients`) that is one of the given pids: a `client`
+    # line, `active <pid>` for the pane the client shows, `pane <pid>` for every pane of its session.
+    tmux_view() {
+      [ -n "$clients" ] || return 0
+      echo "$clients" | while read -r cpid sess active sock; do
+        mine=""
+        for p in $1; do [ "$p" = "$cpid" ] && mine=1; done
+        [ -n "$mine" ] || continue
+        echo "client"
+        [ -n "$active" ] && echo "active $active"
+        tmux -S "$sock" list-panes -s -t "$sess" -F '#{pane_pid}' 2>/dev/null | sed 's/^/pane /'
       done
     }
     while [ $# -ge 3 ]; do
@@ -119,8 +127,10 @@ extension AgentTap {
         how=pane
         if [ -z "$listed" ] && [ ! -r /proc/self/environ ]; then tagged=$(list_tagged); listed=1; fi
         tagged_pids
+        if [ -z "$clients_listed" ]; then clients=$(list_clients); clients_listed=1; fi
         view=$(tmux_view "$pids")
         if [ -n "$view" ]; then
+          [ -n "$ptable" ] || ptable=$(ps -A -o pid= -o ppid= 2>/dev/null)
           # The active pane's Claude, else any in the session; never the plain tag search: a server this tab's
           # client started copied the tag into its global environment, so other tabs' sessions carry it too.
           how=tmux

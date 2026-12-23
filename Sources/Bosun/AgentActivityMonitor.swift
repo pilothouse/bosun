@@ -12,7 +12,8 @@ import Foundation
 /// (`WindowPresence`), and catches up at once when it can. Polls run three times slower while another
 /// app is frontmost, and a tile off the page or filtered out is polled no faster than an idle one. A
 /// local pane's known Claude process is read in place (nothing launched); local panes that need a
-/// search from scratch share one script run, so one `ps` serves them all.
+/// search from scratch share script runs of up to eight, so one `ps` serves them all, and a pane whose
+/// last poll failed is searched alone.
 ///
 /// Only panes opened with the pane tag (`agentTapTarget` non-nil) are polled; an SSH pane is skipped
 /// while its control socket file is missing, so a poll never runs against a connection that isn't up.
@@ -97,6 +98,7 @@ final class AgentActivityMonitor {
         let live = Set(all.map(\.id))
         panes = panes.filter { live.contains($0.key) }
         var search: [PollAgentActivityUseCase.Pane] = []
+        var failed: Set<UUID> = []
         var searchDue = false
         for pane in all {
             guard let target = pane.agentTapTarget, !inFlight.contains(pane.id) else { continue }
@@ -110,6 +112,7 @@ final class AgentActivityMonitor {
                 } else if state.wantsSearch(at: now + AgentTapSchedule.searchSlack, tileShown: shown, appActive: appActive) {
                     // Due for a search, or soon will be: it joins this tick's search if there is one.
                     search.append(.init(id: pane.id, current: pane.agentActivity, claude: nil))
+                    if state.outcome == .failed { failed.insert(pane.id) }
                     searchDue = searchDue || state.wantsSearch(at: now, tileShown: shown, appActive: appActive)
                 }
             case let .ssh(controlPath):
@@ -121,7 +124,11 @@ final class AgentActivityMonitor {
                 run(target: target, pane: pane.id, current: pane.agentActivity, claude: state.knownClaude(at: now))
             }
         }
-        if searchDue { runSearch(search) }
+        guard searchDue else { return }
+        let byId = Dictionary(uniqueKeysWithValues: search.map { ($0.id, $0) })
+        for run in AgentTapSchedule.searchRuns(search.map(\.id), failed: failed) {
+            runSearch(run.compactMap { byId[$0] })
+        }
     }
 
     private func run(target: AgentTapTarget, pane: UUID, current: AgentActivity, claude: ClaudeProcess?) {
@@ -134,7 +141,7 @@ final class AgentActivityMonitor {
         }
     }
 
-    /// Search several local panes in one run.
+    /// Search several local panes in one run (`AgentTapSchedule.searchRuns` keeps runs small).
     private func runSearch(_ batch: [PollAgentActivityUseCase.Pane]) {
         batch.forEach { inFlight.insert($0.id) }
         let started = generation

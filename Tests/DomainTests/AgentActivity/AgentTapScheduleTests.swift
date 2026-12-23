@@ -113,4 +113,21 @@ final class AgentTapScheduleTests: XCTestCase {
         XCTAssertFalse(state.isDue(at: t0 + 2, tileShown: true, appActive: true))
         XCTAssertTrue(state.isDue(at: t0 + 3, tileShown: true, appActive: true))
     }
+
+    // MARK: Search runs
+
+    /// A run's work grows with its panes, and a run past its deadline fails them all: runs stay small.
+    func testPanesDueForASearchAreSplitIntoSmallRuns() {
+        let panes = (0..<20).map { _ in UUID() }
+        let runs = AgentTapSchedule.searchRuns(panes, failed: [])
+        XCTAssertEqual(runs.map(\.count), [8, 8, 4])
+        XCTAssertEqual(runs.flatMap { $0 }, panes)
+    }
+
+    /// A pane whose last poll failed (it may hang again) is searched alone, so it can't fail the others.
+    func testAPaneWhoseLastPollFailedIsSearchedAlone() {
+        let panes = (0..<4).map { _ in UUID() }
+        let runs = AgentTapSchedule.searchRuns(panes, failed: [panes[1], panes[3]])
+        XCTAssertEqual(runs, [[panes[0], panes[2]], [panes[1]], [panes[3]]])
+    }
 }

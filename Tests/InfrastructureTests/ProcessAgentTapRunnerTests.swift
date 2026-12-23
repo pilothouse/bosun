@@ -353,6 +353,41 @@ final class ProcessAgentTapRunnerTests: XCTestCase {
         XCTAssertEqual(result.first??.claude?.configDirectory, custom.path)
     }
 
+    /// Put a logging wrapper named `tool` first on the poll's PATH, in front of `real`.
+    private func logCalls(of tool: String, real: String) throws {
+        let wrapper = root.appendingPathComponent("bin/\(tool)")
+        try FileManager.default.createDirectory(at: wrapper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\necho \"$*\" >> '\(root.path)/\(tool).calls'\nexec '\(real)' \"$@\"\n".utf8).write(to: wrapper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+    }
+
+    private func calls(of tool: String, containing text: String) -> Int {
+        let log = (try? String(contentsOf: root.appendingPathComponent("\(tool).calls"), encoding: .utf8)) ?? ""
+        return log.split(separator: "\n").filter { $0.contains(text) }.count
+    }
+
+    /// A run's search cost doesn't grow with its panes (#156): tmux is asked for its clients, and the
+    /// process table is read, once per run however many panes it searches.
+    func testTmuxAndTheProcessTableAreReadOncePerRun() async throws {
+        let other = UUID()
+        let client = try startTmuxClient(tag: pane)
+        let otherClient = try startTmuxClient(tag: other)
+        let claude = try startStandIn().processIdentifier
+        let otherClaude = try startStandIn().processIdentifier
+        try register(claude, session: "sess-a")
+        try register(otherClaude, session: "sess-b")
+        try tmuxServer(clients: [(client, "$1", claude), (otherClient, "$2", otherClaude)],
+                       panes: ["$1": [claude], "$2": [otherClaude]])
+        let fakeTmux = root.appendingPathComponent("bin/tmux-answers")
+        try FileManager.default.moveItem(at: root.appendingPathComponent("bin/tmux"), to: fakeTmux)
+        try logCalls(of: "tmux", real: fakeTmux.path)
+        try logCalls(of: "ps", real: "/bin/ps")
+        let result = try await reports([query(pane), query(UUID()), query(other)])
+        XCTAssertEqual(result.map { $0?.poll.sessionId }, ["sess-a", nil, "sess-b"])
+        XCTAssertEqual(calls(of: "tmux", containing: "list-clients"), 1)
+        XCTAssertEqual(calls(of: "ps", containing: "ppid="), 1)
+    }
+
     /// Each block names its pane, so an answer can only land on the tile it belongs to.
     func testEachBlockNamesItsPane() async throws {
         let other = UUID()

@@ -27,6 +27,21 @@ public enum AgentTapSchedule {
     /// `ps` serves them all.
     public static let searchSlack: TimeInterval = 5
 
+    /// The most panes one search run takes: a run's work grows with its panes, and a run that reaches its
+    /// deadline fails every pane in it.
+    public static let maxPanesPerRun = 8
+
+    /// How panes due for a search are split into script runs: in order, at most `maxPanesPerRun` per run,
+    /// and a pane whose last poll failed in a run of its own, so a pane that keeps hanging (a stuck tmux
+    /// server, a dead mount) fails no other pane with it.
+    public static func searchRuns(_ panes: [UUID], failed: Set<UUID>) -> [[UUID]] {
+        let healthy = panes.filter { !failed.contains($0) }
+        let batches = stride(from: 0, to: healthy.count, by: maxPanesPerRun).map {
+            Array(healthy[$0..<min($0 + maxPanesPerRun, healthy.count)])
+        }
+        return batches + panes.filter(failed.contains).map { [$0] }
+    }
+
     public static func delay(after outcome: Outcome) -> TimeInterval {
         switch outcome {
         case .notConnected: return 3
