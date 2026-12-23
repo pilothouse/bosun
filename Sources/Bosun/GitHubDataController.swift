@@ -37,6 +37,8 @@ final class GitHubDataController {
     private var loadTask: Task<Void, Never>?
     private var itemsTask: Task<Void, Never>?
     private var detailTask: Task<Void, Never>?
+    /// The item whose detail `detailTask` is fetching, so a same-scope reload doesn't restart it.
+    private var detailInFlightId: String?
 
     /// The fingerprint refresh behind every item list fetch: downloads only new or changed items.
     private let syncItems: SyncGitHubItemsUseCase
@@ -667,6 +669,7 @@ final class GitHubDataController {
     /// Drop all live data on sign-out so the UI returns to an empty, signed-out shell.
     func clear() {
         loadTask?.cancel(); itemsTask?.cancel(); detailTask?.cancel()
+        detailInFlightId = nil
         currentRepo = nil
         currentOrg = nil
         editChoicesCache = [:]
@@ -699,7 +702,7 @@ final class GitHubDataController {
     /// only new or changed items are downloaded in full, or all of them when `refetchAll`.
     private func loadItems(owner: String, name: String, preserveTab: Bool = false, refetchAll: Bool = false) {
         itemsTask?.cancel()
-        detailTask?.cancel()
+        cancelDetailUnlessReloading(preserveTab)
         store.dataError = nil
         let repoKey = "\(owner)/\(name)"
         let scope = "repo:\(repoKey)"
@@ -771,7 +774,7 @@ final class GitHubDataController {
     /// (`OrgItemScope`). The spinner shows only when nothing is cached for the whole org.
     private func loadOrgItems(orgId: String, preserveTab: Bool = false, refetchAll: Bool = false) {
         itemsTask?.cancel()
-        detailTask?.cancel()
+        cancelDetailUnlessReloading(preserveTab)
         store.dataError = nil
         // The "All organizations" sentinel unions every visible org's repos; a real org resolves to
         // its own. Everything downstream (the `OrgItemScope` filter, the batched fetch across owners,
@@ -868,6 +871,14 @@ final class GitHubDataController {
             if !delta.changedIDs.contains(item.id), let row = shownByID[Item.rowID(for: item)] { return row }
             return Item(domain: item)
         }
+    }
+
+    /// A scope change abandons the open item's detail fetch; a same-scope reload (`preserveTab`) keeps
+    /// it running — the item is still listed, and reconcile would only fetch it again.
+    private func cancelDetailUnlessReloading(_ preserveTab: Bool) {
+        guard !preserveTab else { return }
+        detailTask?.cancel()
+        detailInFlightId = nil
     }
 
     /// Fetch the org's PRs and issues, preferring the batched fingerprint refresh across all repos
@@ -1011,11 +1022,11 @@ final class GitHubDataController {
             store.tab = reveal == .prs ? .prs : .issues
         }
         if let item = store.listItems.first(where: { $0.id == store.selectedItemId }) {
-            // The open item is still here. Don't blank + refetch its detail if it's already loaded —
-            // a refresh that keeps the same selection should leave the detail pane static (no flash),
-            // mirroring `selectItem`'s reselection skip (`DetailReselectionPolicy`).
+            // The open item is still here. Don't blank + refetch its detail if it's already loaded or
+            // still loading — a refresh that keeps the same selection should leave the detail pane
+            // static (no flash), mirroring `selectItem`'s reselection skip (`DetailReselectionPolicy`).
             if DetailReselectionPolicy.shouldFetchDetail(
-                loadedDetailId: store.selectedItemDetail?.id, target: item.id) {
+                loadedDetailId: store.selectedItemDetail?.id ?? detailInFlightId, target: item.id) {
                 store.selectedItemDetail = nil
                 loadDetail(for: item)
             }
@@ -1039,9 +1050,12 @@ final class GitHubDataController {
         guard let repo = item.ownerRepo else { return }
         let (owner, name, number, itemId) = (repo.owner, repo.name, item.number, item.id)
         detailTask?.cancel()
+        detailInFlightId = itemId
         store.isLoadingDetail = true
         detailTask = Task { @MainActor in
             @MainActor func isCurrent() -> Bool { store.selectedItemId == itemId }
+            // A cancelled fetch leaves the marker to whoever cancelled it (a newer fetch set its own).
+            defer { if !Task.isCancelled { detailInFlightId = nil } }
             do {
                 let detail = try await api.itemDetail(owner: owner, repo: name, number: number)
                 // Drop a stale detail if the selection moved on while this was in flight.
