@@ -65,13 +65,13 @@ final class Store {
     var githubAutoRefreshIntervalMinutes = 15 { didSet { if oldValue != githubAutoRefreshIntervalMinutes { changed() } } }
     /// The active item tab and the list grouping ("View"). Persisted, so they're restored on relaunch
     /// (the restored item's kind can still flip the tab — see `GitHubDataController.reconcileSelection`).
-    var tab: Tab = .prs { didSet { if oldValue != tab { changed() } } }
+    var tab: Tab = .prs { didSet { if oldValue != tab { listItemsMemo = nil; changed() } } }
     var groupBy: GroupBy = .none { didSet { if oldValue != groupBy { changed() } } }
     /// How the issue/PR list is sorted (field + direction). Global and persisted (the `groupBy`
     /// precedent), so a change re-sorts the list instantly and survives relaunch. Default is
     /// date-descending — newest first. Applied in `listItems` via the pure `ItemSorting` rule.
-    var sortField: ItemSortField = .default { didSet { if oldValue != sortField { changed() } } }
-    var sortAscending = false { didSet { if oldValue != sortAscending { changed() } } }
+    var sortField: ItemSortField = .default { didSet { if oldValue != sortField { listItemsMemo = nil; changed() } } }
+    var sortAscending = false { didSet { if oldValue != sortAscending { listItemsMemo = nil; changed() } } }
     /// How each org's repos are ordered in the panel (by name, or busiest-first by open issue+PR
     /// count). Global, persisted; a change re-sorts every org's repos instantly via `visibleOrgs`.
     var repoOrdering: RepoOrderingMode = .byName { didSet { if oldValue != repoOrdering { visibleOrgsMemo = nil; changed() } } }
@@ -83,8 +83,8 @@ final class Store {
     /// The lifecycle states the PR and issue lists are filtered to (and fetched for). Default
     /// open-only — the cheap fast path. Persisted; a change re-filters the list instantly and
     /// triggers a re-fetch in the matching scope (see `GitHubDataController.reloadCurrentItems`).
-    var prStates: Set<GitHubItemState> = [.open] { didSet { if oldValue != prStates { changed() } } }
-    var issueStates: Set<GitHubItemState> = [.open] { didSet { if oldValue != issueStates { changed() } } }
+    var prStates: Set<GitHubItemState> = [.open] { didSet { if oldValue != prStates { listItemsMemo = nil; changed() } } }
+    var issueStates: Set<GitHubItemState> = [.open] { didSet { if oldValue != issueStates { listItemsMemo = nil; changed() } } }
     var viewMenuOpen = false { didSet { if oldValue != viewMenuOpen { notify() } } }
     var statusMenuOpen = false { didSet { if oldValue != statusMenuOpen { notify() } } }
     /// Window-coordinate rects of an open dropdown's menu and its toggle buttons — the regions where
@@ -109,8 +109,8 @@ final class Store {
     /// Live GitHub data, fetched by `GitHubDataController` after sign-in and projected onto the
     /// presentation structs the views render. Empty until the first fetch lands (or after sign-out).
     var orgs: [Org] = [] { didSet { if oldValue != orgs { visibleOrgsMemo = nil; notify() } } }
-    var prs: [Item] = [] { didSet { if oldValue != prs { notify() } } }
-    var issues: [Item] = [] { didSet { if oldValue != issues { notify() } } }
+    var prs: [Item] = [] { didSet { if oldValue != prs { listItemsMemo = nil; notify() } } }
+    var issues: [Item] = [] { didSet { if oldValue != issues { listItemsMemo = nil; notify() } } }
     /// The currently-selected repo as `owner/name`, shown in the titlebar/header; nil before a
     /// repo is picked. Drives which `prs`/`issues` the panel lists. Persisted, so the selection is
     /// restored on relaunch (see `GitHubDataController.applyOrgGroups` and `RepoSelection`).
@@ -412,10 +412,39 @@ final class Store {
     /// seam: the flat list iterates this directly and the grouped tree feeds it as the row order
     /// (`GitHubItemTree` keeps roots/siblings in list order), so one sort reorders both views.
     var listItems: [Item] {
+        if let memo = listItemsMemo { return memo.items }
         let base = tab == .prs ? visiblePRs : visibleIssues
-        return ItemSorting.sort(base, by: sortField, ascending: sortAscending,
-                                date: \.createdAt, number: \.number, title: \.title)
+        let items = ItemSorting.sort(base, by: sortField, ascending: sortAscending,
+                                     date: \.createdAt, number: \.number, title: \.title)
+        listItemsMemo = ListItemsMemo(items: items)
+        return items
     }
+
+    /// `listItems` narrowed by the panel's live search `query` (an empty query is the whole list), via
+    /// the pure `GitHubItemSearch` rule. The query stays the panel's own state; only the work is kept here.
+    func listItems(matching query: String) -> [Item] {
+        let prepared = GitHubItemSearch.Query(query)
+        let items = listItems
+        guard !prepared.isEmpty, let memo = listItemsMemo else { return items }
+        if let last = memo.lastSearch, last.query == query { return last.items }
+        let haystacks = memo.haystacks ?? items.map {
+            GitHubItemSearch.Haystack(title: $0.title, number: $0.number, labels: $0.labels)
+        }
+        let found = zip(items, haystacks).filter { prepared.matches($0.1) }.map(\.0)
+        listItemsMemo = ListItemsMemo(items: items, haystacks: haystacks, lastSearch: (query, found))
+        return found
+    }
+
+    /// `listItems`, sorted once per change of its inputs, plus what the search prepared over it (#159).
+    /// One repo panel pass read the list three to five times, re-filtering and re-sorting every item
+    /// each time, and a search keystroke re-prepared every item's fields. Cleared by the `didSet` of
+    /// `prs`, `issues`, `tab`, `prStates`, `issueStates`, `sortField` and `sortAscending`.
+    private struct ListItemsMemo {
+        let items: [Item]
+        var haystacks: [GitHubItemSearch.Haystack]?
+        var lastSearch: (query: String, items: [Item])?
+    }
+    private var listItemsMemo: ListItemsMemo?
 
     /// Whether the active tab's list bounded its closed/merged history, for the panel's footer note.
     var listTruncated: Bool { tab == .prs ? prsTruncated : issuesTruncated }
