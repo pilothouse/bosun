@@ -84,7 +84,6 @@ extension Item {
             statusLabel: status.label,
             statusColor: status.color,
             dotColor: status.color,
-            age: GitHubRelativeAge.compact(from: it.createdAt, now: Date()),
             author: it.author.login,
             labels: it.labels,
             labelColors: (it.labelColors ?? [:]).compactMapValues(NSColor.hex(string:)),
