@@ -11,6 +11,9 @@ final class GhosttyApp {
     private(set) var app: ghostty_app_t?
     private var config: ghostty_config_t?
 
+    /// At most one wakeup tick waits on the main queue (#157). `wakeup_cb` runs on any thread.
+    private let wakeups = OSAllocatedUnfairLock(initialState: TickCoalescer())
+
     /// Whether the terminal subsystem came up, and if not, where it failed. Read by the App layer
     /// to render an error state instead of a dead surface (issue #16).
     private(set) var availability: TerminalAvailability = .ready
@@ -48,7 +51,7 @@ final class GhosttyApp {
                 guard let userdata else { return }
                 let me = Unmanaged<GhosttyApp>.fromOpaque(userdata).takeUnretainedValue()
                 // wakeup may be called from any thread; coalesce a tick onto main.
-                DispatchQueue.main.async { me.tick() }
+                me.wakeUp()
             },
             action_cb: { _, target, action in
                 // Only surface-targeted actions are actionable here; resolve the owning view via
@@ -245,6 +248,18 @@ final class GhosttyApp {
     func tick() {
         guard let app else { return }
         ghostty_app_tick(app)
+    }
+
+    /// libghostty's wakeup, from any thread: queue a tick on main unless one is already waiting (#157).
+    private func wakeUp() {
+        guard wakeups.withLock({ $0.wake() }) else { return }
+        DispatchQueue.main.async { self.tickAfterWakeup() }
+    }
+
+    /// The queued tick. The gate re-opens before the drain, so a wakeup during it queues the next tick.
+    private func tickAfterWakeup() {
+        wakeups.withLock { $0.willTick() }
+        tick()
     }
 
     func setFocus(_ focused: Bool) {

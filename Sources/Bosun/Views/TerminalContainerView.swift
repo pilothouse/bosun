@@ -41,8 +41,8 @@ final class TerminalSession {
     /// Last-resort backstop (#94): force-clears `busy` if a tab latches a progress report then goes
     /// silent without a REMOVE / command-finish (e.g. an `ssh` tool that dies mid-report, where our
     /// shell hook isn't installed). Re-armed on every signal, so an actively-reporting tab never
-    /// fires it; cancelled when the tab goes idle.
-    var busyTimeout: DispatchWorkItem?
+    /// fires it; disarmed when the tab goes idle. Made on the first busy signal; one per pane (#157).
+    var busyBackstop: BusyBackstop?
     /// Ephemeral "finished while you looked elsewhere" flag (#103): set when visible work stops on a
     /// pane that isn't focused (`TerminalDonePolicy`), cleared when the pane gets focus or starts work
     /// again. Mission Control shows it only while "Highlight activity" is on. Not persisted.
@@ -842,18 +842,18 @@ final class TerminalContainerView: FlippedView {
         }
     }
 
-    /// Re-arm (or, when idle, cancel) the stuck-indicator backstop for a session. Called on every
+    /// Re-arm (or, when idle, disarm) the stuck-indicator backstop for a session. Called on every
     /// signal — including identical re-pings — so an actively-reporting tab keeps pushing its
     /// deadline out and never trips it; only a tab that goes silent while still busy is force-cleared.
+    /// Moves the deadline of the pane's one timer rather than queueing a block per signal (#157).
     private func rearmBusyTimeout(_ session: TerminalSession, id: UUID, state: TerminalBusyState) {
-        session.busyTimeout?.cancel(); session.busyTimeout = nil
-        guard state != .idle else { return }
-        let work = DispatchWorkItem { [weak self] in
+        guard state != .idle else { session.busyBackstop?.disarm(); return }
+        let backstop = session.busyBackstop ?? BusyBackstop { [weak self] in
             guard let self, let s = self.views[id], s.busy != .idle else { return }
             self.activityChanged(id: id, signal: .progress(.remove), timedOut: true)   // force-clear via the idle path
         }
-        session.busyTimeout = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.busyBackstop, execute: work)
+        session.busyBackstop = backstop
+        backstop.arm(after: Self.busyBackstop, leeway: .seconds(30))
     }
 
     /// Insert a prepared session as a brand-new single-pane tab (no relayout, no persist); used to
@@ -897,7 +897,7 @@ final class TerminalContainerView: FlippedView {
         guard let session = views[id], let surface = session.surfaceView else { return }
         surface.detachCallbacks()   // the dead surface stays visible; a key press there must not close the pane
         session.busyDebounce?.cancel()
-        session.busyTimeout?.cancel()
+        session.busyBackstop?.disarm()
         session.busy = .idle
         session.busyShown = false
         session.isDone = false
