@@ -257,8 +257,9 @@ public actor UbiquitousConnectionStore: ConnectionStore {
         // is touched only when the merge differs from it (#160): the local files and the rail when the
         // remote brought something in, iCloud when this device holds something the remote lacks — so a
         // newer local edit still reaches the other devices. Decoded values are compared, not bytes, so
-        // another build's encoding of the same snapshot isn't news, and fields a newer build wrote that
-        // this one can't read aren't stripped by a pointless re-push.
+        // another build's encoding of the same snapshot isn't news. Fields a newer build wrote that
+        // this one can't read are still dropped whenever this device does push — it encodes the
+        // `Connection`s it decoded — as they were before #160.
         let localChanged = merged != localSnapshot
         let remoteChanged = merged != remote
 
