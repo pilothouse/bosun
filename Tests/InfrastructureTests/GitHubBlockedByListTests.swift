@@ -5,8 +5,9 @@ import Domain
 
 /// The "By blocked-by" grouping reads `GitHubItem.blockedBy`, which the issue list fetches carry
 /// (GraphQL `blockedBy`) instead of one REST `dependencies/blocked_by` call per item. These drive
-/// the single-repo and batched issue lists through a stubbed `URLSession`: blockers arrive with the
-/// page (one request), only same-repo numbers are kept, and a page without the field decodes to nil.
+/// the single-repo issue list and the refresh's by-id pass through a stubbed `URLSession`: blockers
+/// arrive with the page (one request), only same-repo numbers are kept, and a page without the field
+/// decodes to nil.
 final class GitHubBlockedByListTests: XCTestCase {
     override func tearDown() {
         StubURLProtocol.handler = nil
@@ -54,53 +55,57 @@ final class GitHubBlockedByListTests: XCTestCase {
         XCTAssertEqual(list.items.map(\.blockedBy), [nil, nil])
     }
 
-    // MARK: Batched org list
+    // MARK: By-id pass (refresh)
 
-    func testBatchedIssuesKeepEachReposOwnBlockers() async throws {
+    func testItemsByIDKeepEachNodesOwnRepoBlockers() async throws {
         let calls = RequestCounter()
         StubURLProtocol.handler = { request in
             calls.bump()
-            return (ok(request), Data(Self.batchBody.utf8))
+            return (ok(request), Data(Self.nodesBody.utf8))
         }
-        let result = try await makeClient().batchItems(owner: "acme-corp", repos: ["api-gateway", "billing"],
-                                                       kind: .issue, states: [.open])
+        let items = try await makeClient().itemsByID(["I_gw_482", "I_bill_7"])
 
         XCTAssertEqual(calls.count, 1)
-        XCTAssertEqual(result.map { $0.items.map(\.blockedBy) }, [[[440]], [[3]]],
-                       "each alias keeps the blockers in its own repo, not the sibling repo's")
+        XCTAssertEqual(items.map(\.blockedBy), [[440], [3]],
+                       "each node keeps the blockers in its own repo, not another repo's")
+        XCTAssertEqual(items.map(\.blockedByTotal), [2, 2], "the total counts every repo's blockers")
     }
 
-    private static let batchBody = """
-    {"data":{
-      "r0":{"issues":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
-        {"id":"I_gw_482","number":482,"title":"t","body":"","createdAt":"2026-06-20T08:00:00Z",
-         "state":"OPEN","author":null,"labels":{"nodes":[]},
-         "blockedBy":{"nodes":[
-           {"number":440,"repository":{"nameWithOwner":"acme-corp/api-gateway"}},
-           {"number":3,"repository":{"nameWithOwner":"acme-corp/billing"}}]}}]}},
-      "r1":{"issues":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
-        {"id":"I_bill_7","number":7,"title":"t","body":"","createdAt":"2026-06-18T12:00:00Z",
-         "state":"OPEN","author":null,"labels":{"nodes":[]},
-         "blockedBy":{"nodes":[
-           {"number":3,"repository":{"nameWithOwner":"acme-corp/billing"}},
-           {"number":440,"repository":{"nameWithOwner":"acme-corp/api-gateway"}}]}}]}}
-    }}
+    private static let nodesBody = """
+    {"data":{"nodes":[
+      {"__typename":"Issue","id":"I_gw_482","number":482,"title":"t","body":"",
+       "createdAt":"2026-06-20T08:00:00Z","updatedAt":"2026-06-21T08:00:00Z",
+       "state":"OPEN","author":null,"labels":{"nodes":[]},
+       "repository":{"nameWithOwner":"acme-corp/api-gateway"},
+       "issueDependenciesSummary":{"totalBlockedBy":2},
+       "blockedBy":{"nodes":[
+         {"number":440,"repository":{"nameWithOwner":"acme-corp/api-gateway"}},
+         {"number":3,"repository":{"nameWithOwner":"acme-corp/billing"}}]}},
+      {"__typename":"Issue","id":"I_bill_7","number":7,"title":"t","body":"",
+       "createdAt":"2026-06-18T12:00:00Z","updatedAt":"2026-06-19T12:00:00Z",
+       "state":"OPEN","author":null,"labels":{"nodes":[]},
+       "repository":{"nameWithOwner":"acme-corp/billing"},
+       "issueDependenciesSummary":{"totalBlockedBy":2},
+       "blockedBy":{"nodes":[
+         {"number":3,"repository":{"nameWithOwner":"acme-corp/billing"}},
+         {"number":440,"repository":{"nameWithOwner":"acme-corp/api-gateway"}}]}}
+    ]}}
     """
 
     // MARK: Query documents
 
     func testIssueQueriesSelectBlockers() {
         XCTAssertTrue(GitHubGraphQLQueries.issues.contains(GitHubGraphQLQueries.blockedByField))
-        XCTAssertTrue(GitHubGraphQLQueries.batchItems(repoCount: 2, kind: .issue)
-            .contains(GitHubGraphQLQueries.blockedByField))
+        XCTAssertTrue(GitHubGraphQLQueries.itemsByID.contains(GitHubGraphQLQueries.blockedByField))
         XCTAssertTrue(GitHubGraphQLQueries.blockedByField.contains("repository { nameWithOwner }"),
                       "the repo is what the same-repo filter reads")
     }
 
-    func testPullRequestQueriesDoNotSelectBlockers() {
+    func testPullRequestQueriesDoNotSelectBlockers() throws {
         // `PullRequest` has no `blockedBy`; selecting it would fail the whole query.
         XCTAssertFalse(GitHubGraphQLQueries.pullRequests.contains("blockedBy"))
-        XCTAssertFalse(GitHubGraphQLQueries.batchItems(repoCount: 2, kind: .pullRequest).contains("blockedBy"))
+        let pullFragment = try XCTUnwrap(GitHubGraphQLQueries.itemsByID.components(separatedBy: "... on PullRequest").last)
+        XCTAssertFalse(pullFragment.contains("blockedBy"))
     }
 
     // MARK: Helpers

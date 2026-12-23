@@ -436,13 +436,23 @@ actor FakeGitHubAPI: GitHubAPI {
         return hits.sorted { $0.number > $1.number }
     }
 
-    func batchItems(owner: String, repos: [String], kind: GitHubItemKind,
-                    states: Set<GitHubItemState>) async throws -> [GitHubRepoItems] {
+    /// Fixture items carry no `updatedAt`, so their fingerprints never match a cached copy and every
+    /// refresh reads them again through `itemsByID` — the offline writes above always show.
+    func itemFingerprints(repos: [(owner: String, name: String)], kind: GitHubItemKind,
+                          states: Set<GitHubItemState>) async throws -> [GitHubRepoFingerprints] {
         repos.map { repo in
-            let all = itemsByRepo[key(owner, repo)] ?? []
-            let filtered = all.filter { $0.kind == kind && matches($0, states) }
-            return GitHubRepoItems(repositoryNameWithOwner: key(owner, repo), items: filtered)
+            let all = itemsByRepo[key(repo.owner, repo.name)] ?? []
+            let prints = all.filter { $0.kind == kind && matches($0, states) }.map {
+                GitHubItemFingerprint(id: $0.id, updatedAt: $0.updatedAt ?? .distantPast,
+                                      parentNumber: $0.parentNumber, blockedByTotal: $0.blockedByTotal)
+            }
+            return GitHubRepoFingerprints(repositoryNameWithOwner: key(repo.owner, repo.name), fingerprints: prints)
         }
+    }
+
+    func itemsByID(_ ids: [String]) async throws -> [GitHubItem] {
+        let all = itemsByRepo.values.flatMap { $0 }
+        return ids.compactMap { id in all.first { $0.id == id } }
     }
 
     func itemDetail(owner: String, repo: String, number: Int) async throws -> GitHubItem {

@@ -33,8 +33,9 @@ final class EditItemUseCaseTests: XCTestCase {
         func viewerRepositories() throws -> [GitHubRepo] { throw Unused() }
         func items(owner: String, repo: String, kind: GitHubItemKind,
                    states: Set<GitHubItemState>) throws -> GitHubItemList { throw Unused() }
-        func batchItems(owner: String, repos: [String], kind: GitHubItemKind,
-                        states: Set<GitHubItemState>) throws -> [GitHubRepoItems] { throw Unused() }
+        func itemFingerprints(repos: [(owner: String, name: String)], kind: GitHubItemKind,
+                              states: Set<GitHubItemState>) throws -> [GitHubRepoFingerprints] { throw Unused() }
+        func itemsByID(_ ids: [String]) throws -> [GitHubItem] { throw Unused() }
         func itemDetail(owner: String, repo: String, number: Int) throws -> GitHubItem { throw Unused() }
         func issueDependencies(owner: String, repo: String, number: Int) throws -> [Int] { throw Unused() }
         func addComment(owner: String, repo: String, number: Int, body: String) throws -> GitHubComment { throw Unused() }

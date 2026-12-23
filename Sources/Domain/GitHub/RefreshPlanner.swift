@@ -32,7 +32,7 @@ public enum RefreshPlanner {
 
     /// The rate-limit budget a unit's refresh spends. Both are GraphQL: `orgList` pages the orgs
     /// and the viewer's repos (plus one REST `/user` call, too small to gate on), and `currentItems`
-    /// fetches the open scope's issues/PRs (`items` / `batchItems`).
+    /// fetches the open scope's issues/PRs (`itemFingerprints` / `itemsByID`).
     public static func budget(for unit: Unit) -> RateLimitResource {
         switch unit {
         case .orgList, .currentItems: return .graphql

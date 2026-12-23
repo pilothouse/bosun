@@ -122,20 +122,24 @@ public protocol GitHubAPI: Sendable {
     /// newest first, for the "close as duplicate" parent picker. Returns lead-field `GitHubItem`s
     /// (like `items`). Read-only with no business rule, so callers use it directly.
     func searchIssues(owner: String, repo: String, query: String) async throws -> [GitHubItem]
-    /// Open issues or PRs across many of `owner`'s `repos` in as few GraphQL round-trips as
-    /// possible: one request aliases a fixed batch of repos (the rate-limit win over one `items`
-    /// call per repo), paging only the repos whose first page overflowed. Returns one
-    /// `GitHubRepoItems` per repo that resolved — an inaccessible repo is omitted, leaving its
-    /// cache untouched — so it's the aggregate org view's primary fetch, with per-repo `items`
-    /// calls as the fallback. `states` restricts like `items`.
-    func batchItems(owner: String, repos: [String], kind: GitHubItemKind,
-                    states: Set<GitHubItemState>) async throws -> [GitHubRepoItems]
+    /// The cheap list pass of a refresh: each repo's issues or PRs in `states` as fingerprints (id,
+    /// `updatedAt`, and for issues the parent and blocker count), without bodies. Repos of any owners
+    /// share each aliased request, a few requests run at once, and a repo whose list overflows a page
+    /// continues from its cursor in a later request. `states` restricts and bounds history like
+    /// `items`. Returns one `GitHubRepoFingerprints` per repo that resolved, in the order asked — an
+    /// inaccessible repo is omitted, leaving its cache untouched.
+    func itemFingerprints(repos: [(owner: String, name: String)], kind: GitHubItemKind,
+                          states: Set<GitHubItemState>) async throws -> [GitHubRepoFingerprints]
+    /// Issues and PRs by GraphQL node id, with the same lead fields as `items` (no comments/checks).
+    /// The refresh's second pass: only the items `itemFingerprints` showed new or changed. Order
+    /// follows `ids`; an id that no longer resolves (deleted, or hidden from this token) is omitted.
+    func itemsByID(_ ids: [String]) async throws -> [GitHubItem]
     /// One item fully hydrated: body-derived tasks, comments, and (for PRs) check runs.
     func itemDetail(owner: String, repo: String, number: Int) async throws -> GitHubItem
     /// Numbers of same-repo issues that block this one — GitHub's native issue dependencies
     /// (REST `GET /repos/{owner}/{repo}/issues/{number}/dependencies/blocked_by`). One call per
     /// issue, so it suits a single item; list callers read `GitHubItem.blockedBy`, which the
-    /// `items`/`batchItems` fetches already carry. Cross-repo blockers and any when the feature is
+    /// `items`/`itemsByID` fetches already carry. Cross-repo blockers and any when the feature is
     /// unavailable are dropped, yielding an empty list.
     func issueDependencies(owner: String, repo: String, number: Int) async throws -> [Int]
     /// Post a comment on an issue/PR and return it as GitHub stored it. The first write on this
