@@ -463,7 +463,8 @@ final class ManageOrgsSheet: FlippedView {
         row.layer?.shadowOpacity = 0.35
         row.layer?.shadowRadius = z(8)
         row.layer?.shadowOffset = CGSize(width: 0, height: z(2))
-        row.layer?.shadowPath = CGPath(rect: row.bounds, transform: nil)
+        row.layer?.shadowPath = CGPath(roundedRect: row.bounds, cornerWidth: z(7), cornerHeight: z(7),
+                                       transform: nil)   // the row's own corner radius (`orgRow`)
         row.layer?.masksToBounds = false
         (row as? ClickRow)?.setBase(store.theme.card)
     }
