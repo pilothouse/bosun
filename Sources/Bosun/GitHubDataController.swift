@@ -29,8 +29,9 @@ final class GitHubDataController {
     private let manageReviewersUseCase: ManageReviewersUseCase
 
     /// The current repo's label palette and assignable users, cached per repo so re-opening a picker
-    /// doesn't refetch. Keyed by `owner/name`; cleared on a repo/item-scope change in
-    /// `loadItems`/`loadOrgItems`. Reads have no business rule, so they're
+    /// doesn't refetch. Keyed by `owner/name`; cleared when the user picks another scope
+    /// (`selectRepo`/`selectOrg`) and on sign-out, so it can't grow over a session and a label made
+    /// on GitHub shows after a scope change (#160). Reads have no business rule, so they're
     /// fetched straight through `api` (like `itemDetail`), not behind a use case.
     private var editChoicesCache: [String: ([LabelChoice], [Assignee])] = [:]
 
@@ -221,6 +222,7 @@ final class GitHubDataController {
         store.selectedOrgId = sel.orgId
         store.selectedRepoKey = sel.repoKey
         store.collapsedItems = []   // a collapsed number from the old repo would hide an unrelated item
+        editChoicesCache = [:]
         loadItems(owner: owner, name: name)
     }
 
@@ -235,6 +237,7 @@ final class GitHubDataController {
         store.selectedRepoKey = sel.repoKey
         store.expandedOrgs.insert(id)   // selecting an org expands its repo list in the panel
         store.collapsedItems = []       // section-collapse state is fresh for the new scope
+        editChoicesCache = [:]
         loadOrgItems(orgId: id)
     }
 
