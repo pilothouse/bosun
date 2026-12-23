@@ -24,6 +24,7 @@ final class DetailView: FlippedView {
     private var markdownViewsUsed: [MarkdownViewKey: [NSView]] = [:]
     private struct MarkdownViewKey: Hashable {
         let text: String
+        let fontName: String
         let fontSize: CGFloat
         let width: CGFloat
         let scale: CGFloat
@@ -49,6 +50,9 @@ final class DetailView: FlippedView {
     private var resizePacer = RepaintPacer(interval: ResizePacing.minimumInterval)
     /// How long the last rebuild took — what `ResizePacing` paces the next drag by.
     private var lastRebuildDuration: TimeInterval = 0
+    /// Counts width drags, so a pacing timer armed during one drag can't fire into the next drag's
+    /// fresh pacer (it would disarm that pacer's own timer and force an early rebuild).
+    private var resizeGeneration = 0
     /// The detail↔terminal divider is being dragged (set by `CenterColumnView`).
     private var splitDragging = false
     /// A rebuild was put off by the pacer; the end of the drag owes one.
@@ -283,8 +287,10 @@ final class DetailView: FlippedView {
         case .now:
             return true
         case .after(let delay):
+            let generation = resizeGeneration
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard let self, self.resizePacer.timerFired(seen: true) else { return }
+                guard let self, generation == self.resizeGeneration,
+                      self.resizePacer.timerFired(seen: true) else { return }
                 self.setNeedsRebuild()
             }
         case .wait:
@@ -309,6 +315,7 @@ final class DetailView: FlippedView {
 
     /// A width drag starts: pace its re-layouts by what the current content costs to lay out.
     private func paceResize() {
+        resizeGeneration += 1
         resizePacer = RepaintPacer(interval: ResizePacing.interval(lastLayoutDuration: lastRebuildDuration))
     }
 
@@ -322,8 +329,8 @@ final class DetailView: FlippedView {
     /// become selectable, link-aware text views; top-level fenced code blocks become padded, copyable
     /// boxes (`codeBlockView`). Most bodies are a single text block, so the common case is one view.
     private func markdownView(_ text: String, baseFont: NSFont, width: CGFloat) -> NSView {
-        let key = MarkdownViewKey(text: text, fontSize: baseFont.pointSize, width: width, scale: uiScale,
-                                  themeKey: store.theme.key)
+        let key = MarkdownViewKey(text: text, fontName: baseFont.fontName, fontSize: baseFont.pointSize,
+                                  width: width, scale: uiScale, themeKey: store.theme.key)
         if let reused = markdownViewCache[key]?.popLast() {
             markdownViewsUsed[key, default: []].append(reused)
             return reused
