@@ -39,6 +39,10 @@ final class GitHubDataController {
     private var detailTask: Task<Void, Never>?
     /// The item whose detail `detailTask` is fetching, so a same-scope reload doesn't restart it.
     private var detailInFlightId: String?
+    /// Tickets for overlapping item-list and detail loads: only the newest may write its result,
+    /// save it, or clear its task handle (`LoadGeneration`).
+    private var itemsLoads = LoadGeneration()
+    private var detailLoads = LoadGeneration()
 
     /// The fingerprint refresh behind every item list fetch: downloads only new or changed items.
     private let syncItems: SyncGitHubItemsUseCase
@@ -706,10 +710,17 @@ final class GitHubDataController {
         store.dataError = nil
         let repoKey = "\(owner)/\(name)"
         let scope = "repo:\(repoKey)"
+        let ticket = itemsLoads.start()
         itemsTask = Task { @MainActor in
-            // Only the task whose repo is still the current one owns the spinner and the store: a
-            // stale/cancelled response for a superseded repo must not stomp the newer fetch.
-            @MainActor func isCurrent() -> Bool { currentRepo?.owner == owner && currentRepo?.name == name }
+            // Only the newest load, for the repo still current, owns the spinner, the store and the
+            // cache: a superseded one — another repo's, or an older load of this repo (a Refresh
+            // overtaken by a background tick) — must not stomp the newer fetch.
+            @MainActor func isCurrent() -> Bool {
+                itemsLoads.isCurrent(ticket) && currentRepo?.owner == owner && currentRepo?.name == name
+            }
+            // The newest load clears the handle on every exit; an older one leaves it to the newer
+            // task, which `refresh()`/`backgroundRefresh` may be awaiting.
+            defer { if itemsLoads.isCurrent(ticket) { itemsTask = nil } }
 
             let cachedPRs = await cache.loadItems(repoKey: repoKey, kind: .pullRequest)
             let cachedIssues = await cache.loadItems(repoKey: repoKey, kind: .issue)
@@ -725,7 +736,7 @@ final class GitHubDataController {
                 shownScope = scope
                 reconcileSelectionForScope(establishing: !preserveTab)
             } else if !shown {
-                store.isLoadingItems = true
+                showNothingWhileLoading(scope)
             }
 
             do {
@@ -752,17 +763,23 @@ final class GitHubDataController {
                 store.issuesTruncated = issueResult.reachedHistoryCap
                 applyFetched(prDelta: prDelta, issueDelta: issueDelta, scope: scope,
                              populated: shown || hadCache, preserveTab: preserveTab)
-                if !prDelta.isUnchanged { await cache.saveItems(prDelta.merged, repoKey: repoKey, kind: .pullRequest) }
-                if !issueDelta.isUnchanged { await cache.saveItems(issueDelta.merged, repoKey: repoKey, kind: .issue) }
-                // A repo switch during the writes started a newer load that owns `itemsTask` now.
-                guard isCurrent() else { return }
+                // A load that started during a write owns the cache from then on: an older snapshot
+                // must not land after it.
+                if !prDelta.isUnchanged && isCurrent() {
+                    await cache.saveItems(prDelta.merged, repoKey: repoKey, kind: .pullRequest)
+                }
+                if !issueDelta.isUnchanged && isCurrent() {
+                    await cache.saveItems(issueDelta.merged, repoKey: repoKey, kind: .issue)
+                }
             } catch {
+                // A superseded load fails too (its cancelled requests surface as transport errors):
+                // only the current one may report.
+                guard isCurrent() else { return }
                 handleFetchError(error) { [weak self] in
                     self?.loadItems(owner: owner, name: name, preserveTab: preserveTab, refetchAll: refetchAll)
                 }
-                if isCurrent() { store.isLoadingItems = false }
+                store.isLoadingItems = false
             }
-            itemsTask = nil
         }
     }
 
@@ -792,12 +809,14 @@ final class GitHubDataController {
         let prStates = store.prStates
         let issueStates = store.issueStates
         let scope = "org:\(orgId)"
+        let ticket = itemsLoads.start()
         itemsTask = Task { @MainActor in
-            // Only the task whose org is still current owns the spinner and the store, mirroring the
-            // single-repo path: a stale aggregate for a superseded org must not stomp the newer one.
-            @MainActor func isCurrent() -> Bool { currentOrg == orgId }
+            // Only the newest load, for the org still current, owns the spinner, the store and the
+            // cache, mirroring the single-repo path.
+            @MainActor func isCurrent() -> Bool { itemsLoads.isCurrent(ticket) && currentOrg == orgId }
+            defer { if itemsLoads.isCurrent(ticket) { itemsTask = nil } }   // see `loadItems`
 
-            var cached = OrgItemsCache()
+            var cached = OrgItemsByRepo()
             for (owner, name) in repoKeys {
                 let key = "\(owner)/\(name)"
                 cached.prs[key] = await cache.loadItems(repoKey: key, kind: .pullRequest)
@@ -814,15 +833,18 @@ final class GitHubDataController {
                 shownScope = scope
                 reconcileSelectionForScope(establishing: !preserveTab)
             } else if !shown {
-                store.isLoadingItems = true
+                showNothingWhileLoading(scope)
             }
 
             do {
-                let (prs, issues) = try await fetchOrgItems(
+                let fetched = try await fetchOrgItems(
                     repoKeys: repoKeys, prStates: prStates, issueStates: issueStates,
                     cached: cached, refetchAll: refetchAll)
                 sessionValidated()
                 guard isCurrent() else { return }
+                // A repo the fetch couldn't reach keeps its cached copy, so one missing repo can't
+                // blank the view.
+                let fresh = cached.updated(with: fetched)
                 store.isLoadingItems = false
                 // The aggregate doesn't bound closed history (it's an open-work overview), so no cap.
                 store.prsTruncated = false
@@ -830,16 +852,48 @@ final class GitHubDataController {
                 // Delta against the pre-fetch cache (assembled in the same `repoKeys` order) so a
                 // no-op background refresh reassigns nothing and skips reconcile — the list stays
                 // static instead of rebuilding every tick, mirroring the single-repo path (#100).
-                applyFetched(prDelta: GitHubDelta.apply(incoming: prs, to: cachedPRs),
-                             issueDelta: GitHubDelta.apply(incoming: issues, to: cachedIssues),
+                applyFetched(prDelta: GitHubDelta.apply(incoming: fresh.ordered(\.prs, repoKeys), to: cachedPRs),
+                             issueDelta: GitHubDelta.apply(incoming: fresh.ordered(\.issues, repoKeys), to: cachedIssues),
                              scope: scope, populated: shown || hadCache, preserveTab: preserveTab)
+                await saveChangedRepos(fetched, cached: cached, repoKeys: repoKeys, while: isCurrent)
             } catch {
+                guard isCurrent() else { return }   // see `loadItems`
                 handleFetchError(error) { [weak self] in
                     self?.loadOrgItems(orgId: orgId, preserveTab: preserveTab, refetchAll: refetchAll)
                 }
-                if isCurrent() { store.isLoadingItems = false }
+                store.isLoadingItems = false
             }
-            itemsTask = nil
+        }
+    }
+
+    /// A newly selected scope with nothing cached: show no rows (and no detail) until its fetch lands,
+    /// so a failed fetch can't leave the previous scope's content under the new header. A reselect of
+    /// the scope already shown keeps its rows.
+    private func showNothingWhileLoading(_ scope: String) {
+        if shownScope != scope {
+            store.prs = []
+            store.issues = []
+            store.selectedItemDetail = nil
+            shownScope = nil
+        }
+        store.isLoadingItems = true
+    }
+
+    /// Persist each repo whose fresh list differs from its cache, for as long as `isCurrent` holds: a
+    /// load that started during the writes owns the cache from then on.
+    private func saveChangedRepos(_ fetched: OrgItemsByRepo, cached: OrgItemsByRepo,
+                                  repoKeys: [(owner: String, name: String)],
+                                  while isCurrent: @MainActor () -> Bool) async {
+        for (owner, name) in repoKeys {
+            let key = "\(owner)/\(name)"
+            if let prs = fetched.prs[key], prs != cached.prs[key] ?? [] {
+                guard isCurrent() else { return }
+                await cache.saveItems(prs, repoKey: key, kind: .pullRequest)
+            }
+            if let issues = fetched.issues[key], issues != cached.issues[key] ?? [] {
+                guard isCurrent() else { return }
+                await cache.saveItems(issues, repoKey: key, kind: .issue)
+            }
         }
     }
 
@@ -881,16 +935,15 @@ final class GitHubDataController {
         detailInFlightId = nil
     }
 
-    /// Fetch the org's PRs and issues, preferring the batched fingerprint refresh across all repos
-    /// (`SyncGitHubItemsUseCase`) and falling back to the per-repo path when a batch fails for any
-    /// reason other than auth/rate-limit (which must abort to reach the 401-recovery path). Either way
-    /// the result is delta-merged, cached, and assembled in `repoKeys` order so the per-repo sections
-    /// line up.
+    /// Fetch the org's PRs and issues per repo, preferring the batched fingerprint refresh across all
+    /// repos (`SyncGitHubItemsUseCase`) and falling back to the per-repo path when a batch fails for
+    /// any reason other than auth/rate-limit (which must abort to reach the 401-recovery path) or
+    /// cancellation. Holds only the repos that resolved; nothing is saved here — the caller saves
+    /// once it knows its load is still current.
     private func fetchOrgItems(repoKeys: [(owner: String, name: String)],
                                prStates: Set<GitHubItemState>,
                                issueStates: Set<GitHubItemState>,
-                               cached: OrgItemsCache, refetchAll: Bool)
-        async throws -> (prs: [GitHubItem], issues: [GitHubItem]) {
+                               cached: OrgItemsByRepo, refetchAll: Bool) async throws -> OrgItemsByRepo {
         do {
             return try await fetchOrgItemsBatched(
                 repoKeys: repoKeys, prStates: prStates, issueStates: issueStates,
@@ -900,6 +953,8 @@ final class GitHubDataController {
             case .unauthorized, .rateLimited:
                 throw error   // affects every repo — abort & recover, don't mask it with the fallback
             default:
+                // A cancelled load's requests fail as transport errors too: no fallback for it.
+                guard !Task.isCancelled else { throw error }
                 Log.githubData.notice("batched org fetch failed: \(String(describing: error), privacy: .public); falling back to per-repo")
                 return try await fetchOrgItemsPerRepo(
                     repoKeys: repoKeys, prStates: prStates, issueStates: issueStates)
@@ -909,97 +964,66 @@ final class GitHubDataController {
 
     /// Aggregate the org with one fingerprint refresh per kind over every repo, whatever its owner:
     /// the adapter batches repos of all owners into a few concurrent requests and downloads only the
-    /// new or changed items. Each repo that resolved is saved when it changed; a repo the batch
-    /// couldn't reach keeps its cached copy, so one missing repo can't blank the view.
+    /// new or changed items. A repo the batch couldn't reach has no entry.
     private func fetchOrgItemsBatched(repoKeys: [(owner: String, name: String)],
                                       prStates: Set<GitHubItemState>,
                                       issueStates: Set<GitHubItemState>,
-                                      cached: OrgItemsCache, refetchAll: Bool)
-        async throws -> (prs: [GitHubItem], issues: [GitHubItem]) {
+                                      cached: OrgItemsByRepo, refetchAll: Bool) async throws -> OrgItemsByRepo {
         let sync = syncItems
         async let prCall = sync(repos: repoKeys, kind: .pullRequest, states: prStates,
                                 cached: cached.prs, refetchAll: refetchAll)
         async let issueCall = sync(repos: repoKeys, kind: .issue, states: issueStates,
                                    cached: cached.issues, refetchAll: refetchAll)
         let (prLists, issueLists) = try await (prCall, issueCall)
-        var prs: [GitHubItem] = []
-        var issues: [GitHubItem] = []
-        for (owner, name) in repoKeys {
-            let key = "\(owner)/\(name)"
-            prs += await saveIfChanged(prLists[key]?.items, cached: cached.prs[key] ?? [],
-                                       repoKey: key, kind: .pullRequest)
-            issues += await saveIfChanged(issueLists[key]?.items, cached: cached.issues[key] ?? [],
-                                          repoKey: key, kind: .issue)
-        }
-        return (prs, issues)
+        return OrgItemsByRepo(prs: prLists.mapValues(\.items), issues: issueLists.mapValues(\.items))
     }
 
-    /// A repo's refreshed items, persisted when they differ from its cache; with no fresh items (the
-    /// repo didn't resolve in the batch) its cached copy, untouched.
-    private func saveIfChanged(_ incoming: [GitHubItem]?, cached: [GitHubItem], repoKey: String,
-                               kind: GitHubItemKind) async -> [GitHubItem] {
-        guard let incoming else { return cached }
-        if incoming != cached { await cache.saveItems(incoming, repoKey: repoKey, kind: kind) }
-        return incoming
-    }
-
-    /// Fallback: fetch every repo's PRs and issues concurrently (bounded), delta each against its
-    /// own cache and persist, then return the merged sets assembled in `repoKeys` order. An
+    /// Fallback: fetch every repo's PRs and issues in full, concurrently (bounded). An
     /// `unauthorized`/`rateLimited` failure aborts the whole aggregate so it reaches the
-    /// 401-recovery path; any other per-repo failure falls back to that repo's cached copy so one
-    /// flaky repo can't blank the view.
+    /// 401-recovery path; a repo failing any other way has no entry, so it keeps its cached copy and
+    /// one flaky repo can't blank the view.
     private func fetchOrgItemsPerRepo(repoKeys: [(owner: String, name: String)],
                                       prStates: Set<GitHubItemState>,
-                                      issueStates: Set<GitHubItemState>)
-        async throws -> (prs: [GitHubItem], issues: [GitHubItem]) {
+                                      issueStates: Set<GitHubItemState>) async throws -> OrgItemsByRepo {
         let api = self.api
-        let cache = self.cache
         let fetchOne: @Sendable (String, String) async throws
-            -> (key: String, prs: [GitHubItem], issues: [GitHubItem]) = { owner, name in
+            -> (key: String, prs: [GitHubItem], issues: [GitHubItem])? = { owner, name in
             let key = "\(owner)/\(name)"
-            let cachedPRs = await cache.loadItems(repoKey: key, kind: .pullRequest)
-            let cachedIssues = await cache.loadItems(repoKey: key, kind: .issue)
             do {
                 async let prCall = api.items(owner: owner, repo: name, kind: .pullRequest, states: prStates)
                 async let issueCall = api.items(owner: owner, repo: name, kind: .issue, states: issueStates)
                 let (prRes, issueRes) = try await (prCall, issueCall)
-                let prMerged = GitHubDelta.apply(incoming: prRes.items, to: cachedPRs).merged
-                let issueMerged = GitHubDelta.apply(incoming: issueRes.items, to: cachedIssues).merged
-                await cache.saveItems(prMerged, repoKey: key, kind: .pullRequest)
-                await cache.saveItems(issueMerged, repoKey: key, kind: .issue)
-                return (key, prMerged, issueMerged)
+                return (key, prRes.items, issueRes.items)
             } catch let error as GitHubAPIError {
                 switch error {
                 case .unauthorized, .rateLimited: throw error   // affects every repo — abort & recover
                 default:
                     Log.githubData.notice("org item fetch \(key, privacy: .public) failed: \(String(describing: error), privacy: .public); using cache")
-                    return (key, cachedPRs, cachedIssues)
+                    return nil
                 }
             }
         }
 
         let maxConcurrent = 6
         var iterator = repoKeys.makeIterator()
-        var results: [String: (prs: [GitHubItem], issues: [GitHubItem])] = [:]
+        var fetched = OrgItemsByRepo()
         try await withThrowingTaskGroup(
-            of: (key: String, prs: [GitHubItem], issues: [GitHubItem]).self) { group in
+            of: (key: String, prs: [GitHubItem], issues: [GitHubItem])?.self) { group in
             for _ in 0..<maxConcurrent {
                 guard let (owner, name) = iterator.next() else { break }
                 group.addTask { try await fetchOne(owner, name) }
             }
-            while let r = try await group.next() {
-                results[r.key] = (r.prs, r.issues)
+            while let result = try await group.next() {
+                if let r = result {
+                    fetched.prs[r.key] = r.prs
+                    fetched.issues[r.key] = r.issues
+                }
                 if let (owner, name) = iterator.next() {
                     group.addTask { try await fetchOne(owner, name) }
                 }
             }
         }
-        var prs: [GitHubItem] = []
-        var issues: [GitHubItem] = []
-        for (owner, name) in repoKeys {
-            if let r = results["\(owner)/\(name)"] { prs += r.prs; issues += r.issues }
-        }
-        return (prs, issues)
+        return fetched
     }
 
     /// Keep the open item valid for the freshly-loaded list: re-hydrate it if it's still present,
@@ -1026,7 +1050,7 @@ final class GitHubDataController {
             // still loading — a refresh that keeps the same selection should leave the detail pane
             // static (no flash), mirroring `selectItem`'s reselection skip (`DetailReselectionPolicy`).
             if DetailReselectionPolicy.shouldFetchDetail(
-                loadedDetailId: store.selectedItemDetail?.id ?? detailInFlightId, target: item.id) {
+                loadedDetailId: store.selectedItemDetail?.id, inFlightDetailId: detailInFlightId, target: item.id) {
                 store.selectedItemDetail = nil
                 loadDetail(for: item)
             }
@@ -1035,6 +1059,11 @@ final class GitHubDataController {
         let fallback = store.listItems.first ?? store.prs.first ?? store.issues.first
         store.selectedItemDetail = nil
         guard let first = fallback else {
+            // Nothing left to open: stop a detail fetch still running for the old selection (a
+            // same-scope reload leaves it running), or its spinner would never clear.
+            detailTask?.cancel()
+            detailInFlightId = nil
+            store.isLoadingDetail = false
             store.selectedItemId = ""
             return
         }
@@ -1050,12 +1079,19 @@ final class GitHubDataController {
         guard let repo = item.ownerRepo else { return }
         let (owner, name, number, itemId) = (repo.owner, repo.name, item.number, item.id)
         detailTask?.cancel()
+        let ticket = detailLoads.start()
         detailInFlightId = itemId
         store.isLoadingDetail = true
         detailTask = Task { @MainActor in
-            @MainActor func isCurrent() -> Bool { store.selectedItemId == itemId }
-            // A cancelled fetch leaves the marker to whoever cancelled it (a newer fetch set its own).
-            defer { if !Task.isCancelled { detailInFlightId = nil } }
+            // The newest detail load, for the item still selected, owns the pane and the spinner.
+            @MainActor func isCurrent() -> Bool { detailLoads.isCurrent(ticket) && store.selectedItemId == itemId }
+            // Only the newest load clears the handle and the in-flight marker; a newer one set its own.
+            defer {
+                if detailLoads.isCurrent(ticket) {
+                    detailTask = nil
+                    detailInFlightId = nil
+                }
+            }
             do {
                 let detail = try await api.itemDetail(owner: owner, repo: name, number: number)
                 // Drop a stale detail if the selection moved on while this was in flight.
@@ -1072,13 +1108,13 @@ final class GitHubDataController {
                 store.isLoadingDetail = false
             } catch {
                 // A detail failure is non-fatal: the lead list item keeps showing, so don't blow
-                // away the whole pane with a global error — just log it.
-                if !(error is CancellationError) {
+                // away the whole pane with a global error — just log it. A cancelled fetch fails as a
+                // transport error too; that's no failure to log.
+                if !(error is CancellationError) && !Task.isCancelled {
                     Log.githubData.error("detail #\(number, privacy: .public) failed: \(String(describing: error), privacy: .public)")
-                    if isCurrent() { store.isLoadingDetail = false }
                 }
+                if isCurrent() { store.isLoadingDetail = false }
             }
-            detailTask = nil
         }
     }
 
@@ -1103,7 +1139,9 @@ final class GitHubDataController {
     /// scope; it's deferred onto a fresh task so the current failing task fully unwinds (and nils its
     /// own handle) before the retry re-enters. Everything else maps to a user-facing message as before.
     private func handleFetchError(_ error: Error, retry: @escaping () -> Void) {
-        if error is CancellationError { return }
+        // A cancelled task's URLSession call fails as `.transport`, not `CancellationError`: a newer
+        // load replaced it, and its error is no news for the user.
+        if error is CancellationError || Task.isCancelled { return }
         guard (error as? GitHubAPIError) == .unauthorized else {
             store.dataError = Self.message(for: error)
             return
@@ -1189,14 +1227,21 @@ final class GitHubDataController {
     }
 }
 
-/// The org aggregate's pre-fetch cache: each repo's last-known PRs and issues by `owner/name`.
-private struct OrgItemsCache {
+/// The org aggregate's PRs and issues per repo, keyed by `owner/name`: each repo's last-known lists
+/// (the cache), or the fresh ones a fetch resolved (a repo it couldn't reach has no entry).
+private struct OrgItemsByRepo {
     var prs: [String: [GitHubItem]] = [:]
     var issues: [String: [GitHubItem]] = [:]
 
-    /// One kind's cached items for `repoKeys`, concatenated in that order.
-    func ordered(_ kind: KeyPath<OrgItemsCache, [String: [GitHubItem]]>,
+    /// One kind's items for `repoKeys`, concatenated in that order.
+    func ordered(_ kind: KeyPath<OrgItemsByRepo, [String: [GitHubItem]]>,
                  _ repoKeys: [(owner: String, name: String)]) -> [GitHubItem] {
         repoKeys.flatMap { self[keyPath: kind]["\($0.owner)/\($0.name)"] ?? [] }
+    }
+
+    /// These lists with each repo `fresh` holds replaced by its fresh copy.
+    func updated(with fresh: OrgItemsByRepo) -> OrgItemsByRepo {
+        OrgItemsByRepo(prs: prs.merging(fresh.prs) { _, new in new },
+                       issues: issues.merging(fresh.issues) { _, new in new })
     }
 }

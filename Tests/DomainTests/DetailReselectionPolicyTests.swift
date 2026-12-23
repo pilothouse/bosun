@@ -24,3 +24,27 @@ final class DetailReselectionPolicyTests: XCTestCase {
         XCTAssertTrue(DetailReselectionPolicy.shouldFetchDetail(loadedDetailId: "5", target: "12"))
     }
 }
+
+/// The same rule while a detail fetch is still running: a list reload that keeps the open item must
+/// not restart the fetch already on its way, nor skip one another item needs.
+final class DetailReselectionInFlightTests: XCTestCase {
+    func testSkipsTheItemWhoseDetailIsStillLoading() {
+        XCTAssertFalse(DetailReselectionPolicy.shouldFetchDetail(loadedDetailId: nil, inFlightDetailId: "5",
+                                                                 target: "5"))
+    }
+
+    func testFetchesWhenAnotherItemsDetailIsLoading() {
+        XCTAssertTrue(DetailReselectionPolicy.shouldFetchDetail(loadedDetailId: nil, inFlightDetailId: "5",
+                                                                target: "9"))
+    }
+
+    func testSkipsTheLoadedItemWhileAnotherFetchRuns() {
+        XCTAssertFalse(DetailReselectionPolicy.shouldFetchDetail(loadedDetailId: "9", inFlightDetailId: "5",
+                                                                 target: "9"))
+    }
+
+    func testFetchesWhenNothingIsLoadedOrLoading() {
+        XCTAssertTrue(DetailReselectionPolicy.shouldFetchDetail(loadedDetailId: nil, inFlightDetailId: nil,
+                                                                target: "9"))
+    }
+}

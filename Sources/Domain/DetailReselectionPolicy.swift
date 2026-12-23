@@ -7,4 +7,11 @@ public enum DetailReselectionPolicy {
     public static func shouldFetchDetail(loadedDetailId: String?, target: String) -> Bool {
         loadedDetailId != target
     }
+
+    /// The same rule with a detail fetch possibly under way (`inFlightDetailId`): one already
+    /// fetching `target` counts as loaded, so a list reload that keeps the open item doesn't restart it.
+    public static func shouldFetchDetail(loadedDetailId: String?, inFlightDetailId: String?,
+                                         target: String) -> Bool {
+        loadedDetailId != target && inFlightDetailId != target
+    }
 }
