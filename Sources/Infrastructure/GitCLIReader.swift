@@ -10,12 +10,13 @@ import Foundation
 /// folders, and `insteadOf` rewrites, so nothing here parses `.git` by hand.
 ///
 /// Every prompt asks, so answers are remembered (#160): `rev-parse --git-path HEAD` once per folder
-/// (it knows worktrees), then the branch is read again only when that HEAD file changes — git rewrites
-/// it on every switch, so one `stat` per prompt tells — and the origin, a detached HEAD and "not a
-/// checkout" are asked again after `GitReadPolicy.lifetime`. Branch and origin are kept per HEAD file,
-/// so every folder of one checkout shares them. Only answers are remembered: a read that timed out or
-/// couldn't start says nothing about the folder and is asked again at the next prompt. The tables are
-/// bounded (`maxRemembered`).
+/// (it knows worktrees), then the branch is read again only when that HEAD file's bytes change — it is
+/// a ~40-byte `ref: refs/heads/…` line, so reading it per prompt is cheap and, unlike its inode, size
+/// and modification time, can't miss a switch on a volume with whole-second times — and the origin, a
+/// detached HEAD and "not a checkout" are asked again after `GitReadPolicy.lifetime`. Branch and
+/// origin are kept per HEAD file, so every folder of one checkout shares them. Only answers are
+/// remembered: a read that timed out or couldn't start says nothing about the folder and is asked
+/// again at the next prompt. The tables are bounded (`maxRemembered`).
 ///
 /// Each call runs with a timeout and `GIT_OPTIONAL_LOCKS=0`, so a read never takes the index lock
 /// from a git command the user is running in that folder, and `GIT_TERMINAL_PROMPT=0`, so nothing
@@ -42,24 +43,15 @@ public actor GitCLIReader: GitWorkspaceReader {
     /// Runs one command. Tests inject one that answers without spawning, to count the reads.
     typealias Runner = @Sendable (_ executable: URL, _ arguments: [String]) async -> Reply
 
-    /// A file as `stat` reports it. Git replaces HEAD through a lock file and a rename, so a branch
-    /// switch changes the inode as well as the modification time.
-    struct FileStamp: Equatable {
-        let inode: UInt64
-        let modifiedSeconds: Int
-        let modifiedNanoseconds: Int
-        let size: Int64
-    }
-
     /// A folder's HEAD file, or nil when git said it isn't a checkout (remembered for a lifetime).
     private struct HeadLookup {
         let path: String?
         let readAt: Date
     }
 
-    /// The branch HEAD named when it had `stamp`; nil is a detached HEAD (or a failed read).
+    /// The branch HEAD named when it held `head`; nil is a detached HEAD.
     private struct BranchRead {
-        let stamp: FileStamp
+        let head: Data
         let branch: String?
         let readAt: Date
     }
@@ -101,31 +93,31 @@ public actor GitCLIReader: GitWorkspaceReader {
         return GitWorkspace(branch: branch, originURL: origin)
     }
 
-    /// The folder's HEAD file and its current stamp. Git is asked on the first visit, once a "not a
+    /// The folder's HEAD file and its current bytes. Git is asked on the first visit, once a "not a
     /// checkout" expired, and when the remembered HEAD vanished (the checkout was moved or deleted).
-    private func head(of directory: String, git: URL) async -> (path: String, stamp: FileStamp)? {
+    private func head(of directory: String, git: URL) async -> (path: String, bytes: Data)? {
         if let known = heads[directory] {
-            if let path = known.path, let stamp = Self.stamp(ofFile: path) { return (path, stamp) }
+            if let path = known.path, let bytes = Self.contents(ofFile: path) { return (path, bytes) }
             if known.path == nil, GitReadPolicy.isFresh(readAt: known.readAt, now: now()) { return nil }
         }
         let reply = await runner(git, ["-C", directory, "rev-parse", "--git-path", "HEAD"])
         guard reply != .unavailable else { return nil }
         let path = reply.text.map { Self.absolute($0, in: directory) }
         Self.remember(HeadLookup(path: path, readAt: now()), at: directory, in: &heads)
-        guard let path, let stamp = Self.stamp(ofFile: path) else { return nil }
-        return (path, stamp)
+        guard let path, let bytes = Self.contents(ofFile: path) else { return nil }
+        return (path, bytes)
     }
 
     /// The attached branch, read again when HEAD changed. A detached HEAD is asked again after a
     /// lifetime too.
-    private func branch(head: (path: String, stamp: FileStamp), directory: String, git: URL) async -> String? {
-        if let known = branches[head.path], known.stamp == head.stamp,
+    private func branch(head: (path: String, bytes: Data), directory: String, git: URL) async -> String? {
+        if let known = branches[head.path], known.head == head.bytes,
            known.branch != nil || GitReadPolicy.isFresh(readAt: known.readAt, now: now()) {
             return known.branch
         }
         let reply = await runner(git, ["-C", directory, "symbolic-ref", "--quiet", "--short", "HEAD"])
         guard reply != .unavailable else { return nil }
-        Self.remember(BranchRead(stamp: head.stamp, branch: reply.text, readAt: now()), at: head.path, in: &branches)
+        Self.remember(BranchRead(head: head.bytes, branch: reply.text, readAt: now()), at: head.path, in: &branches)
         return reply.text
     }
 
@@ -151,13 +143,9 @@ public actor GitCLIReader: GitWorkspaceReader {
             .standardizedFileURL.path
     }
 
-    static func stamp(ofFile path: String) -> FileStamp? {
-        var info = stat()
-        guard stat(path, &info) == 0 else { return nil }
-        return FileStamp(inode: UInt64(info.st_ino),
-                         modifiedSeconds: Int(info.st_mtimespec.tv_sec),
-                         modifiedNanoseconds: Int(info.st_mtimespec.tv_nsec),
-                         size: Int64(info.st_size))
+    /// HEAD's bytes, or nil when it is gone.
+    static func contents(ofFile path: String) -> Data? {
+        FileManager.default.contents(atPath: path)
     }
 
     private func gitExecutable() async -> URL? {

@@ -90,6 +90,8 @@ final class GitCLIReaderCacheTests: XCTestCase {
     }
 
     func testADetachedHeadIsNotAskedAgainWhileHeadIsUnchanged() async throws {
+        // Detaching writes the commit itself into HEAD.
+        try Data("3f786850e387550fdab836ed7e6dc881de23001b\n".utf8).write(to: head, options: .atomic)
         git.branch = nil
         let reader = makeReader()
         for _ in 0..<5 {
@@ -126,6 +128,27 @@ final class GitCLIReaderCacheTests: XCTestCase {
 
         XCTAssertNil(gone)
         XCTAssertEqual(git.count("rev-parse"), 2)
+    }
+
+    /// On a volume with whole-second times (HFS+, SMB, exFAT) two switches within a second between
+    /// names of the same length can leave HEAD's inode, size and modification time as they were. Its
+    /// bytes still differ.
+    func testASwitchThatKeepsHeadsInodeSizeAndTimeIsStillSeen() async throws {
+        let second = Date(timeIntervalSince1970: 1_700_000_000)
+        try writeHead("feat/aaaa")
+        try FileManager.default.setAttributes([.modificationDate: second], ofItemAtPath: head.path)
+        git.branch = "feat/aaaa"
+        let reader = makeReader()
+        _ = await reader.workspace(at: root.path)
+
+        let handle = try FileHandle(forWritingTo: head)   // in place: same inode, same size
+        try handle.write(contentsOf: Data("ref: refs/heads/feat/bbbb\n".utf8))
+        try handle.close()
+        try FileManager.default.setAttributes([.modificationDate: second], ofItemAtPath: head.path)
+        git.branch = "feat/bbbb"
+        let after = await reader.workspace(at: root.path)
+
+        XCTAssertEqual(after?.branch, "feat/bbbb")
     }
 
     /// A read that timed out (or couldn't start) says nothing about the folder: the next prompt asks
