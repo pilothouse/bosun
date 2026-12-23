@@ -1,0 +1,117 @@
+import XCTest
+import Domain
+@testable import Infrastructure
+
+/// Reading a local Claude Code session in place (#156) against a scratch config folder. The "running
+/// Claude" is this test process itself (its pid is alive); a finished `/usr/bin/true` stands in for one
+/// that exited.
+final class LocalAgentTapFilesTests: XCTestCase {
+    private var config: URL!
+    private let files = LocalAgentTapFiles()
+    private var me: ClaudeProcess { ClaudeProcess(pid: getpid(), configDirectory: config.path) }
+
+    override func setUpWithError() throws {
+        config = FileManager.default.temporaryDirectory.appendingPathComponent("AgentTapFiles-\(UUID().uuidString)")
+        for dir in ["sessions", "projects/-w", "projects/-v"] {
+            try FileManager.default.createDirectory(at: config.appendingPathComponent(dir), withIntermediateDirectories: true)
+        }
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: config)
+    }
+
+    private func register(_ pid: Int32, session: String) throws {
+        try Data(#"{"pid":\#(pid),"sessionId":"\#(session)","cwd":"/w"}"#.utf8)
+            .write(to: config.appendingPathComponent("sessions/\(pid).json"))
+    }
+
+    private func writeTranscript(_ session: String, _ text: String, project: String = "-w") throws {
+        try Data(text.utf8).write(to: config.appendingPathComponent("projects/\(project)/\(session).jsonl"))
+    }
+
+    private let line = #"{"type":"assistant","message":{"content":[]}}"# + "\n"
+
+    func testReadsTheKnownSessionsTranscriptFromTheStart() async throws {
+        try register(getpid(), session: "s1")
+        try writeTranscript("s1", line + line)
+        let poll = await files.read(me, sessionId: nil, offset: -1)
+        XCTAssertEqual(poll, AgentTapPoll(sessionId: "s1", chunk: .init(start: 0, end: 2 * line.utf8.count,
+                                                                         bytes: Data((line + line).utf8))))
+    }
+
+    func testResumesFromTheOffsetOfTheSameSession() async throws {
+        try register(getpid(), session: "s1")
+        try writeTranscript("s1", line + line)
+        let poll = await files.read(me, sessionId: "s1", offset: line.utf8.count)
+        XCTAssertEqual(poll?.chunk?.start, line.utf8.count)
+        XCTAssertEqual(poll?.chunk?.bytes, Data(line.utf8))
+    }
+
+    func testNothingNewIsAnEmptyChunkAtTheEnd() async throws {
+        try register(getpid(), session: "s1")
+        try writeTranscript("s1", line)
+        let poll = await files.read(me, sessionId: "s1", offset: line.utf8.count)
+        XCTAssertEqual(poll?.chunk, .init(start: line.utf8.count, end: line.utf8.count, bytes: Data()))
+    }
+
+    func testABigTranscriptGivesOnlyItsTail() async throws {
+        try register(getpid(), session: "s1")
+        let big = String(repeating: line, count: 300_000 / line.utf8.count + 1)
+        try writeTranscript("s1", big)
+        let poll = await files.read(me, sessionId: nil, offset: -1)
+        XCTAssertEqual(poll?.chunk?.end, big.utf8.count)
+        XCTAssertEqual(poll?.chunk?.bytes.count, AgentTap.chunkCap)
+    }
+
+    /// `/clear` in Claude Code starts a new session in the same process: its file names the new one.
+    func testANewSessionOfTheSameProcessIsReadFromItsTail() async throws {
+        try register(getpid(), session: "s2")
+        try writeTranscript("s2", line)
+        let poll = await files.read(me, sessionId: "s1", offset: 5000)
+        XCTAssertEqual(poll?.sessionId, "s2")
+        XCTAssertEqual(poll?.chunk?.start, 0)
+    }
+
+    func testASessionWithoutATranscriptYet() async throws {
+        try register(getpid(), session: "s-new")
+        let poll = await files.read(me, sessionId: nil, offset: -1)
+        XCTAssertEqual(poll, AgentTapPoll(sessionId: "s-new", chunk: nil))
+    }
+
+    func testTheNewestTranscriptOfTheSessionWins() async throws {
+        try register(getpid(), session: "s1")
+        try writeTranscript("s1", line, project: "-v")
+        let old = config.appendingPathComponent("projects/-v/s1.jsonl").path
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -600)], ofItemAtPath: old)
+        try writeTranscript("s1", line + line, project: "-w")
+        let poll = await files.read(me, sessionId: nil, offset: -1)
+        XCTAssertEqual(poll?.chunk?.end, 2 * line.utf8.count)
+    }
+
+    func testAProcessNoLongerRegisteredIsAMiss() async throws {
+        let poll = await files.read(me, sessionId: "s1", offset: 0)
+        XCTAssertNil(poll)
+    }
+
+    func testAProcessThatExitedIsAMiss() async throws {
+        let done = Process()
+        done.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        done.terminationHandler = { _ in }
+        try done.run()
+        let reaped = Date() + 3
+        while done.isRunning, Date() < reaped { try await Task.sleep(for: .milliseconds(20)) }
+        try register(done.processIdentifier, session: "s1")
+        try writeTranscript("s1", line)
+        let poll = await files.read(ClaudeProcess(pid: done.processIdentifier, configDirectory: config.path),
+                                    sessionId: "s1", offset: 0)
+        XCTAssertNil(poll)
+    }
+
+    func testAPidOfOneOrLessIsAMissNeverASignal() async throws {
+        for pid: Int32 in [-1, 0, 1] {
+            let poll = await files.read(ClaudeProcess(pid: pid, configDirectory: config.path), sessionId: nil, offset: -1)
+            XCTAssertNil(poll, "pid \(pid)")
+        }
+    }
+}

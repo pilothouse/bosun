@@ -89,7 +89,7 @@ enum CompositionRoot {
     /// profiles a fixed workload; `.uiTest` keeps it so a GUI script can drive it with a scratch
     /// `CLAUDE_CONFIG_DIR`.
     static func makePollAgentActivity() -> PollAgentActivityUseCase? {
-        appMode == .perfSeed ? nil : PollAgentActivityUseCase(runner: ProcessAgentTapRunner())
+        appMode == .perfSeed ? nil : PollAgentActivityUseCase(runner: ProcessAgentTapRunner(), files: LocalAgentTapFiles())
     }
 
     static func makeDispatchUseCase() -> DispatchAgentUseCase {

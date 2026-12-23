@@ -322,3 +322,13 @@ public enum GitHubAPIError: Error, Sendable, Equatable {
 public protocol AgentTapRunner: Sendable {
     func run(_ invocation: AgentTapInvocation) async throws -> Data
 }
+
+/// Reads a local pane's Claude Code session in place (#156): checks that the process a poll found still
+/// runs and is still registered, and reads its transcript from where the last poll stopped (the same
+/// byte range the poll script would print) — no process launched. Transcript bytes are only handed back
+/// for folding; nothing is written. Never used for an SSH pane: a remote path means nothing on this Mac.
+public protocol AgentTapFiles: Sendable {
+    /// What a poll of `claude` would see, or nil when it no longer runs or is no longer registered — the
+    /// pane must then be searched from scratch.
+    func read(_ claude: ClaudeProcess, sessionId: String?, offset: Int) async -> AgentTapPoll?
+}

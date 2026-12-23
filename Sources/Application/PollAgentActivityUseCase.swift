@@ -3,28 +3,84 @@ import Foundation
 
 /// One poll of a pane's Claude Code session (#137): build the invocation from where the last poll
 /// stopped, run it, parse it, and fold it into the pane's activity. The caller keeps the activity and
-/// schedules the next poll from the outcome (`AgentTapSchedule.delay`). A poll that can't start, times
-/// out or prints garbage keeps the current activity and reports `.failed` — a flaky link never blanks
-/// a tile. One collaborator: the runner.
+/// schedules the next poll from the outcome (`AgentTapSchedule`). A poll that can't start, times out or
+/// prints garbage keeps the current activity and reports `.failed` — a flaky link never blanks a tile.
+///
+/// The process a poll found is checked first next time (#156): a local pane's is read in place through
+/// `files`, launching nothing; an SSH pane names it to the remote script, which then skips its search.
+/// Several local panes are polled in one run, so one search serves them all. Two collaborators: the
+/// runner and the files.
 public struct PollAgentActivityUseCase: Sendable {
     public struct Result: Equatable, Sendable {
         public let activity: AgentActivity
         public let outcome: AgentTapSchedule.Outcome
+        /// The Claude Code process the poll found, for the next poll to check first; nil when there is
+        /// none. A failed poll hands back the one it was given.
+        public let claude: ClaudeProcess?
+        /// Whether the pane was searched from scratch rather than through a known process.
+        public let searched: Bool
+    }
+
+    /// One pane of a poll: its id, its activity so far and the process the last poll found there.
+    public struct Pane: Sendable {
+        public let id: UUID
+        public let current: AgentActivity
+        public let claude: ClaudeProcess?
+
+        public init(id: UUID, current: AgentActivity, claude: ClaudeProcess?) {
+            self.id = id
+            self.current = current
+            self.claude = claude
+        }
     }
 
     private let runner: AgentTapRunner
+    private let files: AgentTapFiles?
 
-    public init(runner: AgentTapRunner) {
+    public init(runner: AgentTapRunner, files: AgentTapFiles? = nil) {
         self.runner = runner
+        self.files = files
     }
 
     public func callAsFunction(target: AgentTapTarget, pane: UUID, current: AgentActivity) async -> Result {
-        let invocation = AgentTap.invocation(target: target, pane: pane, sessionId: current.sessionId,
-                                             offset: current.offset)
-        guard let output = try? await runner.run(invocation), let poll = AgentTap.parse(output) else {
-            return Result(activity: current, outcome: .failed)
+        await callAsFunction(target: target, pane: pane, current: current, claude: nil)
+    }
+
+    /// One pane, with the process the last poll found there. A local pane's known process is read in
+    /// place; if it's gone, the pane is searched at once.
+    public func callAsFunction(target: AgentTapTarget, pane: UUID, current: AgentActivity,
+                               claude: ClaudeProcess?) async -> Result {
+        if case .local = target, let claude, let files {
+            if let poll = await files.read(claude, sessionId: current.sessionId, offset: current.offset) {
+                return fold(poll, into: current, claude: claude, searched: false)
+            }
+            return await callAsFunction(target: target, panes: [Pane(id: pane, current: current, claude: nil)])[0]
         }
+        return await callAsFunction(target: target, panes: [Pane(id: pane, current: current, claude: claude)])[0]
+    }
+
+    /// Several panes of one host in a single run; one result per pane, in order.
+    public func callAsFunction(target: AgentTapTarget, panes: [Pane]) async -> [Result] {
+        guard !panes.isEmpty else { return [] }
+        let queries = panes.map {
+            AgentTapQuery(pane: $0.id, sessionId: $0.current.sessionId, offset: $0.current.offset, claudePid: $0.claude?.pid)
+        }
+        let output = try? await runner.run(AgentTap.invocation(target: target, queries: queries))
+        let reports = output.map { AgentTap.reports($0, count: panes.count) } ?? Array(repeating: nil, count: panes.count)
+        return zip(panes, reports).map { pane, report in
+            guard let report else {
+                return Result(activity: pane.current, outcome: .failed, claude: pane.claude, searched: false)
+            }
+            // Told about a process and answered with the same one: the script checked it, no search ran.
+            let searched = pane.claude == nil || report.claude?.pid != pane.claude?.pid
+            return fold(report.poll, into: pane.current, claude: report.claude, searched: searched)
+        }
+    }
+
+    private func fold(_ poll: AgentTapPoll, into current: AgentActivity, claude: ClaudeProcess?,
+                      searched: Bool) -> Result {
         let next = current.applying(poll)
-        return Result(activity: next, outcome: AgentTapSchedule.outcome(before: current, after: next))
+        return Result(activity: next, outcome: AgentTapSchedule.outcome(before: current, after: next),
+                      claude: poll.sessionId == nil ? nil : claude, searched: searched)
     }
 }
