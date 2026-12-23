@@ -62,6 +62,16 @@ final class AgentTapScheduleTests: XCTestCase {
         XCTAssertNil(state.knownClaude(at: t0 + AgentTapSchedule.rescanInterval))
     }
 
+    /// A process found through tmux is trusted for less: the client may show another pane any time.
+    func testAProcessFoundThroughTmuxIsSearchedForAgainSooner() {
+        var state = AgentTapPaneState()
+        let viaTmux = ClaudeProcess(pid: 4242, configDirectory: "/c", throughTmux: true)
+        state.record(.grew, claude: viaTmux, searched: true, at: t0)
+        XCTAssertEqual(state.knownClaude(at: t0 + AgentTapSchedule.tmuxRescanInterval - 1), viaTmux)
+        XCTAssertNil(state.knownClaude(at: t0 + AgentTapSchedule.tmuxRescanInterval))
+        XCTAssertLessThan(AgentTapSchedule.tmuxRescanInterval, AgentTapSchedule.rescanInterval)
+    }
+
     /// Checking the known process isn't a search: it doesn't put off the next one.
     func testAPollOfTheKnownProcessKeepsTheSearchsAge() {
         var state = AgentTapPaneState()

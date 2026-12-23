@@ -2,7 +2,7 @@ extension AgentTap {
     /// The poll script (see `AgentTap`). Arguments, per pane: `[pid=<pid>] <pane id> <known session id
     /// or -> <offset or -1>`; `pid=` names the Claude Code process the last poll found there (#156).
     /// Output, per pane in argument order: `BOSUN-TAP 1`, `session <session file as one line>` (or
-    /// `session -`), then `claude <pid> <config dir>`, optionally `chunk <start> <end>` + exactly
+    /// `session -`), then `claude <pid> <pane|tmux|known> <config dir>`, optionally `chunk <start> <end>` + exactly
     /// `end - start` transcript bytes + a newline, then `BOSUN-TAP END`.
     ///
     /// A known process that still runs and is still registered is the answer, with no `ps` and no tmux.
@@ -113,15 +113,17 @@ extension AgentTap {
       [ $# -ge 3 ] || break
       pane="$1"; want="$2"; offset="$3"; shift 3
       echo "BOSUN-TAP 1"
-      best=""
+      best=""; how=known
       [ -n "$known" ] && known_session "$known"
       if [ -z "$best" ]; then
+        how=pane
         if [ -z "$listed" ] && [ ! -r /proc/self/environ ]; then tagged=$(list_tagged); listed=1; fi
         tagged_pids
         view=$(tmux_view "$pids")
         if [ -n "$view" ]; then
           # The active pane's Claude, else any in the session; never the plain tag search: a server this tab's
           # client started copied the tag into its global environment, so other tabs' sessions carry it too.
+          how=tmux
           best=$(session_of "$(tree_of "$(echo "$view" | sed -n 's/^active //p')")")
           [ -z "$best" ] && best=$(session_of "$(tree_of "$(echo "$view" | sed -n 's/^pane //p')")")
         else
@@ -133,7 +135,7 @@ extension AgentTap {
       line=$(tr -d '\\n' < "$best" | head -c \(sessionFileCap))
       printf 'session %s\\n' "$line"
       claude="${best##*/}"
-      printf 'claude %s %s\\n' "${claude%.json}" "$dir"
+      printf 'claude %s %s %s\\n' "${claude%.json}" "$how" "$dir"
       # The session id, read in the shell: the value after the last "sessionId" key, UUID alphabet only.
       sid=${line##*'"sessionId"'}
       [ "$sid" = "$line" ] && sid=""

@@ -299,6 +299,15 @@ final class ProcessAgentTapRunnerTests: XCTestCase {
         XCTAssertEqual(result.first??.claude, ClaudeProcess(pid: pid, configDirectory: config.path))
     }
 
+    func testAProcessFoundThroughTmuxSaysSo() async throws {
+        let client = try startTmuxClient(tag: pane)
+        let claude = try startStandIn().processIdentifier
+        try register(claude, session: "sess-t")
+        try tmuxServer(clients: [(client, "$1", claude)], panes: ["$1": [claude]])
+        let result = try await reports([query(pane)])
+        XCTAssertEqual(result.first??.claude, ClaudeProcess(pid: claude, configDirectory: config.path, throughTmux: true))
+    }
+
     /// The known process is checked before any search: here it carries no tag, so only that check finds it.
     func testAKnownProcessThatStillRunsIsTheAnswerWithoutASearch() async throws {
         let untagged = try startStandIn().processIdentifier

@@ -19,6 +19,10 @@ public enum AgentTapSchedule {
     /// may show another pane by now, or a newer Claude may run in the same pane.
     public static let rescanInterval: TimeInterval = 30
 
+    /// The same for a process found through tmux (#144): the tile follows what the tab's tmux client
+    /// shows, which changes with every window switch.
+    public static let tmuxRescanInterval: TimeInterval = 10
+
     /// How much early a local pane's search may run to share another pane's: searches line up, and one
     /// `ps` serves them all.
     public static let searchSlack: TimeInterval = 5
@@ -69,10 +73,11 @@ public struct AgentTapPaneState: Equatable, Sendable {
     }
 
     /// The Claude process the next poll checks first, or nil when the pane must be searched from
-    /// scratch: none was found, or the last search is `rescanInterval` old.
+    /// scratch: none was found, or the last search is `rescanInterval` (`tmuxRescanInterval`) old.
     public func knownClaude(at now: Date) -> ClaudeProcess? {
-        guard let claude, let searchedAt, now < searchedAt + AgentTapSchedule.rescanInterval else { return nil }
-        return claude
+        guard let claude, let searchedAt else { return nil }
+        let trusted = claude.throughTmux ? AgentTapSchedule.tmuxRescanInterval : AgentTapSchedule.rescanInterval
+        return now < searchedAt + trusted ? claude : nil
     }
 
     /// Whether a poll at `now` is due and would search the pane from scratch.

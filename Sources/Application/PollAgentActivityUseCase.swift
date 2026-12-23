@@ -71,9 +71,11 @@ public struct PollAgentActivityUseCase: Sendable {
             guard let report else {
                 return Result(activity: pane.current, outcome: .failed, claude: pane.claude, searched: false)
             }
-            // Told about a process and answered with the same one: the script checked it, no search ran.
+            // Told about a process and answered with the same one: the script checked it, no search ran,
+            // and the process is still the one found before (how it was found included).
             let searched = pane.claude == nil || report.claude?.pid != pane.claude?.pid
-            return fold(report.poll, into: pane.current, claude: report.claude, searched: searched)
+            return fold(report.poll, into: pane.current, claude: searched ? report.claude : pane.claude,
+                        searched: searched)
         }
     }
 

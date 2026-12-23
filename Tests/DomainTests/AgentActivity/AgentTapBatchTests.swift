@@ -50,19 +50,34 @@ final class AgentTapBatchTests: XCTestCase {
     private func data(_ text: String) -> Data { Data(text.utf8) }
 
     func testReadsTheClaudeProcessLine() {
-        let text = "BOSUN-TAP 1\n\(session)\nclaude 4242 /Users/me/.claude\nBOSUN-TAP END\n"
+        let text = "BOSUN-TAP 1\n\(session)\nclaude 4242 pane /Users/me/.claude\nBOSUN-TAP END\n"
         XCTAssertEqual(AgentTap.reports(data(text), count: 1),
                        [AgentTapReport(poll: AgentTapPoll(sessionId: "s-1", chunk: nil),
                                        claude: ClaudeProcess(pid: 4242, configDirectory: "/Users/me/.claude"))])
     }
 
+    /// Found through tmux (#144): the client may show another pane soon, so the pane is searched again sooner.
+    func testReadsAProcessFoundThroughTmux() {
+        let text = "BOSUN-TAP 1\n\(session)\nclaude 4242 tmux /c\nBOSUN-TAP END\n"
+        XCTAssertEqual(AgentTap.reports(data(text), count: 1).first??.claude,
+                       ClaudeProcess(pid: 4242, configDirectory: "/c", throughTmux: true))
+    }
+
+    /// The script checked a process it was told about: it doesn't know how that one was found.
+    func testAKnownProcessIsReadAsFoundInThePane() {
+        let text = "BOSUN-TAP 1\n\(session)\nclaude 4242 known /c\nBOSUN-TAP END\n"
+        XCTAssertEqual(AgentTap.reports(data(text), count: 1).first??.claude,
+                       ClaudeProcess(pid: 4242, configDirectory: "/c", throughTmux: false))
+    }
+
     func testAConfigFolderWithASpaceIsKeptWhole() {
-        let text = "BOSUN-TAP 1\n\(session)\nclaude 4242 /Volumes/My Disk/claude\nBOSUN-TAP END\n"
+        let text = "BOSUN-TAP 1\n\(session)\nclaude 4242 pane /Volumes/My Disk/claude\nBOSUN-TAP END\n"
         XCTAssertEqual(AgentTap.reports(data(text), count: 1).first??.claude?.configDirectory, "/Volumes/My Disk/claude")
     }
 
     func testAClaudeLineWithoutAPidOrAnAbsoluteFolderNamesNoProcess() {
-        for line in ["claude 1 /x", "claude abc /x", "claude 4242 relative", "claude 4242"] {
+        for line in ["claude 1 pane /x", "claude abc pane /x", "claude 4242 pane relative", "claude 4242 pane",
+                     "claude 4242 /x", "claude 4242 shell /x"] {
             let text = "BOSUN-TAP 1\n\(session)\n\(line)\nBOSUN-TAP END\n"
             let report = AgentTap.reports(data(text), count: 1).first ?? nil
             XCTAssertEqual(report?.poll, AgentTapPoll(sessionId: "s-1", chunk: nil), line)
@@ -72,7 +87,7 @@ final class AgentTapBatchTests: XCTestCase {
 
     func testTheSinglePaneParseReadsAroundTheClaudeLine() {
         let body = "{\"a\":1}\n"
-        let text = "BOSUN-TAP 1\n\(session)\nclaude 4242 /c\nchunk 0 \(body.utf8.count)\n\(body)\nBOSUN-TAP END\n"
+        let text = "BOSUN-TAP 1\n\(session)\nclaude 4242 pane /c\nchunk 0 \(body.utf8.count)\n\(body)\nBOSUN-TAP END\n"
         XCTAssertEqual(AgentTap.parse(data(text)),
                        AgentTapPoll(sessionId: "s-1", chunk: .init(start: 0, end: body.utf8.count, bytes: data(body))))
     }
@@ -80,7 +95,7 @@ final class AgentTapBatchTests: XCTestCase {
     func testAPollOfSeveralPanesIsReadInOrder() {
         let body = "{\"a\":1}\n"
         let text = "BOSUN-TAP 1\nsession -\nBOSUN-TAP END\n"
-            + "BOSUN-TAP 1\n\(session)\nclaude 4242 /c\nchunk 5 \(5 + body.utf8.count)\n\(body)\nBOSUN-TAP END\n"
+            + "BOSUN-TAP 1\n\(session)\nclaude 4242 pane /c\nchunk 5 \(5 + body.utf8.count)\n\(body)\nBOSUN-TAP END\n"
         let reports = AgentTap.reports(data(text), count: 2)
         XCTAssertEqual(reports.count, 2)
         XCTAssertEqual(reports[0], AgentTapReport(poll: AgentTapPoll(sessionId: nil, chunk: nil), claude: nil))

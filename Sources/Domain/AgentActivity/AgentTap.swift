@@ -56,10 +56,14 @@ public struct AgentTapPoll: Equatable, Sendable {
 public struct ClaudeProcess: Equatable, Sendable {
     public let pid: Int32
     public let configDirectory: String
+    /// Found below the pane a tagged tmux client shows (#144): the client may show another pane any
+    /// time, so the process is trusted for less long (`AgentTapSchedule.tmuxRescanInterval`).
+    public let throughTmux: Bool
 
-    public init(pid: Int32, configDirectory: String) {
+    public init(pid: Int32, configDirectory: String, throughTmux: Bool = false) {
         self.pid = pid
         self.configDirectory = configDirectory
+        self.throughTmux = throughTmux
     }
 }
 
@@ -254,7 +258,7 @@ public enum AgentTap {
     }
 
     /// One pane's block: `BOSUN-TAP 1`, `session <session file as one line>` (or `session -`), optionally
-    /// `claude <pid> <config dir>`, optionally `chunk <start> <end>` + exactly `end - start` transcript
+    /// `claude <pid> <pane|tmux|known> <config dir>`, optionally `chunk <start> <end>` + exactly `end - start` transcript
     /// bytes + a newline, then `BOSUN-TAP END`.
     private static func report(_ rest: inout Data.SubSequence) -> AgentTapReport? {
         guard readLine(&rest) == "BOSUN-TAP 1", let sessionLine = readLine(&rest),
@@ -284,12 +288,15 @@ public enum AgentTap {
                               claude: claude)
     }
 
-    /// `claude <pid> <config dir>`; nil unless the pid is a real process's and the folder an absolute path.
+    /// `claude <pid> <how> <config dir>`, where `how` is `pane` (found by the pane's tag), `tmux` (below
+    /// the pane a tagged tmux client shows) or `known` (the process the poll was told about). Nil unless
+    /// the pid is a real process's and the folder an absolute path.
     private static func claudeProcess(_ line: String) -> ClaudeProcess? {
-        let fields = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
-        guard fields.count == 3, let pid = Int32(fields[1]), pid > 1, fields[2].hasPrefix("/"),
-              !fields[2].unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
-        return ClaudeProcess(pid: pid, configDirectory: String(fields[2]))
+        let fields = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: false)
+        guard fields.count == 4, let pid = Int32(fields[1]), pid > 1, ["pane", "tmux", "known"].contains(fields[2]),
+              fields[3].hasPrefix("/"),
+              !fields[3].unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
+        return ClaudeProcess(pid: pid, configDirectory: String(fields[3]), throughTmux: fields[2] == "tmux")
     }
 
     private static func readLine(_ data: inout Data.SubSequence) -> String? {
