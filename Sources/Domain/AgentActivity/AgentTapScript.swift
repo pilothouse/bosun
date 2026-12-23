@@ -1,0 +1,163 @@
+extension AgentTap {
+    /// The poll script (see `AgentTap`). Arguments, per pane: `[pid=<pid>] <pane id> <known session id
+    /// or -> <offset or -1>`; `pid=` names the Claude Code process the last poll found there (#156).
+    /// Output, per pane in argument order: `BOSUN-TAP 1`, `session <session file as one line>` (or
+    /// `session -`), then `claude <pid> <config dir>`, optionally `chunk <start> <end>` + exactly
+    /// `end - start` transcript bytes + a newline, then `BOSUN-TAP END`.
+    ///
+    /// A known process that still runs and is still registered is the answer, with no `ps` and no tmux.
+    /// Otherwise the pane is searched; on macOS one `ps -E` per run lists the tagged processes of every
+    /// pane in it. macOS `/bin/sh` is bash 3.2, which misparses `case … )` inside `$( … )`.
+    public static let script = """
+    cap=\(chunkCap)
+    # A poll runs no rc files, so tmux from Homebrew or /usr/local may be off PATH.
+    PATH="$PATH:/usr/local/bin:/opt/homebrew/bin"
+    tagged=""; listed=""
+    # Every tagged process on macOS as `<pid> <pane id>` words, from one `ps -E` for all panes of the run.
+    # Only tags in the UUID alphabet: the list is word-split unquoted below.
+    list_tagged() {
+      ps -E -ww -A -o pid=,command= 2>/dev/null | awk -v v="\(paneTagVariable)=" '{
+        for (i = 2; i <= NF; i++) if (index($i, v) == 1) { t = substr($i, length(v) + 1); if (t ~ /^[0-9A-Fa-f-]+$/) print $1, t }
+      }'
+    }
+    # Every process carrying the pane's tag: the pane's shell, Claude, Claude's children. Sets `pids`.
+    tagged_pids() {
+      if [ -r /proc/self/environ ]; then
+        pids=$(grep -l -F "\(paneTagVariable)=$pane" /proc/[0-9]*/environ 2>/dev/null | sed 's|^/proc/||; s|/environ$||')
+        return 0
+      fi
+      pids=""; p=""
+      for w in $tagged; do
+        if [ -z "$p" ]; then p="$w"; else
+          [ "$w" = "$pane" ] && pids="$pids $p"
+          p=""
+        fi
+      done
+    }
+    # CLAUDE_CONFIG_DIR as set in a process's own environment, if it is.
+    config_dir_of() {
+      if [ -r "/proc/$1/environ" ]; then
+        tr '\\000' '\\n' < "/proc/$1/environ" | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -n 1
+      else
+        ps -E -ww -p "$1" -o command= 2>/dev/null | tr ' ' '\\n' | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -n 1
+      fi
+    }
+    # Of the given pids, the session file of the newest one Claude Code registered (<config>/sessions/<pid>.json).
+    session_of() {
+      found=""
+      for pid in $1; do
+        for d in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME/.claude"; do
+          f="$d/sessions/$pid.json"
+          if [ -f "$f" ]; then
+            if [ -z "$found" ] || [ "$f" -nt "$found" ]; then found="$f"; fi
+            break
+          fi
+        done
+      done
+      if [ -z "$found" ]; then
+        for pid in $1; do
+          d=$(config_dir_of "$pid")
+          f="$d/sessions/$pid.json"
+          if [ -n "$d" ] && [ -f "$f" ]; then
+            if [ -z "$found" ] || [ "$f" -nt "$found" ]; then found="$f"; fi
+          fi
+        done
+      fi
+      echo "$found"
+    }
+    # The session file of the process the last poll found ($1), if it still runs and is still registered.
+    # Sets `best`; lists no process.
+    known_session() {
+      kill -0 "$1" 2>/dev/null || return 0
+      for d in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME/.claude"; do
+        if [ -f "$d/sessions/$1.json" ]; then best="$d/sessions/$1.json"; return 0; fi
+      done
+      d=$(config_dir_of "$1")
+      if [ -n "$d" ] && [ -f "$d/sessions/$1.json" ]; then best="$d/sessions/$1.json"; fi
+    }
+    # The given pids and every process below them.
+    tree_of() {
+      roots=$(echo $1)
+      [ -n "$roots" ] || return 0
+      ps -A -o pid= -o ppid= 2>/dev/null | awk -v roots="$roots" '
+        BEGIN { n = split(roots, r, " "); for (i = 1; i <= n; i++) keep[r[i]] = 1 }
+        { parent[$1] = $2 }
+        END {
+          grew = 1
+          while (grew) {
+            grew = 0
+            for (p in parent) if (!(p in keep) && (parent[p] in keep)) { keep[p] = 1; grew = 1 }
+          }
+          for (p in keep) print p
+        }'
+    }
+    # tmux (#144): a tab that attaches to tmux tags only the tmux client; Claude runs under the server, which
+    # is usually older than the tab. For each tmux server of this user whose client carries the tag: a
+    # `client` line, `active <pid>` for the pane the client shows, `pane <pid>` for every pane of its session.
+    tmux_view() {
+      command -v tmux >/dev/null 2>&1 || return 0
+      for sock in "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"/*; do
+        [ -e "$sock" ] || continue
+        tmux -S "$sock" list-clients -F '#{client_pid} #{session_id} #{pane_pid}' 2>/dev/null |
+          while read -r cpid sess active; do
+            printf '%s\\n' $1 | grep -qx "$cpid" || continue
+            echo "client"
+            [ -n "$active" ] && echo "active $active"
+            tmux -S "$sock" list-panes -s -t "$sess" -F '#{pane_pid}' 2>/dev/null | sed 's/^/pane /'
+          done
+      done
+    }
+    while [ $# -ge 3 ]; do
+      known=""
+      case "$1" in pid=*) known="${1#pid=}"; shift ;; esac
+      [ $# -ge 3 ] || break
+      pane="$1"; want="$2"; offset="$3"; shift 3
+      echo "BOSUN-TAP 1"
+      best=""
+      [ -n "$known" ] && known_session "$known"
+      if [ -z "$best" ]; then
+        if [ -z "$listed" ] && [ ! -r /proc/self/environ ]; then tagged=$(list_tagged); listed=1; fi
+        tagged_pids
+        view=$(tmux_view "$pids")
+        if [ -n "$view" ]; then
+          # The active pane's Claude, else any in the session; never the plain tag search: a server this tab's
+          # client started copied the tag into its global environment, so other tabs' sessions carry it too.
+          best=$(session_of "$(tree_of "$(echo "$view" | sed -n 's/^active //p')")")
+          [ -z "$best" ] && best=$(session_of "$(tree_of "$(echo "$view" | sed -n 's/^pane //p')")")
+        else
+          best=$(session_of "$pids")
+        fi
+      fi
+      if [ -z "$best" ]; then echo "session -"; echo "BOSUN-TAP END"; continue; fi
+      dir="${best%/sessions/*}"
+      line=$(tr -d '\\n' < "$best" | head -c \(sessionFileCap))
+      printf 'session %s\\n' "$line"
+      claude="${best##*/}"
+      printf 'claude %s %s\\n' "${claude%.json}" "$dir"
+      # The session id, read in the shell: the value after the last "sessionId" key, UUID alphabet only.
+      sid=${line##*'"sessionId"'}
+      [ "$sid" = "$line" ] && sid=""
+      sid=${sid#*'"'}; sid=${sid%%'"'*}
+      case "$sid" in *[!A-Za-z0-9-]*) sid="" ;; esac
+      # The newest transcript of that session.
+      t=""
+      if [ -n "$sid" ]; then
+        for f in "$dir"/projects/*/"$sid.jsonl"; do
+          if [ -f "$f" ] && { [ -z "$t" ] || [ "$f" -nt "$t" ]; }; then t="$f"; fi
+        done
+      fi
+      if [ -n "$t" ]; then
+        for size in $(wc -c < "$t"); do :; done
+        start="$offset"
+        if [ "$sid" != "$want" ] || [ "$start" -lt 0 ] || [ "$start" -gt "$size" ]; then start=$((size - cap)); fi
+        [ $((size - start)) -gt "$cap" ] && start=$((size - cap))
+        [ "$start" -lt 0 ] && start=0
+        echo "chunk $start $size"
+        [ "$size" -gt "$start" ] && tail -c +$((start + 1)) "$t" | head -c $((size - start))
+        echo
+      fi
+      echo "BOSUN-TAP END"
+    done
+
+    """
+}

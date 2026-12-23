@@ -275,4 +275,79 @@ final class ProcessAgentTapRunnerTests: XCTestCase {
         let result = try await poll(pane: pane)
         XCTAssertEqual(result?.sessionId, "sess-plain")
     }
+
+    // MARK: A known process and several panes (#156)
+
+    private func reports(_ queries: [AgentTapQuery], pollerConfigDir: String? = nil) async throws -> [AgentTapReport?] {
+        let base = AgentTap.invocation(target: .local, queries: queries)
+        let path = root.appendingPathComponent("bin").path + ":" + (ProcessInfo.processInfo.environment["PATH"] ?? "")
+        let run = AgentTapInvocation(executable: base.executable, arguments: base.arguments,
+                                     environment: ["CLAUDE_CONFIG_DIR": pollerConfigDir ?? config.path,
+                                                   "HOME": root.path, "TMUX_TMPDIR": root.path, "PATH": path],
+                                     stdin: base.stdin)
+        return AgentTap.reports(try await ProcessAgentTapRunner().run(run), count: queries.count)
+    }
+
+    private func query(_ pane: UUID, pid: Int32? = nil, session: String? = nil, offset: Int = -1) -> AgentTapQuery {
+        AgentTapQuery(pane: pane, sessionId: session, offset: offset, claudePid: pid)
+    }
+
+    func testReportsTheProcessItFoundAndItsConfigFolder() async throws {
+        try startClaude(tag: pane, session: "sess-1")
+        let pid = try XCTUnwrap(started.last?.processIdentifier)
+        let result = try await reports([query(pane)])
+        XCTAssertEqual(result.first??.claude, ClaudeProcess(pid: pid, configDirectory: config.path))
+    }
+
+    /// The known process is checked before any search: here it carries no tag, so only that check finds it.
+    func testAKnownProcessThatStillRunsIsTheAnswerWithoutASearch() async throws {
+        let untagged = try startStandIn().processIdentifier
+        try register(untagged, session: "sess-known")
+        try writeTranscript("sess-known", line)
+        let result = try await reports([query(pane, pid: untagged)])
+        XCTAssertEqual(result.first??.poll.sessionId, "sess-known")
+        XCTAssertEqual(result.first??.poll.chunk?.bytes.count, line.utf8.count)
+        XCTAssertEqual(result.first??.claude?.pid, untagged)
+    }
+
+    func testAKnownProcessThatExitedIsSearchedFor() async throws {
+        let gone = try startStandIn()
+        try register(gone.processIdentifier, session: "sess-gone")
+        gone.terminate()
+        let reaped = Date() + 3
+        while gone.isRunning, Date() < reaped { try await Task.sleep(for: .milliseconds(20)) }
+        try startClaude(tag: pane, session: "sess-now")
+        let result = try await reports([query(pane, pid: gone.processIdentifier, session: "sess-gone", offset: 0)])
+        XCTAssertEqual(result.first??.poll.sessionId, "sess-now")
+    }
+
+    func testAKnownProcessNoLongerRegisteredIsSearchedFor() async throws {
+        let unregistered = try startStandIn().processIdentifier
+        let result = try await reports([query(pane, pid: unregistered)])
+        XCTAssertEqual(result.first??.poll, AgentTapPoll(sessionId: nil, chunk: nil))
+    }
+
+    /// A remote poll doesn't run the user's rc files: the known process's own environment names its folder.
+    func testAKnownProcessUnderAConfigDirSetOnlyInItsEnvironment() async throws {
+        let custom = root.appendingPathComponent("custom-claude")
+        try FileManager.default.createDirectory(at: custom.appendingPathComponent("sessions"),
+                                                withIntermediateDirectories: true)
+        let claude = try startStandIn(environment: ["CLAUDE_CONFIG_DIR": custom.path]).processIdentifier
+        try register(claude, session: "sess-c", configDir: custom)
+        let result = try await reports([query(pane, pid: claude)],
+                                       pollerConfigDir: root.appendingPathComponent("unset").path)
+        XCTAssertEqual(result.first??.poll.sessionId, "sess-c")
+        XCTAssertEqual(result.first??.claude?.configDirectory, custom.path)
+    }
+
+    func testOnePollAnswersSeveralPanesInOrder() async throws {
+        let other = UUID(), idle = UUID()
+        try startClaude(tag: pane, session: "sess-a")
+        try startClaude(tag: other, session: "sess-b")
+        try writeTranscript("sess-b", line)
+        let result = try await reports([query(pane), query(idle), query(other)])
+        XCTAssertEqual(result.map { $0?.poll.sessionId }, ["sess-a", nil, "sess-b"])
+        XCTAssertEqual(result[1]?.poll, AgentTapPoll(sessionId: nil, chunk: nil))
+        XCTAssertEqual(result[2]?.poll.chunk?.bytes.count, line.utf8.count)
+    }
 }
