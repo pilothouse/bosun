@@ -41,8 +41,8 @@ final class OwnersController {
     private let gate: RefreshGate
     private var timer: Timer?
     private var wasActive = false
-    /// A tick found the gate closed and stopped the ticking: the gate opening restarts it.
-    private var heldByGate = false
+    /// A tick that found the gate closed and stopped the ticking: the gate opening restarts it.
+    private var hold = HeldRefresh()
     /// Bumped by `signedOut()`, so an answer that arrives after sign-out can't refill the sidebar.
     private var generation = 0
     private var notes = 0
@@ -72,15 +72,15 @@ final class OwnersController {
         refresh(force: false)
     }
 
-    /// The gate opened: tick again, and catch up on the refresh the closed gate held back.
+    /// The gate is open: if it held a refresh back, tick again and catch up on it.
     func gateOpened() {
-        guard heldByGate, isActive else { return }
+        guard hold.gateOpened(), isActive else { return }
         startTicking()
         refresh(force: false)
     }
 
     private func startTicking() {
-        heldByGate = false
+        hold.drop()
         let timer = Timer.scheduledTimer(withTimeInterval: Self.tickInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -91,14 +91,14 @@ final class OwnersController {
     private func stopTicking() {
         timer?.invalidate()
         timer = nil
-        heldByGate = false
+        hold.drop()
     }
 
     /// Nobody to show a refresh to: stop ticking until the gate opens (`gateOpened`).
     private func tick() {
-        guard gate.isOpen else {
-            stopTicking()
-            heldByGate = true
+        guard hold.comeDue(gateOpen: gate.isOpen) else {
+            timer?.invalidate()
+            timer = nil
             return
         }
         refresh(force: false)

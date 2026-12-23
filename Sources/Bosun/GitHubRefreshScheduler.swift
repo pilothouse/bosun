@@ -38,8 +38,8 @@ final class GitHubRefreshScheduler {
     private var inFlight = false
     /// The interval the pending fire was planned with; a different one in the store re-plans it.
     private var plannedInterval: TimeInterval?
-    /// A tick found the gate closed and planned nothing: the gate opening runs it.
-    private var heldByGate = false
+    /// A tick that found the gate closed and planned nothing: the gate opening runs it.
+    private var hold = HeldRefresh()
 
     init(store: Store, data: GitHubDataController, api: GitHubAPI, gate: RefreshGate) {
         self.store = store
@@ -59,21 +59,20 @@ final class GitHubRefreshScheduler {
             start()
         } else if !shouldRun, timer != nil {
             stop()
-        } else if shouldRun, !heldByGate, plannedInterval != interval {
+        } else if shouldRun, !hold.isHeld, plannedInterval != interval {
             planNextTick()
         }
     }
 
-    /// The gate opened: run the tick it held back (the planner decides whether anything is due).
+    /// The gate is open: run the tick it held back, if any (the planner decides whether anything is due).
     func gateOpened() {
-        guard timer != nil, heldByGate else { return }
-        heldByGate = false
+        guard timer != nil, hold.gateOpened() else { return }
         Task { await tick() }
     }
 
     private func start() {
         lastRefreshed = [:]
-        heldByGate = false
+        hold.drop()
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.setEventHandler { [weak self] in Task { @MainActor in await self?.tick() } }
         self.timer = timer
@@ -86,7 +85,7 @@ final class GitHubRefreshScheduler {
         timer = nil
         inFlight = false
         plannedInterval = nil
-        heldByGate = false
+        hold.drop()
     }
 
     /// Arm the one-shot timer for the next fire date. Wall-clock based, so a fire that came due while
@@ -104,7 +103,7 @@ final class GitHubRefreshScheduler {
         // A change may have disabled it or signed out between fires — stop rather than fetch.
         guard store.githubAutoRefreshEnabled, store.authState == .signedIn else { stop(); return }
         // Nobody to show it to: plan nothing until the gate opens (`gateOpened`).
-        guard gate.isOpen else { heldByGate = true; return }
+        guard hold.comeDue(gateOpen: gate.isOpen) else { return }
         // Respect the manual-refresh debounce, and don't stack ticks on top of each other.
         guard !store.isRefreshing, !inFlight else { planNextTick(); return }
         inFlight = true
