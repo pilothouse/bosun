@@ -20,6 +20,18 @@ public enum AvatarCacheEviction {
         }
     }
 
+    /// How fine the last-access stamp needs to be. The LRU only has to tell this week's avatars from
+    /// last month's, so a hit rewrites the stamp at most once per this long (#160): rewriting it on
+    /// every hit was a metadata write per avatar per relayout.
+    public static let accessResolution: TimeInterval = 24 * 60 * 60
+
+    /// Whether a cache hit should move the file's last-access stamp to `now`: once it is
+    /// `accessResolution` old, or when it lies in the future (a clock that moved back).
+    public static func shouldRefreshAccess(lastAccess: Date, now: Date) -> Bool {
+        let age = now.timeIntervalSince(lastAccess)
+        return age < 0 || age >= accessResolution
+    }
+
     /// Keys to delete so the total on-disk size drops to `maxBytes` or below, evicting
     /// least-recently-accessed first and stopping the moment the budget is met (never over-evicts).
     /// Returns `[]` when already within budget.

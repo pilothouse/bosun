@@ -1,4 +1,5 @@
 import AppKit
+import Domain
 import Infrastructure
 
 /// Loads and caches avatar/org-icon images for `AvatarView`. App-layer glue: it owns the in-memory
@@ -27,11 +28,12 @@ final class AvatarLoader {
     /// first response lands; the first completion populates the cache and every later relayout hits
     /// the synchronous path. Holds only closures (which capture their view weakly), never views.
     private var inFlight: [URL: [(NSImage) -> Void]] = [:]
-    /// URLs that resolved to a non-image / error, so we don't re-request a known-bad avatar on every
-    /// relayout (the placeholder initials stay).
-    private var failed: Set<URL> = []
+    /// URLs that resolved to a non-image / error, and when, so a known-bad avatar isn't re-requested on
+    /// every relayout (the placeholder initials stay) — only once `AvatarFetchPolicy.failureRetryDelay`
+    /// passed, so avatars that failed while offline at launch still arrive (#160).
+    private var failed: [URL: Date] = [:]
 
-    init(session: URLSession = .shared,
+    init(session: URLSession = AvatarLoader.makeSession(),
          disk: DiskImageCache = DiskImageCache(directory: DiskImageCache.defaultDirectory())) {
         self.session = session
         self.disk = disk
@@ -39,6 +41,15 @@ final class AvatarLoader {
         // An evicted image just reloads from disk (one flash).
         cache.countLimit = 200
         Task { await disk.trim() }   // reclaim any over-budget files left by a prior run, at launch
+    }
+
+    /// The avatars' own session. `disk` already keeps every avatar, so the session keeps none:
+    /// `URLSession.shared` stored each one a second time in the shared URL cache (#160).
+    nonisolated static func makeSession() -> URLSession {
+        let configuration = URLSessionConfiguration.default
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration)
     }
 
     /// Synchronous cache read — the no-flicker path used inside `AvatarView.init`.
@@ -49,7 +60,10 @@ final class AvatarLoader {
     /// (the caller keeps showing initials).
     func load(_ url: URL, completion: @escaping (NSImage) -> Void) {
         if let hit = cache.object(forKey: url as NSURL) { completion(hit); return }
-        if failed.contains(url) { return }
+        if let failedAt = failed[url] {
+            guard AvatarFetchPolicy.mayRetry(failedAt: failedAt, now: Date()) else { return }
+            failed[url] = nil
+        }
         if inFlight[url] != nil { inFlight[url]?.append(completion); return }
         inFlight[url] = [completion]
 
@@ -60,21 +74,24 @@ final class AvatarLoader {
                 cache.setObject(image, forKey: url as NSURL)
                 waiters.forEach { $0(image) }
             } else {
-                failed.insert(url)
+                failed[url] = Date()
             }
         }
     }
 
     /// Off the main actor: resolve the image from disk first, then the network. `DiskImageCache.data`
     /// and `URLSession.data` both suspend without blocking the UI, and `decode` downsamples in this
-    /// async context. On a network hit the raw bytes are written to disk so the next launch
+    /// async context. GitHub is asked for the avatar at `maxPixelSize` (`AvatarFetchPolicy.sized`), not
+    /// its ~460 px original; both caches stay keyed by the URL the API gave, so files cached at full
+    /// size before keep serving. On a network hit the raw bytes are written to disk so the next launch
     /// reads them without a fetch. We only *construct* the image here — assigning it to a layer
     /// happens back on `@MainActor` in the caller. A corrupt disk file simply fails to decode and
     /// falls through to the network (then the caller's monogram), so it degrades gracefully.
     nonisolated private static func resolve(_ url: URL, disk: DiskImageCache,
                                             session: URLSession) async -> NSImage? {
         if let data = await disk.data(for: url), let image = decode(data) { return image }
-        guard let (data, response) = try? await session.data(from: url) else { return nil }
+        let request = AvatarFetchPolicy.sized(url, pixels: maxPixelSize)
+        guard let (data, response) = try? await session.data(from: request) else { return nil }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return nil }
         guard let image = decode(data) else { return nil }
         await disk.store(data, for: url)
