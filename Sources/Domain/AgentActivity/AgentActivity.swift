@@ -142,27 +142,3 @@ public struct AgentActivity: Equatable, Sendable {
         }
     }
 }
-
-/// How soon a pane is polled again (#137): quickly while its transcript grows, slower when it's idle,
-/// slowest when no Claude session runs there or the poll failed. An SSH pane whose control socket isn't
-/// up yet (still authenticating, or reconnecting) is looked at again soon, without running anything.
-public enum AgentTapSchedule {
-    public enum Outcome: Equatable, Sendable {
-        case grew, idle, noSession, failed, notConnected
-    }
-
-    public static func delay(after outcome: Outcome) -> TimeInterval {
-        switch outcome {
-        case .notConnected: return 3
-        case .grew: return 2
-        case .idle: return 5
-        case .noSession, .failed: return 15
-        }
-    }
-
-    /// Classify a poll by comparing the activity before and after it.
-    public static func outcome(before: AgentActivity, after: AgentActivity) -> Outcome {
-        guard after.sessionId != nil else { return .noSession }
-        return after.sessionId != before.sessionId || after.offset != before.offset ? .grew : .idle
-    }
-}

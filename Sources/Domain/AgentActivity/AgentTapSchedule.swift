@@ -1,0 +1,99 @@
+import Foundation
+
+/// How soon a pane is polled again (#137): quickly while its transcript grows, slower when it's idle,
+/// slowest when no Claude session runs there or the poll failed. An SSH pane whose control socket isn't
+/// up yet (still authenticating, or reconnecting) is looked at again soon, without running anything.
+///
+/// Nobody watching, nothing polled (#156): no poll runs while the window can't be seen, polls run three
+/// times slower while another app is frontmost, and a tile off the page (another page, filtered out,
+/// not the Focus hero) is polled no faster than an idle one.
+public enum AgentTapSchedule {
+    public enum Outcome: Equatable, Sendable {
+        case grew, idle, noSession, failed, notConnected
+    }
+
+    /// How much slower polls run while Bosun isn't the frontmost app but its window is still in view.
+    public static let inactiveFactor: Double = 3
+
+    /// How long a found Claude process is trusted before the pane is searched from scratch again: tmux
+    /// may show another pane by now, or a newer Claude may run in the same pane.
+    public static let rescanInterval: TimeInterval = 30
+
+    /// How much early a local pane's search may run to share another pane's: searches line up, and one
+    /// `ps` serves them all.
+    public static let searchSlack: TimeInterval = 5
+
+    public static func delay(after outcome: Outcome) -> TimeInterval {
+        switch outcome {
+        case .notConnected: return 3
+        case .grew: return 2
+        case .idle: return 5
+        case .noSession, .failed: return 15
+        }
+    }
+
+    /// The delay before a pane's next poll, given where its tile is and whether Bosun is frontmost.
+    public static func delay(after outcome: Outcome, tileShown: Bool, appActive: Bool) -> TimeInterval {
+        let base = delay(after: outcome)
+        let paced = tileShown ? base : max(base, delay(after: .idle))
+        return appActive ? paced : paced * inactiveFactor
+    }
+
+    /// Whether panes are polled at all: the setting is on, Mission Control shows, and someone can see
+    /// the window (`WindowPresence.isSeen`).
+    public static func polls(enabled: Bool, missionControl: Bool, windowSeen: Bool) -> Bool {
+        enabled && missionControl && windowSeen
+    }
+
+    /// Classify a poll by comparing the activity before and after it.
+    public static func outcome(before: AgentActivity, after: AgentActivity) -> Outcome {
+        guard after.sessionId != nil else { return .noSession }
+        return after.sessionId != before.sessionId || after.offset != before.offset ? .grew : .idle
+    }
+}
+
+/// The poller's bookkeeping for one pane (#156): when it was last polled and what that found, the Claude
+/// Code process found there, and when the pane was last searched from scratch.
+public struct AgentTapPaneState: Equatable, Sendable {
+    public private(set) var polledAt: Date?
+    public private(set) var outcome: AgentTapSchedule.Outcome?
+    public private(set) var claude: ClaudeProcess?
+    public private(set) var searchedAt: Date?
+
+    public init() {}
+
+    /// Whether the pane is due for a poll at `now`. A pane never polled is due at once.
+    public func isDue(at now: Date, tileShown: Bool, appActive: Bool) -> Bool {
+        guard let polledAt, let outcome else { return true }
+        return now >= polledAt + AgentTapSchedule.delay(after: outcome, tileShown: tileShown, appActive: appActive)
+    }
+
+    /// The Claude process the next poll checks first, or nil when the pane must be searched from
+    /// scratch: none was found, or the last search is `rescanInterval` old.
+    public func knownClaude(at now: Date) -> ClaudeProcess? {
+        guard let claude, let searchedAt, now < searchedAt + AgentTapSchedule.rescanInterval else { return nil }
+        return claude
+    }
+
+    /// Whether a poll at `now` is due and would search the pane from scratch.
+    public func wantsSearch(at now: Date, tileShown: Bool, appActive: Bool) -> Bool {
+        isDue(at: now, tileShown: tileShown, appActive: appActive) && knownClaude(at: now) == nil
+    }
+
+    /// Record a poll that finished at `now`: its outcome, the process it found, and whether it searched
+    /// from scratch. A failed poll keeps what was known — a flaky link never forgets the process.
+    public mutating func record(_ outcome: AgentTapSchedule.Outcome, claude: ClaudeProcess?, searched: Bool,
+                                at now: Date) {
+        polledAt = now
+        self.outcome = outcome
+        guard outcome != .failed else { return }
+        self.claude = claude
+        if searched { searchedAt = now }
+    }
+
+    /// An SSH pane whose control socket isn't up yet: nothing ran; it is looked at again soon.
+    public mutating func recordNotConnected(at now: Date) {
+        polledAt = now
+        outcome = .notConnected
+    }
+}

@@ -1,0 +1,106 @@
+import XCTest
+@testable import Domain
+
+/// When panes are polled (#156): not at all while nobody can see the tiles, slower while Bosun isn't
+/// frontmost or a tile is off the page, and when a known Claude process is searched for again.
+final class AgentTapScheduleTests: XCTestCase {
+    private let t0 = Date(timeIntervalSinceReferenceDate: 1_000_000)
+    private let claude = ClaudeProcess(pid: 4242, configDirectory: "/c")
+
+    // MARK: Whether anything polls
+
+    func testPollingRunsOnlyWhileTheTilesCanBeSeen() {
+        XCTAssertTrue(AgentTapSchedule.polls(enabled: true, missionControl: true, windowSeen: true))
+        XCTAssertFalse(AgentTapSchedule.polls(enabled: true, missionControl: true, windowSeen: false))
+        XCTAssertFalse(AgentTapSchedule.polls(enabled: true, missionControl: false, windowSeen: true))
+        XCTAssertFalse(AgentTapSchedule.polls(enabled: false, missionControl: true, windowSeen: true))
+    }
+
+    // MARK: Cadence
+
+    func testAShownTileOfTheFrontmostAppKeepsTheOutcomesDelay() {
+        for outcome in [AgentTapSchedule.Outcome.grew, .idle, .noSession, .failed, .notConnected] {
+            XCTAssertEqual(AgentTapSchedule.delay(after: outcome, tileShown: true, appActive: true),
+                           AgentTapSchedule.delay(after: outcome), "\(outcome)")
+        }
+    }
+
+    func testAnOffPageTileIsPolledNoFasterThanAnIdleOne() {
+        let idle = AgentTapSchedule.delay(after: .idle)
+        XCTAssertEqual(AgentTapSchedule.delay(after: .grew, tileShown: false, appActive: true), idle)
+        XCTAssertEqual(AgentTapSchedule.delay(after: .noSession, tileShown: false, appActive: true),
+                       AgentTapSchedule.delay(after: .noSession))
+    }
+
+    func testPollsRunThreeTimesSlowerWhileAnotherAppIsFrontmost() {
+        XCTAssertEqual(AgentTapSchedule.delay(after: .grew, tileShown: true, appActive: false),
+                       3 * AgentTapSchedule.delay(after: .grew))
+        XCTAssertEqual(AgentTapSchedule.delay(after: .grew, tileShown: false, appActive: false),
+                       3 * AgentTapSchedule.delay(after: .idle))
+    }
+
+    // MARK: A pane's state
+
+    func testANewPaneIsDueAtOnce() {
+        XCTAssertTrue(AgentTapPaneState().isDue(at: t0, tileShown: false, appActive: false))
+    }
+
+    func testAPaneIsDueAgainAfterItsDelay() {
+        var state = AgentTapPaneState()
+        state.record(.grew, claude: claude, searched: true, at: t0)
+        XCTAssertFalse(state.isDue(at: t0 + 1, tileShown: true, appActive: true))
+        XCTAssertTrue(state.isDue(at: t0 + 2, tileShown: true, appActive: true))
+        // The same pane off the page waits for the idle delay.
+        XCTAssertFalse(state.isDue(at: t0 + 2, tileShown: false, appActive: true))
+        XCTAssertTrue(state.isDue(at: t0 + 5, tileShown: false, appActive: true))
+    }
+
+    func testTheProcessASearchFoundIsCheckedFirstUntilTheRescanInterval() {
+        var state = AgentTapPaneState()
+        state.record(.grew, claude: claude, searched: true, at: t0)
+        XCTAssertEqual(state.knownClaude(at: t0 + 29), claude)
+        XCTAssertNil(state.knownClaude(at: t0 + AgentTapSchedule.rescanInterval))
+    }
+
+    /// Checking the known process isn't a search: it doesn't put off the next one.
+    func testAPollOfTheKnownProcessKeepsTheSearchsAge() {
+        var state = AgentTapPaneState()
+        state.record(.grew, claude: claude, searched: true, at: t0)
+        state.record(.idle, claude: claude, searched: false, at: t0 + 20)
+        XCTAssertNil(state.knownClaude(at: t0 + AgentTapSchedule.rescanInterval))
+    }
+
+    func testNoSessionForgetsTheProcess() {
+        var state = AgentTapPaneState()
+        state.record(.grew, claude: claude, searched: true, at: t0)
+        state.record(.noSession, claude: nil, searched: true, at: t0 + 2)
+        XCTAssertNil(state.knownClaude(at: t0 + 3))
+    }
+
+    /// A flaky link never forgets what was found.
+    func testAFailedPollKeepsTheKnownProcess() {
+        var state = AgentTapPaneState()
+        state.record(.grew, claude: claude, searched: true, at: t0)
+        state.record(.failed, claude: nil, searched: false, at: t0 + 2)
+        XCTAssertEqual(state.knownClaude(at: t0 + 3), claude)
+        XCTAssertFalse(state.isDue(at: t0 + 3, tileShown: true, appActive: true))
+    }
+
+    func testAPaneWithoutAKnownProcessWantsASearchWhenDue() {
+        var state = AgentTapPaneState()
+        XCTAssertTrue(state.wantsSearch(at: t0, tileShown: true, appActive: true))
+        state.record(.noSession, claude: nil, searched: true, at: t0)
+        XCTAssertFalse(state.wantsSearch(at: t0 + 10, tileShown: true, appActive: true))
+        XCTAssertTrue(state.wantsSearch(at: t0 + 15, tileShown: true, appActive: true))
+        state.record(.grew, claude: claude, searched: true, at: t0 + 15)
+        XCTAssertFalse(state.wantsSearch(at: t0 + 17, tileShown: true, appActive: true))
+        XCTAssertTrue(state.wantsSearch(at: t0 + 45, tileShown: true, appActive: true))
+    }
+
+    func testAnSSHPaneNotConnectedYetIsLookedAtAgainSoon() {
+        var state = AgentTapPaneState()
+        state.recordNotConnected(at: t0)
+        XCTAssertFalse(state.isDue(at: t0 + 2, tileShown: true, appActive: true))
+        XCTAssertTrue(state.isDue(at: t0 + 3, tileShown: true, appActive: true))
+    }
+}
