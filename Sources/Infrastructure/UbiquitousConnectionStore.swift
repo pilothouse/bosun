@@ -241,33 +241,46 @@ public actor UbiquitousConnectionStore: ConnectionStore {
             return
         }
         let merged = ConnectionSyncMerge.merge(local: localSnapshot, remote: remote)
+        // A peer re-publishing what we already hold lands here too, as an external change. Each side
+        // is touched only when the merge differs from it (#160): the local files and the rail when the
+        // remote brought something in, iCloud when this device holds something the remote lacks — so a
+        // newer local edit still reaches the other devices. Decoded values are compared, not bytes, so
+        // another build's encoding of the same snapshot isn't news, and fields a newer build wrote that
+        // this one can't read aren't stripped by a pointless re-push.
+        let localChanged = merged != localSnapshot
+        let remoteChanged = merged != remote
 
         // If the merged result can't be written locally there is nothing to push and nothing to
         // repaint: pushing anyway would publish a state this device does not actually hold, and the
         // rail would reload to the unmerged list. Stop here instead, leaving the cloud untouched.
-        do {
-            try await local.replaceAll(connections: merged.connections, folders: merged.folders)
-        } catch {
-            report(.failed("couldn't save the merged connections locally"))
-            return
+        if localChanged {
+            do {
+                try await local.replaceAll(connections: merged.connections, folders: merged.folders)
+            } catch {
+                report(.failed("couldn't save the merged connections locally"))
+                return
+            }
+            meta = SyncMeta(
+                connectionTombstones: merged.connectionTombstones,
+                folderTombstones: merged.folderTombstones,
+                connectionsOrderUpdatedAt: merged.connectionsOrderUpdatedAt,
+                foldersOrderUpdatedAt: merged.foldersOrderUpdatedAt)
         }
-        meta = SyncMeta(
-            connectionTombstones: merged.connectionTombstones,
-            folderTombstones: merged.folderTombstones,
-            connectionsOrderUpdatedAt: merged.connectionsOrderUpdatedAt,
-            foldersOrderUpdatedAt: merged.foldersOrderUpdatedAt)
+        // Nothing to push still means in sync: this device just read iCloud and holds the same thing.
+        var outcome = remoteChanged ? commit(merged) : .synced(Date())
         // A lost sidecar costs tombstones (deleted records would resurrect on a later merge), which is
         // worth reporting, but the merge itself landed — so the rail still reloads below.
-        var outcome = commit(merged)
-        do {
-            try persistMeta()
-        } catch {
-            if case .synced = outcome {
-                outcome = .failed("synced, but couldn't save the local sync record")
+        if localChanged {
+            do {
+                try persistMeta()
+            } catch {
+                if case .synced = outcome {
+                    outcome = .failed("synced, but couldn't save the local sync record")
+                }
             }
         }
         report(outcome)
-        onRemoteChange?()
+        if localChanged { onRemoteChange?() }
     }
 
     /// Hand an outcome to the App layer, which logs it and shows it in Settings.
