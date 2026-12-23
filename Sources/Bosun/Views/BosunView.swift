@@ -80,6 +80,7 @@ final class CenterColumnView: FlippedView {
             // mid-drag (#65).
             self.dragSign = CGFloat(SplitLayout.dragGrowsTerminal(axis: self.store.splitAxis,
                                                                   terminalLeading: self.store.terminalLeading))
+            self.detail.setSplitDragging(true)
         }
         handle.onDrag = { [weak self] delta in
             guard let self else { return }
@@ -99,8 +100,12 @@ final class CenterColumnView: FlippedView {
             }
             self.needsLayout = true
         }
-        // Persist the final size once the drag ends, not on every frame.
-        handle.onEnd = { [weak self] in self?.store.persist() }
+        // Persist the final size once the drag ends, not on every frame; the detail pane lays its
+        // content out at the final width (it re-lays it at most 10×/s during the drag, #159).
+        handle.onEnd = { [weak self] in
+            self?.store.persist()
+            self?.detail.setSplitDragging(false)
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
 
