@@ -25,8 +25,29 @@ final class DeviceFlowSheet: FlippedView {
     override func mouseDown(with event: NSEvent) { onClose?() }
     override func cancelOperation(_ sender: Any?) { onClose?() }
 
+    /// Everything the card draws from the store. The sheet is relaid out on every store change while
+    /// it's open (`BosunView.onChange`), and rebuilds only when one of these changed or its own state
+    /// did (#159).
+    private struct Inputs: Equatable {
+        let themeKey: String
+        let scale: CGFloat
+        let size: NSSize
+        let authState: Store.AuthState
+        let signInReason: String?
+    }
+    private var gate = RebuildGate<Inputs>()
+
+    /// For a change to the sheet's own state, which `Inputs` doesn't carry.
+    private func setNeedsRebuild() {
+        gate.invalidate()
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
+        let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, size: bounds.size,
+                            authState: store.authState, signInReason: store.signInReason)
+        guard gate.shouldRebuild(for: inputs) else { return }
         subviews.forEach { $0.removeFromSuperview() }
         let t = store.theme
         layer?.backgroundColor = NSColor.blackA(0.45).cgColor
@@ -44,6 +65,10 @@ final class DeviceFlowSheet: FlippedView {
         card.frame = NSRect(x: (bounds.width - cardW) / 2,
                             y: max(z(56), (bounds.height - cardH) / 2),
                             width: cardW, height: cardH)
+        // The shadow's shape is the card's rounded rect: without a path Core Animation renders the
+        // card offscreen every frame to find it (#159).
+        card.layer?.shadowPath = CGPath(roundedRect: card.bounds, cornerWidth: z(12), cornerHeight: z(12),
+                                        transform: nil)
         addSubview(card)
         buildCard(card, t: t, w: cardW, h: cardH)
     }
@@ -173,12 +198,12 @@ final class DeviceFlowSheet: FlippedView {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(code, forType: .string)
         justCopied = true
-        needsLayout = true
+        setNeedsRebuild()
         // Revert the button label shortly after, unless the state has moved on.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self, self.justCopied else { return }
             self.justCopied = false
-            self.needsLayout = true
+            self.setNeedsRebuild()
         }
     }
 

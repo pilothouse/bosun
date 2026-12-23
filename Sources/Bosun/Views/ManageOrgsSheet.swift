@@ -70,10 +70,37 @@ final class ManageOrgsSheet: FlippedView {
 
     // MARK: Layout
 
+    /// Everything the card draws from the store. The sheet is relaid out on every store change while
+    /// it's open (`BosunView.onChange`), and rebuilds only when one of these changed or its own state
+    /// did (#159).
+    private struct Inputs: Equatable {
+        let themeKey: String
+        let scale: CGFloat
+        let size: NSSize
+        let orgs: [Org]
+        let visibleOrgs: [Org]
+        let followedOrgs: [String]?
+        let orgOrdering: OrgOrderingMode
+        let orgOrderAscending: Bool
+        let repoOrdering: RepoOrderingMode
+    }
+    private var gate = RebuildGate<Inputs>()
+
+    /// For a change to the sheet's own state, which `Inputs` doesn't carry.
+    private func setNeedsRebuild() {
+        gate.invalidate()
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
         // Never tear the rows down mid-drag — the gesture repositions the live views directly.
         if draggingId != nil { return }
+        let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, size: bounds.size, orgs: store.orgs,
+                            visibleOrgs: store.visibleOrgs, followedOrgs: store.followedOrgs,
+                            orgOrdering: store.orgOrdering, orgOrderAscending: store.orgOrderAscending,
+                            repoOrdering: store.repoOrdering)
+        guard gate.shouldRebuild(for: inputs) else { return }
         subviews.forEach { $0.removeFromSuperview() }
         let t = store.theme
         layer?.backgroundColor = NSColor.blackA(0.45).cgColor
@@ -108,6 +135,10 @@ final class ManageOrgsSheet: FlippedView {
         card.frame = NSRect(x: (bounds.width - cardW) / 2,
                             y: max(z(56), (bounds.height - cardH) / 2),
                             width: cardW, height: cardH)
+        // The shadow's shape is the card's rounded rect: without a path Core Animation renders the
+        // card offscreen every frame to find it (#159).
+        card.layer?.shadowPath = CGPath(roundedRect: card.bounds, cornerWidth: z(12), cornerHeight: z(12),
+                                        transform: nil)
         addSubview(card)
         buildCard(card, t: t, w: cardW, h: cardH, headerH: headerH, listH: listH,
                   followed: followed, unfollowed: unfollowed)
@@ -137,7 +168,7 @@ final class ManageOrgsSheet: FlippedView {
         let orgCap = label("Orgs:", sys(11.5), t.txt3)
         orgCap.frame = NSRect(x: pad, y: orgY + z(5), width: z(44), height: z(16)); card.addSubview(orgCap)
         card.addSubview(dropdownButton(x: ddX, y: orgY, w: ddW, text: Self.orgOrderLabel(store.orgOrdering), t: t) {
-            [weak self] in self?.orgMenuOpen.toggle(); self?.orderMenuOpen = false; self?.needsLayout = true
+            [weak self] in self?.orgMenuOpen.toggle(); self?.orderMenuOpen = false; self?.setNeedsRebuild()
         })
         // The direction chevron is meaningless for the manual drag order, so show it only for the
         // name/activity modes.
@@ -147,14 +178,14 @@ final class ManageOrgsSheet: FlippedView {
         let repoCap = label("Repos:", sys(11.5), t.txt3)
         repoCap.frame = NSRect(x: pad, y: repoY + z(5), width: z(44), height: z(16)); card.addSubview(repoCap)
         card.addSubview(dropdownButton(x: ddX, y: repoY, w: ddW, text: Self.orderLabel(store.repoOrdering), t: t) {
-            [weak self] in self?.orderMenuOpen.toggle(); self?.orgMenuOpen = false; self?.needsLayout = true
+            [weak self] in self?.orderMenuOpen.toggle(); self?.orgMenuOpen = false; self?.setNeedsRebuild()
         })
 
         // A click anywhere else on the card dismisses an open order menu (menu rows/buttons intercept
         // their own clicks; the card otherwise just swallows clicks so they don't reach the backdrop).
         card.onClick = { [weak self] in
             guard let self, self.orgMenuOpen || self.orderMenuOpen else { return }
-            self.orgMenuOpen = false; self.orderMenuOpen = false; self.needsLayout = true
+            self.orgMenuOpen = false; self.orderMenuOpen = false; self.setNeedsRebuild()
         }
 
         if store.orgs.isEmpty {
@@ -253,6 +284,8 @@ final class ManageOrgsSheet: FlippedView {
         menu.layer?.shadowOpacity = 0.45
         menu.layer?.shadowRadius = z(16)
         menu.layer?.shadowOffset = CGSize(width: 0, height: z(-6))
+        menu.layer?.shadowPath = CGPath(roundedRect: menu.bounds, cornerWidth: z(10), cornerHeight: z(10),
+                                        transform: nil)   // no offscreen pass to find the shape (#159)
         menu.layer?.masksToBounds = false
         var my: CGFloat = z(5)
         for (i, opt) in options.enumerated() {
@@ -263,7 +296,7 @@ final class ManageOrgsSheet: FlippedView {
             chk.frame = NSRect(x: z(10), y: z(9), width: z(14), height: z(16)); row.addSubview(chk)
             let ml = label(opt.label, sys(12.5), t.txt)
             ml.frame = NSRect(x: z(30), y: z(9), width: w - z(40), height: z(16)); row.addSubview(ml)
-            row.onClick = { [weak self] in onSelect(i); self?.needsLayout = true }
+            row.onClick = { [weak self] in onSelect(i); self?.setNeedsRebuild() }
             menu.addSubview(row); my += z(36)
         }
         return menu
@@ -278,7 +311,7 @@ final class ManageOrgsSheet: FlippedView {
         chev.layer?.borderWidth = 1; chev.layer?.borderColor = t.cardbr.cgColor
         let cl = label(store.orgOrderAscending ? "▲" : "▼", sys(9), t.txt3, align: .center)
         cl.frame = NSRect(x: 0, y: z(10), width: z(30), height: z(12)); chev.addSubview(cl)
-        chev.onClick = { [weak self] in self?.store.orgOrderAscending.toggle(); self?.needsLayout = true }
+        chev.onClick = { [weak self] in self?.store.orgOrderAscending.toggle(); self?.setNeedsRebuild() }
         return chev
     }
 
@@ -398,11 +431,11 @@ final class ManageOrgsSheet: FlippedView {
     private func startSync() {
         guard !isSyncing else { return }
         isSyncing = true
-        needsLayout = true
+        setNeedsRebuild()
         onSyncOrgs?()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             self?.isSyncing = false
-            self?.needsLayout = true
+            self?.setNeedsRebuild()
         }
     }
 
@@ -430,6 +463,7 @@ final class ManageOrgsSheet: FlippedView {
         row.layer?.shadowOpacity = 0.35
         row.layer?.shadowRadius = z(8)
         row.layer?.shadowOffset = CGSize(width: 0, height: z(2))
+        row.layer?.shadowPath = CGPath(rect: row.bounds, transform: nil)
         row.layer?.masksToBounds = false
         (row as? ClickRow)?.setBase(store.theme.card)
     }
@@ -456,6 +490,7 @@ final class ManageOrgsSheet: FlippedView {
     private func endDrag() {
         guard draggingId != nil else { return }
         draggingId = nil
-        setFollowed(dragOrder)   // persists + triggers the settling rebuild
+        setFollowed(dragOrder)   // persists the new order
+        setNeedsRebuild()        // settle the rows, even when the order didn't change
     }
 }
