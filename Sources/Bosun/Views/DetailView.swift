@@ -43,9 +43,12 @@ final class DetailView: FlippedView {
     private weak var copyLinkButton: ClickRow?
 
     /// While the pane's width is being dragged — a window live resize, or the detail↔terminal divider
-    /// in a side-by-side split — it re-lays its content at most ten times a second, and once more when
-    /// the drag ends (#159). Re-laying every comment's Markdown on every frame made the drag stutter.
-    private var resizePacer = RepaintPacer(interval: 0.1)
+    /// in a side-by-side split — it re-lays its content at the `ResizePacing` pace (ten times a second,
+    /// slower for a long thread), and once more when the drag ends (#159). Re-laying every comment's
+    /// Markdown on every frame made the drag stutter. Re-made at the start of each drag.
+    private var resizePacer = RepaintPacer(interval: ResizePacing.minimumInterval)
+    /// How long the last rebuild took — what `ResizePacing` paces the next drag by.
+    private var lastRebuildDuration: TimeInterval = 0
     /// The detail↔terminal divider is being dragged (set by `CenterColumnView`).
     private var splitDragging = false
     /// A rebuild was put off by the pacer; the end of the drag owes one.
@@ -295,7 +298,18 @@ final class DetailView: FlippedView {
     /// The detail↔terminal divider drag started or ended (`CenterColumnView`'s handle).
     func setSplitDragging(_ dragging: Bool) {
         splitDragging = dragging
+        if dragging { paceResize() }
         if !dragging, rebuildDeferred { setNeedsRebuild() }
+    }
+
+    override func viewWillStartLiveResize() {
+        super.viewWillStartLiveResize()
+        paceResize()
+    }
+
+    /// A width drag starts: pace its re-layouts by what the current content costs to lay out.
+    private func paceResize() {
+        resizePacer = RepaintPacer(interval: ResizePacing.interval(lastLayoutDuration: lastRebuildDuration))
     }
 
     override func viewDidEndLiveResize() {
@@ -450,6 +464,7 @@ final class DetailView: FlippedView {
             markdownViewCache = markdownViewsUsed; markdownViewsUsed = [:]
             rebuildDeferred = false
             let now = ProcessInfo.processInfo.systemUptime
+            lastRebuildDuration = now - started
             resizePacer.repainted(at: now)
             Log.ui.debug("detail rebuild: \(Int(((now - started) * 1000).rounded()), privacy: .public) ms")
         }
