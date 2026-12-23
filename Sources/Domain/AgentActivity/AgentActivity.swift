@@ -45,36 +45,60 @@ public struct AgentActivity: Equatable, Sendable {
         var next = session == sessionId ? self : AgentActivity.none
         next.sessionId = session
         guard let chunk = poll.chunk else { return next }
-        let bytes = [UInt8](chunk.bytes)
+        // In place: a chunk is up to 256 KB and mostly lines nobody parses (#156).
+        chunk.bytes.withUnsafeBytes { next.fold(chunk, bytes: $0) }
+        return next
+    }
+
+    /// Fold `chunk`, whose bytes are `bytes`, into this activity of the same session.
+    private mutating func fold(_ chunk: AgentTapPoll.Chunk, bytes: UnsafeRawBufferPointer) {
         let full = chunk.end - chunk.start >= AgentTap.chunkCap
         // Where the first whole line begins. A chunk that doesn't resume exactly where the last one
         // stopped (a tail read, a new session, a skipped line) starts mid-line unless it starts the file.
         var lineStart = 0
-        let resumes = chunk.start == next.offset && next.atLineStart
+        let resumes = chunk.start == offset && atLineStart
         // Bytes before this chunk that no poll read: the count can only be a lower bound from here.
-        if chunk.start > max(next.offset, 0) { next.countIsPartial = true }
+        if chunk.start > max(offset, 0) { countIsPartial = true }
         if !resumes && chunk.start > 0 {
-            guard let newline = bytes.firstIndex(of: 0x0A) else {
-                next.offset = full ? chunk.end : chunk.start
-                next.atLineStart = false
-                if full { next.countIsPartial = true }
-                return next
+            guard let newline = Self.firstNewline(in: bytes, from: 0) else {
+                offset = full ? chunk.end : chunk.start
+                atLineStart = false
+                if full { countIsPartial = true }
+                return
             }
             lineStart = newline + 1
         }
-        guard let lastNewline = bytes[lineStart...].lastIndex(of: 0x0A) else {
+        guard let lastNewline = Self.lastNewline(in: bytes, from: lineStart) else {
             let oversized = full && lineStart == 0
-            next.offset = oversized ? chunk.end : chunk.start + lineStart
-            next.atLineStart = !oversized
-            if oversized { next.countIsPartial = true }   // the skipped line may hold a tool call
-            return next
+            offset = oversized ? chunk.end : chunk.start + lineStart
+            atLineStart = !oversized
+            if oversized { countIsPartial = true }   // the skipped line may hold a tool call
+            return
         }
-        for line in bytes[lineStart...lastNewline].split(separator: 0x0A) {
-            for event in ClaudeTranscript.events(inLine: Data(line)) { next.record(event) }
+        var start = lineStart
+        while let end = Self.firstNewline(in: bytes, from: start), end <= lastNewline {
+            for event in ClaudeTranscript.events(inLine: UnsafeRawBufferPointer(rebasing: bytes[start..<end])) {
+                record(event)
+            }
+            start = end + 1
         }
-        next.offset = chunk.start + lastNewline + 1
-        next.atLineStart = true
-        return next
+        offset = chunk.start + lastNewline + 1
+        atLineStart = true
+    }
+
+    private static func firstNewline(in bytes: UnsafeRawBufferPointer, from start: Int) -> Int? {
+        guard let base = bytes.baseAddress, start < bytes.count,
+              let found = memchr(base + start, 0x0A, bytes.count - start) else { return nil }
+        return base.distance(to: UnsafeRawPointer(found))
+    }
+
+    private static func lastNewline(in bytes: UnsafeRawBufferPointer, from start: Int) -> Int? {
+        var index = bytes.count - 1
+        while index >= start {
+            if bytes[index] == 0x0A { return index }
+            index -= 1
+        }
+        return nil
     }
 
     private mutating func record(_ event: ClaudeTranscriptEvent) {
