@@ -66,7 +66,7 @@ public struct PollAgentActivityUseCase: Sendable {
             AgentTapQuery(pane: $0.id, sessionId: $0.current.sessionId, offset: $0.current.offset, claudePid: $0.claude?.pid)
         }
         let output = try? await runner.run(AgentTap.invocation(target: target, queries: queries))
-        let reports = output.map { AgentTap.reports($0, count: panes.count) } ?? Array(repeating: nil, count: panes.count)
+        let reports = output.map { AgentTap.reports($0, panes: panes.map(\.id)) } ?? Array(repeating: nil, count: panes.count)
         return zip(panes, reports).map { pane, report in
             guard let report else {
                 return Result(activity: pane.current, outcome: .failed, claude: pane.claude, searched: false)

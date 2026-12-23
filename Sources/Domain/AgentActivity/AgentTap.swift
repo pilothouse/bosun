@@ -245,24 +245,43 @@ public enum AgentTap {
     /// failed poll), so a half-read never counts as "no session".
     public static func parse(_ output: Data) -> AgentTapPoll? {
         var rest = output[...]
-        return report(&rest)?.poll
+        guard let header = readLine(&rest), header == blockHeader || header.hasPrefix(blockHeader + " ") else { return nil }
+        return body(&rest)?.poll
     }
 
-    /// Parse the output of a poll of `count` panes: one report per query, in order. A block that is
-    /// malformed or missing — the poll timed out midway — is nil, and so is every block after it.
-    public static func reports(_ output: Data, count: Int) -> [AgentTapReport?] {
+    /// Parse the output of a poll of several panes: one report per pane, in order (#156). Each pane's block
+    /// is found by its header, which names the pane (`BOSUN-TAP 1 <pane id>`; a header without an id is
+    /// taken for the pane whose turn it is). A block that is malformed, cut off or missing is nil for its
+    /// own pane only: a session file caught mid-write never blanks the other panes of the run.
+    public static func reports(_ output: Data, panes: [UUID]) -> [AgentTapReport?] {
         var rest = output[...]
-        var found: [AgentTapReport?] = []
-        while found.count < count, let next = report(&rest) { found.append(next) }
-        return found + Array(repeating: nil, count: count - found.count)
+        return panes.map { pane in
+            guard let afterHeader = block(of: pane, in: rest) else { return nil }
+            var block = afterHeader
+            let report = body(&block)
+            // A broken block may have read into the next one: the next search starts right after its header.
+            rest = report == nil ? afterHeader : block
+            return report
+        }
     }
 
-    /// One pane's block: `BOSUN-TAP 1`, `session <session file as one line>` (or `session -`), optionally
-    /// `claude <pid> <pane|tmux|known> <config dir>`, optionally `chunk <start> <end>` + exactly `end - start` transcript
-    /// bytes + a newline, then `BOSUN-TAP END`.
-    private static func report(_ rest: inout Data.SubSequence) -> AgentTapReport? {
-        guard readLine(&rest) == "BOSUN-TAP 1", let sessionLine = readLine(&rest),
-              sessionLine.hasPrefix("session ") else { return nil }
+    private static let blockHeader = "BOSUN-TAP 1"
+
+    /// The bytes after the first header of `pane`'s block in `data`, or nil when there is none.
+    private static func block(of pane: UUID, in data: Data.SubSequence) -> Data.SubSequence? {
+        let named = blockHeader + " " + paneTagValue(pane)
+        var rest = data
+        while let line = readLine(&rest) {
+            if line == named || line == blockHeader { return rest }
+        }
+        return nil
+    }
+
+    /// One pane's block after its header: `session <session file as one line>` (or `session -`),
+    /// optionally `claude <pid> <pane|tmux|known> <config dir>`, optionally `chunk <start> <end>` + exactly
+    /// `end - start` transcript bytes + a newline, then `BOSUN-TAP END`.
+    private static func body(_ rest: inout Data.SubSequence) -> AgentTapReport? {
+        guard let sessionLine = readLine(&rest), sessionLine.hasPrefix("session ") else { return nil }
         let sessionJSON = String(sessionLine.dropFirst("session ".count))
         guard sessionJSON != "-" else {
             return readLine(&rest) == "BOSUN-TAP END"

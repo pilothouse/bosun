@@ -1,7 +1,7 @@
 extension AgentTap {
     /// The poll script (see `AgentTap`). Arguments, per pane: `[pid=<pid>] <pane id> <known session id
     /// or -> <offset or -1>`; `pid=` names the Claude Code process the last poll found there (#156).
-    /// Output, per pane in argument order: `BOSUN-TAP 1`, `session <session file as one line>` (or
+    /// Output, per pane in argument order: `BOSUN-TAP 1 <pane id>`, `session <session file as one line>` (or
     /// `session -`), then `claude <pid> <pane|tmux|known> <config dir>`, optionally `chunk <start> <end>` + exactly
     /// `end - start` transcript bytes + a newline, then `BOSUN-TAP END`.
     ///
@@ -112,7 +112,7 @@ extension AgentTap {
       case "$1" in pid=*) known="${1#pid=}"; shift ;; esac
       [ $# -ge 3 ] || break
       pane="$1"; want="$2"; offset="$3"; shift 3
-      echo "BOSUN-TAP 1"
+      echo "BOSUN-TAP 1 $pane"
       best=""; how=known
       [ -n "$known" ] && known_session "$known"
       if [ -z "$best" ]; then

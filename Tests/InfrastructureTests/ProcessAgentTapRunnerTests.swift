@@ -279,13 +279,17 @@ final class ProcessAgentTapRunnerTests: XCTestCase {
     // MARK: A known process and several panes (#156)
 
     private func reports(_ queries: [AgentTapQuery], pollerConfigDir: String? = nil) async throws -> [AgentTapReport?] {
+        AgentTap.reports(try await output(queries, pollerConfigDir: pollerConfigDir), panes: queries.map(\.pane))
+    }
+
+    private func output(_ queries: [AgentTapQuery], pollerConfigDir: String? = nil) async throws -> Data {
         let base = AgentTap.invocation(target: .local, queries: queries)
         let path = root.appendingPathComponent("bin").path + ":" + (ProcessInfo.processInfo.environment["PATH"] ?? "")
         let run = AgentTapInvocation(executable: base.executable, arguments: base.arguments,
                                      environment: ["CLAUDE_CONFIG_DIR": pollerConfigDir ?? config.path,
                                                    "HOME": root.path, "TMUX_TMPDIR": root.path, "PATH": path],
                                      stdin: base.stdin)
-        return AgentTap.reports(try await ProcessAgentTapRunner().run(run), count: queries.count)
+        return try await ProcessAgentTapRunner().run(run)
     }
 
     private func query(_ pane: UUID, pid: Int32? = nil, session: String? = nil, offset: Int = -1) -> AgentTapQuery {
@@ -347,6 +351,14 @@ final class ProcessAgentTapRunnerTests: XCTestCase {
                                        pollerConfigDir: root.appendingPathComponent("unset").path)
         XCTAssertEqual(result.first??.poll.sessionId, "sess-c")
         XCTAssertEqual(result.first??.claude?.configDirectory, custom.path)
+    }
+
+    /// Each block names its pane, so an answer can only land on the tile it belongs to.
+    func testEachBlockNamesItsPane() async throws {
+        let other = UUID()
+        let text = String(decoding: try await output([query(pane), query(other)]), as: UTF8.self)
+        XCTAssertTrue(text.hasPrefix("BOSUN-TAP 1 \(pane.uuidString)\n"), text)
+        XCTAssertTrue(text.contains("\nBOSUN-TAP 1 \(other.uuidString)\n"), text)
     }
 
     func testOnePollAnswersSeveralPanesInOrder() async throws {
