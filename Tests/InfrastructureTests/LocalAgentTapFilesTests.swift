@@ -119,6 +119,41 @@ final class LocalAgentTapFilesTests: XCTestCase {
         XCTAssertNil(poll)
     }
 
+    /// A FIFO where the session file should be never blocks the reads: opening one for reading waits for
+    /// a writer, and every local pane's read queues behind it.
+    func testASessionFileThatIsAFIFOIsAMissAtOnce() async throws {
+        let path = config.appendingPathComponent("sessions/\(getpid()).json").path
+        XCTAssertEqual(mkfifo(path, 0o600), 0)
+        // If a read does block on it, a writer opening the FIFO lets it go after the test.
+        defer { let writer = open(path, O_WRONLY | O_NONBLOCK); if writer >= 0 { close(writer) } }
+        let done = expectation(description: "the read returned")
+        let files = files, me = me
+        Task.detached {
+            let poll = await files.read(me, sessionId: nil, offset: -1)
+            XCTAssertNil(poll)
+            done.fulfill()
+        }
+        await fulfillment(of: [done], timeout: 2)
+    }
+
+    func testATranscriptThatIsAFIFOIsNotRead() async throws {
+        try register(getpid(), session: "s1")
+        XCTAssertEqual(mkfifo(config.appendingPathComponent("projects/-w/s1.jsonl").path, 0o600), 0)
+        let poll = await files.read(me, sessionId: nil, offset: -1)
+        XCTAssertEqual(poll, AgentTapPoll(sessionId: "s1", chunk: nil))
+    }
+
+    /// The script's `[ -f ]` follows a symlinked transcript; reading in place does the same.
+    func testASymlinkedTranscriptIsRead() async throws {
+        try register(getpid(), session: "s1")
+        let real = config.appendingPathComponent("elsewhere.jsonl")
+        try Data(line.utf8).write(to: real)
+        try FileManager.default.createSymbolicLink(atPath: config.appendingPathComponent("projects/-w/s1.jsonl").path,
+                                                   withDestinationPath: real.path)
+        let poll = await files.read(me, sessionId: nil, offset: -1)
+        XCTAssertEqual(poll?.chunk?.bytes, Data(line.utf8))
+    }
+
     func testAPidOfOneOrLessIsAMissNeverASignal() async throws {
         for pid: Int32 in [-1, 0, 1] {
             let poll = await files.read(ClaudeProcess(pid: pid, configDirectory: config.path), sessionId: nil, offset: -1)
