@@ -18,7 +18,7 @@ final class ResizePacingTests: XCTestCase {
         XCTAssertEqual(ResizePacing.interval(lastLayoutDuration: 0.12), 0.36, accuracy: 1e-9)
     }
 
-    func testRelayoutTakesAtMostAQuarterOfTheMainThread() {
+    func testTheGapKeepsLayoutUnderAQuarterOfEachLayoutAndGapCycle() {
         for duration in stride(from: 0.0, through: 1.0, by: 0.01) {
             let interval = ResizePacing.interval(lastLayoutDuration: duration)
             XCTAssertLessThanOrEqual(duration / (duration + interval), 0.25 + 1e-9, "layout \(duration) s")
