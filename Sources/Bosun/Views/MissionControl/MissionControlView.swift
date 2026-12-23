@@ -88,6 +88,8 @@ final class MissionControlView: FlippedView {
     private var emptySlots: [MissionEmptySlotView] = []
     /// Visible tiles in display order, and the page size, from the last layout.
     private var visibleOrder: [UUID] = []
+    /// The tiles the last layout put on screen: the page shown, or the Focus hero (#156).
+    private var tilesOnScreen: Set<UUID> = []
     private var perPage = 1
     /// The page shown last, used while focus sits outside the visible tiles.
     private var lastPage = 0
@@ -125,6 +127,10 @@ final class MissionControlView: FlippedView {
     required init?(coder: NSCoder) { fatalError() }
 
     func apply() { needsLayout = true }
+
+    /// Whether the pane's tile is on screen: on the page shown (or the Focus hero) and passing the filters.
+    /// Off-page tiles are polled for Claude Code activity no faster than idle ones (#156).
+    func showsTile(_ pane: UUID) -> Bool { tilesOnScreen.contains(pane) }
 
     /// A terminal session changed (`TerminalContainerView.onSessionsChanged` / `onActiveTitleChange`).
     /// A pane that opened or closed, or the keyboard moving to another pane, lays out at once — a
@@ -710,6 +716,7 @@ final class MissionControlView: FlippedView {
         // Every live pane keeps a tile hosting its surface; ones not shown are parked hidden at their
         // last size (no resize → no terminal reflow).
         let shownSet = Set(shown)
+        tilesOnScreen = shownSet
         for pane in snap.panes {
             let tile = tiles[pane.id] ?? makeTile(pane.id)
             tile.host(pane.view)

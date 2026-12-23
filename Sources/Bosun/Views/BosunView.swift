@@ -292,6 +292,9 @@ final class BosunView: NSView {
         // Branch links (Mission Control): the linker re-checks a pane whenever it settles.
         branchLinker?.terminals = center.terminal
         agentActivity?.terminals = center.terminal   // Claude Code activity in tiles (#137)
+        // Polls stop while nobody can see the window and slow down for tiles off the page (#156).
+        windowPresence.observe { [weak agentActivity] presence in agentActivity?.presenceChanged(presence) }
+        agentActivity?.isTileShown = { [weak self] pane in self?.missionControl.showsTile(pane) ?? false }
         center.terminal.onPaneSettled = { [weak branchLinker] id in branchLinker?.paneSettled(id) }
 
         store.observe { [weak self] in self?.onChange() }
