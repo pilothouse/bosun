@@ -108,7 +108,7 @@ final class AgentActivityMonitor {
             switch target {
             case .local:
                 if due, let claude = state.knownClaude(at: now) {
-                    run(target: target, pane: pane.id, current: pane.agentActivity, claude: claude)
+                    readKnown(claude, pane: pane.id, current: pane.agentActivity)
                 } else if state.wantsSearch(at: now + AgentTapSchedule.searchSlack, tileShown: shown, appActive: appActive) {
                     // Due for a search, or soon will be: it joins this tick's search if there is one.
                     search.append(.init(id: pane.id, current: pane.agentActivity, claude: nil))
@@ -138,6 +138,24 @@ final class AgentActivityMonitor {
         Task { [weak self] in
             let result = await poll(target: target, pane: pane, current: current, claude: claude)
             self?.finish(pane: pane, result: result, generation: started)
+        }
+    }
+
+    /// Read a local pane's known Claude in place. A miss (it's gone) puts the pane in the next tick's
+    /// search run with the other panes due, instead of launching a search of its own.
+    private func readKnown(_ claude: ClaudeProcess, pane: UUID, current: AgentActivity) {
+        inFlight.insert(pane)
+        let started = generation
+        let poll = poll
+        Task { [weak self] in
+            let result = await poll.readKnown(claude, pane: pane, current: current)
+            guard let self, started == self.generation else { return }
+            guard let result else {
+                self.inFlight.remove(pane)
+                self.panes[pane, default: AgentTapPaneState()].forgetClaude()
+                return
+            }
+            self.finish(pane: pane, result: result, generation: started)
         }
     }
 

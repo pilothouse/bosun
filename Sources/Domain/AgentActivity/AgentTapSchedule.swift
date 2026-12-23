@@ -111,6 +111,14 @@ public struct AgentTapPaneState: Equatable, Sendable {
         if searched { searchedAt = now }
     }
 
+    /// The known process turned out gone (a miss reading it in place): the pane wants a search at once.
+    public mutating func forgetClaude() {
+        claude = nil
+        searchedAt = nil
+        polledAt = nil
+        outcome = nil
+    }
+
     /// An SSH pane whose control socket isn't up yet: nothing ran; it is looked at again soon.
     public mutating func recordNotConnected(at now: Date) {
         polledAt = now

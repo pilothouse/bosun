@@ -53,26 +53,33 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
         let runner = FakeRunner([])
         let files = FakeFiles(AgentTapPoll(sessionId: "s1", chunk: chunk(toolLine)))
         let poll = PollAgentActivityUseCase(runner: runner, files: files)
-        let result = await poll(target: .local, pane: paneA, current: .none, claude: claude)
-        XCTAssertEqual(result.activity.label, "Edit a.swift")
-        XCTAssertEqual(result.outcome, .grew)
-        XCTAssertEqual(result.claude, claude)
-        XCTAssertFalse(result.searched)
+        let result = await poll.readKnown(claude, pane: paneA, current: .none)
+        XCTAssertEqual(result?.activity.label, "Edit a.swift")
+        XCTAssertEqual(result?.outcome, .grew)
+        XCTAssertEqual(result?.claude, claude)
+        XCTAssertEqual(result?.searched, false)
         let launched = await runner.invocations
         XCTAssertTrue(launched.isEmpty)
     }
 
-    func testALocalKnownProcessThatIsGoneIsSearchedForAtOnce() async {
-        let found = "4343 pane - /c"
-        let runner = FakeRunner([.success(Data(block(session: "s2", claude: found, toolLine).utf8))])
+    /// A known process that is gone is a miss: the pane joins the next search run, launching nothing now.
+    func testALocalKnownProcessThatIsGoneIsAMissWithoutLaunchingAnything() async {
+        let runner = FakeRunner([])
         let poll = PollAgentActivityUseCase(runner: runner, files: FakeFiles(nil))
-        let result = await poll(target: .local, pane: paneA, current: .none, claude: claude)
-        XCTAssertEqual(result.activity.sessionId, "s2")
-        XCTAssertEqual(result.claude, ClaudeProcess(pid: 4343, configDirectory: "/c"))
-        XCTAssertTrue(result.searched)
+        let result = await poll.readKnown(claude, pane: paneA, current: .none)
+        XCTAssertNil(result)
+        let launched = await runner.invocations
+        XCTAssertTrue(launched.isEmpty)
+    }
+
+    /// Without a way to read files in place, the script checks the known process.
+    func testWithoutInPlaceReadsTheScriptChecksTheKnownProcess() async {
+        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 known - /c", toolLine).utf8))])
+        let poll = PollAgentActivityUseCase(runner: runner)
+        let result = await poll.readKnown(claude, pane: paneA, current: .none)
+        XCTAssertEqual(result?.activity.sessionId, "s1")
         let sent = await runner.invocations
-        XCTAssertEqual(sent.count, 1)
-        XCTAssertFalse(sent[0].arguments.contains { $0.hasPrefix("pid=") }, "the gone process isn't named")
+        XCTAssertEqual(sent.first?.arguments, ["-s", "--", "pid=4242", paneA.uuidString, "-", "-1"])
     }
 
     func testAnSSHPaneNamesItsKnownProcessToTheRemoteScript() async {

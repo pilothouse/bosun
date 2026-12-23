@@ -114,6 +114,16 @@ final class AgentTapScheduleTests: XCTestCase {
         XCTAssertTrue(state.isDue(at: t0 + 3, tileShown: true, appActive: true))
     }
 
+    /// The known process is gone (a miss reading it in place): the pane wants a search at once, so it
+    /// joins the next search run instead of starting one of its own.
+    func testAPaneWhoseKnownProcessIsGoneWantsASearchAtOnce() {
+        var state = AgentTapPaneState()
+        state.record(.grew, claude: ClaudeProcess(pid: 4242, configDirectory: "/c"), searched: true, at: t0)
+        state.forgetClaude()
+        XCTAssertNil(state.knownClaude(at: t0 + 1))
+        XCTAssertTrue(state.wantsSearch(at: t0 + 1, tileShown: true, appActive: true))
+    }
+
     // MARK: Search runs
 
     /// A run's work grows with its panes, and a run past its deadline fails them all: runs stay small.

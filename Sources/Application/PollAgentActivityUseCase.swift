@@ -7,9 +7,9 @@ import Foundation
 /// prints garbage keeps the current activity and reports `.failed` — a flaky link never blanks a tile.
 ///
 /// The process a poll found is checked first next time (#156): a local pane's is read in place through
-/// `files`, launching nothing; an SSH pane names it to the remote script, which then skips its search.
-/// Several local panes are polled in one run, so one search serves them all. Two collaborators: the
-/// runner and the files.
+/// `files` (`readKnown`), launching nothing; an SSH pane names it to the remote script, which then skips
+/// its search. Several local panes are polled in one run, so one search serves them all. Two
+/// collaborators: the runner and the files.
 public struct PollAgentActivityUseCase: Sendable {
     public struct Result: Equatable, Sendable {
         public let activity: AgentActivity
@@ -46,17 +46,19 @@ public struct PollAgentActivityUseCase: Sendable {
         await callAsFunction(target: target, pane: pane, current: current, claude: nil)
     }
 
-    /// One pane, with the process the last poll found there. A local pane's known process is read in
-    /// place; if it's gone, the pane is searched at once.
+    /// One pane, with the process the last poll found there: the script checks that one first.
     public func callAsFunction(target: AgentTapTarget, pane: UUID, current: AgentActivity,
                                claude: ClaudeProcess?) async -> Result {
-        if case .local = target, let claude, let files {
-            if let poll = await files.read(claude, sessionId: current.sessionId, offset: current.offset) {
-                return fold(poll, into: current, claude: claude, searched: false)
-            }
-            return await callAsFunction(target: target, panes: [Pane(id: pane, current: current, claude: nil)])[0]
-        }
-        return await callAsFunction(target: target, panes: [Pane(id: pane, current: current, claude: claude)])[0]
+        await callAsFunction(target: target, panes: [Pane(id: pane, current: current, claude: claude)])[0]
+    }
+
+    /// A local pane's known process, read in place; nil when it no longer runs or is no longer registered.
+    /// Nothing is launched then: the caller puts the pane in its next search run, with the other panes due.
+    /// Without `files`, the script checks the process instead.
+    public func readKnown(_ claude: ClaudeProcess, pane: UUID, current: AgentActivity) async -> Result? {
+        guard let files else { return await callAsFunction(target: .local, pane: pane, current: current, claude: claude) }
+        guard let poll = await files.read(claude, sessionId: current.sessionId, offset: current.offset) else { return nil }
+        return fold(poll, into: current, claude: claude, searched: false)
     }
 
     /// Several panes of one host in a single run; one result per pane, in order.
