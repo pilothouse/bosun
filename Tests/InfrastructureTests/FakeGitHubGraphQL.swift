@@ -23,6 +23,10 @@ final class FakeGitHubGraphQL: @unchecked Sendable {
 
     private let lock = NSLock()
     private var reposByKey: [String: [Item]] = [:]
+    /// Repos that turn inaccessible after their first page: a page asked for with a cursor is null.
+    private var nullAfterFirstPage: Set<String> = []
+    /// Ids the by-id pass answers null for (deleted or hidden since the list was read).
+    private var hiddenFromNodes: Set<String> = []
     private var log: [Request] = []
     private var served = 0
     private var running = 0
@@ -37,6 +41,16 @@ final class FakeGitHubGraphQL: @unchecked Sendable {
     func setItems(_ items: [Item], repo: String) {
         lock.lock(); defer { lock.unlock() }
         reposByKey[repo] = items
+    }
+
+    func makeInaccessibleAfterFirstPage(_ repo: String) {
+        lock.lock(); defer { lock.unlock() }
+        nullAfterFirstPage.insert(repo)
+    }
+
+    func hideFromNodes(_ id: String) {
+        lock.lock(); defer { lock.unlock() }
+        hiddenFromNodes.insert(id)
     }
 
     func resetCounters() {
@@ -81,9 +95,9 @@ final class FakeGitHubGraphQL: @unchecked Sendable {
         var result: [String: Any] = [:]
         var alias = 0
         while let owner = request.variables["o\(alias)"] as? String, let name = request.variables["n\(alias)"] as? String {
-            if let all = items(of: "\(owner)/\(name)") {
-                let (page, pageInfo) = Self.page(all.filter { $0.isPullRequest != isIssue },
-                                                 after: request.variables["c\(alias)"] as? String, size: 100)
+            let cursor = request.variables["c\(alias)"] as? String
+            if let all = items(of: "\(owner)/\(name)"), !(cursor != nil && goesNull("\(owner)/\(name)")) {
+                let (page, pageInfo) = Self.page(all.filter { $0.isPullRequest != isIssue }, after: cursor, size: 100)
                 let nodes = page.map { item -> [String: Any] in
                     var node: [String: Any] = ["id": item.id, "updatedAt": item.updatedAt]
                     if isIssue {
@@ -101,13 +115,19 @@ final class FakeGitHubGraphQL: @unchecked Sendable {
         return result
     }
 
+    private func goesNull(_ repo: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return nullAfterFirstPage.contains(repo)
+    }
+
     private func nodesAnswer(_ variables: [String: Any]) -> [String: Any] {
         let ids = variables["ids"] as? [String] ?? []
         lock.lock()
         let all = reposByKey.flatMap { repo, items in items.map { (repo, $0) } }
+        let hidden = hiddenFromNodes
         lock.unlock()
         let nodes: [Any] = ids.map { id in
-            guard let (repo, item) = all.first(where: { $0.1.id == id }) else { return NSNull() }
+            guard !hidden.contains(id), let (repo, item) = all.first(where: { $0.1.id == id }) else { return NSNull() }
             var node = Self.fullNode(item)
             node["__typename"] = item.isPullRequest ? "PullRequest" : "Issue"
             node["repository"] = ["nameWithOwner": repo]

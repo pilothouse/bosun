@@ -131,9 +131,11 @@ public protocol GitHubAPI: Sendable {
     func itemFingerprints(repos: [(owner: String, name: String)], kind: GitHubItemKind,
                           states: Set<GitHubItemState>) async throws -> [GitHubRepoFingerprints]
     /// Issues and PRs by GraphQL node id, with the same lead fields as `items` (no comments/checks).
-    /// The refresh's second pass: only the items `itemFingerprints` showed new or changed. Order
-    /// follows `ids`; an id that no longer resolves (deleted, or hidden from this token) is omitted.
-    func itemsByID(_ ids: [String]) async throws -> [GitHubItem]
+    /// The refresh's second pass: only the items `itemFingerprints` showed new or changed. Each item is
+    /// named by the `repository` (`owner/name`) it was asked for under — the spelling the list pass
+    /// and the cache use — not GitHub's. Order follows `requests`; an id that no longer resolves
+    /// (deleted, or hidden from this token) is omitted.
+    func itemsByID(_ requests: [(id: String, repository: String)]) async throws -> [GitHubItem]
     /// One item fully hydrated: body-derived tasks, comments, and (for PRs) check runs.
     func itemDetail(owner: String, repo: String, number: Int) async throws -> GitHubItem
     /// Numbers of same-repo issues that block this one — GitHub's native issue dependencies

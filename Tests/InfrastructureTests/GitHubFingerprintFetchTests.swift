@@ -114,6 +114,19 @@ final class GitHubFingerprintFetchTests: XCTestCase {
         XCTAssertEqual(server.requests.count, 0)
     }
 
+    func testARepoThatTurnsInaccessibleOnAnOverflowPageIsLeftOut() async throws {
+        server.setItems((1...120).map { issue($0, in: "api") }, repo: "acme/api")
+        server.setItems([issue(1, in: "web")], repo: "acme/web")
+        server.makeInaccessibleAfterFirstPage("acme/api")
+
+        let lists = try await makeClient().itemFingerprints(
+            repos: [("acme", "api"), ("acme", "web")], kind: .issue, states: [.open])
+
+        XCTAssertEqual(lists.map(\.repositoryNameWithOwner), ["acme/web"],
+                       "a partial list would read as 20 items gone; the repo keeps its cache instead")
+        XCTAssertEqual(server.requests.count, 2)
+    }
+
     func testAtMostThreeRequestsRunAtOnce() async throws {
         let repos = (0..<100).map { (owner: "acme", name: "repo\($0)") }
         for repo in repos { server.setItems([], repo: "acme/\(repo.name)") }
@@ -136,7 +149,8 @@ final class GitHubFingerprintFetchTests: XCTestCase {
         server.setItems([issue(7, in: "api"), pull(8, in: "api")], repo: "acme/api")
         server.setItems([issue(9, in: "web")], repo: "beta/web")
 
-        let items = try await makeClient().itemsByID(["PR_api_8", "I_gone", "I_web_9", "I_api_7"])
+        let items = try await makeClient().itemsByID([("PR_api_8", "acme/api"), ("I_gone", "acme/api"),
+                                                      ("I_web_9", "beta/web"), ("I_api_7", "acme/api")])
 
         XCTAssertEqual(items.map(\.id), ["PR_api_8", "I_web_9", "I_api_7"],
                        "in the order asked; an id that no longer resolves is left out")
@@ -149,11 +163,21 @@ final class GitHubFingerprintFetchTests: XCTestCase {
         XCTAssertEqual(items[1].labels, ["bug", "p2"])
     }
 
+    func testItemsByIDNamesEachItemByTheRepoItWasListedUnder() async throws {
+        // GitHub answers with its own spelling of the repo; rows and cache keys use the one asked for,
+        // like the list pass, so a case difference can't split one repo in two.
+        server.setItems([issue(7, in: "api")], repo: "acme/api")
+
+        let items = try await makeClient().itemsByID([("I_api_7", "Acme/API")])
+
+        XCTAssertEqual(items.map(\.repositoryNameWithOwner), ["Acme/API"])
+    }
+
     func testItemsByIDAsksForAtMostOneHundredIDsPerRequest() async throws {
         server.setItems((1...250).map { issue($0, in: "api") }, repo: "acme/api")
         let ids = (1...250).map { "I_api_\($0)" }
 
-        let items = try await makeClient().itemsByID(ids)
+        let items = try await makeClient().itemsByID(ids.map { ($0, "acme/api") })
 
         XCTAssertEqual(server.requests.count, 3)
         XCTAssertEqual(items.map(\.id), ids, "chunks reassemble in order")
@@ -174,7 +198,7 @@ final class GitHubFingerprintFetchTests: XCTestCase {
 
         _ = try await client.items(owner: "acme", repo: "api", kind: .issue, states: [.open])
         let fullBytes = server.bytesServed
-        let cached = try await client.itemsByID((1...100).map { "I_api_\($0)" })
+        let cached = try await client.itemsByID((1...100).map { ("I_api_\($0)", "acme/api") })
         server.resetCounters()
 
         let result = try await SyncGitHubItemsUseCase(api: client)(
@@ -190,7 +214,7 @@ final class GitHubFingerprintFetchTests: XCTestCase {
     func testAChangedItemIsTheOnlyOneDownloaded() async throws {
         let client = makeClient()
         server.setItems((1...100).map { issue($0, in: "api") }, repo: "acme/api")
-        let cached = try await client.itemsByID((1...100).map { "I_api_\($0)" })
+        let cached = try await client.itemsByID((1...100).map { ("I_api_\($0)", "acme/api") })
         var edited = (1...100).map { issue($0, in: "api") }
         edited[41].updatedAt = "2026-06-03T09:00:00Z"
         edited[41].title = "Edited on GitHub"
@@ -204,6 +228,22 @@ final class GitHubFingerprintFetchTests: XCTestCase {
         XCTAssertEqual(server.requests.last?.variables["ids"] as? [String], ["I_api_42"])
         XCTAssertEqual(result["acme/api"]?.items[41].title, "Edited on GitHub")
         XCTAssertEqual(result["acme/api"]?.items.count, 100)
+    }
+
+    func testAChangedItemTheByIDPassCannotFindIsDropped() async throws {
+        let client = makeClient()
+        server.setItems((1...3).map { issue($0, in: "api") }, repo: "acme/api")
+        let cached = try await client.itemsByID((1...3).map { ("I_api_\($0)", "acme/api") })
+        var edited = (1...3).map { issue($0, in: "api") }
+        edited[1].updatedAt = "2026-06-03T09:00:00Z"
+        server.setItems(edited, repo: "acme/api")
+        server.hideFromNodes("I_api_2")
+
+        let result = try await SyncGitHubItemsUseCase(api: client)(
+            repos: [("acme", "api")], kind: .issue, states: [.open], cached: ["acme/api": cached])
+
+        XCTAssertEqual(result["acme/api"]?.items.map(\.id), ["I_api_1", "I_api_3"],
+                       "null for a changed id drops it; its outdated cached copy is not served")
     }
 
     // MARK: Helpers

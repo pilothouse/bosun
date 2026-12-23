@@ -17,6 +17,8 @@ final class SyncGitHubItemsUseCaseTests: XCTestCase {
         private let lists: [GitHubRepoFingerprints]
         private let remote: [GitHubItem]
         private(set) var byIDRequests: [[String]] = []
+        /// The repo each by-id request named for its items, in the same order.
+        private(set) var byIDRepos: [[String]] = []
         private(set) var fingerprintRequests: [[String]] = []
 
         init(lists: [GitHubRepoFingerprints], remote: [GitHubItem]) {
@@ -31,9 +33,10 @@ final class SyncGitHubItemsUseCaseTests: XCTestCase {
             return lists.filter { asked.contains($0.repositoryNameWithOwner) }
         }
 
-        func itemsByID(_ ids: [String]) -> [GitHubItem] {
-            byIDRequests.append(ids)
-            return ids.compactMap { id in remote.first { $0.id == id } }
+        func itemsByID(_ requests: [(id: String, repository: String)]) -> [GitHubItem] {
+            byIDRequests.append(requests.map(\.id))
+            byIDRepos.append(requests.map(\.repository))
+            return requests.compactMap { request in remote.first { $0.id == request.id } }
         }
 
         private struct Unused: Error {}
@@ -58,8 +61,9 @@ final class SyncGitHubItemsUseCaseTests: XCTestCase {
         func deleteBranch(owner: String, repo: String, branch: String) throws { throw Unused() }
     }
 
-    private func item(_ id: String, repo: String = "acme/app", updatedAt: Date?, title: String = "t") -> GitHubItem {
-        GitHubItem(id: id, number: id.hashValue & 0xffff, kind: .issue, title: title, state: .open,
+    private func item(_ id: String, repo: String = "acme/app", updatedAt: Date?, title: String = "t",
+                      state: GitHubItemState = .open) -> GitHubItem {
+        GitHubItem(id: id, number: id.hashValue & 0xffff, kind: .issue, title: title, state: state,
                    author: GitHubActor(login: "maya"), createdAt: t0, body: "",
                    repositoryNameWithOwner: repo, updatedAt: updatedAt)
     }
@@ -110,6 +114,8 @@ final class SyncGitHubItemsUseCaseTests: XCTestCase {
         let byID = await api.byIDRequests
         let fingerprints = await api.fingerprintRequests
         XCTAssertEqual(byID, [["a", "w"]], "changed items from all repos share one by-id pass")
+        let repos = await api.byIDRepos
+        XCTAssertEqual(repos, [["acme/app", "beta/web"]], "each item asked for under the repo that listed it")
         XCTAssertEqual(fingerprints, [["acme/app", "beta/web"]], "all repos share one fingerprint call")
     }
 
@@ -145,5 +151,27 @@ final class SyncGitHubItemsUseCaseTests: XCTestCase {
             repos: [("acme", "app")], kind: .issue, states: [.open, .closed], cached: [:])
 
         XCTAssertEqual(result["acme/app"]?.reachedHistoryCap, true)
+    }
+
+    func testAChangedItemTheFullFetchNoLongerFindsIsDropped() async throws {
+        // Deleted or hidden between the passes: `nodes(ids:)` answers null, so the outdated cached
+        // copy must not stand in for it.
+        let cached = [item("a", updatedAt: t0), item("b", updatedAt: t0)]
+        let api = FakeGitHubAPI(lists: [list("acme/app", [("a", t1), ("b", t0)])], remote: [])
+
+        let result = try await SyncGitHubItemsUseCase(api: api)(
+            repos: [("acme", "app")], kind: .issue, states: [.open], cached: ["acme/app": cached])
+
+        XCTAssertEqual(result["acme/app"]?.items.map(\.id), ["b"])
+    }
+
+    func testAnItemClosedBetweenThePassesLeavesAnOpenOnlyList() async throws {
+        let api = FakeGitHubAPI(lists: [list("acme/app", [("a", t1), ("b", t1)])],
+                                remote: [item("a", updatedAt: t1, state: .closed), item("b", updatedAt: t1)])
+
+        let result = try await SyncGitHubItemsUseCase(api: api)(
+            repos: [("acme", "app")], kind: .issue, states: [.open], cached: [:])
+
+        XCTAssertEqual(result["acme/app"]?.items.map(\.id), ["b"])
     }
 }

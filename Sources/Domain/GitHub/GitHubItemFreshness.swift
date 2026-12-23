@@ -34,13 +34,14 @@ public enum GitHubItemFreshness {
     /// The list in fingerprint order: the fetched copy of each item when there is one, else its cached
     /// copy while that is still current. An item that vanished from the list is dropped, and so is a
     /// changed item the full fetch didn't return (deleted or hidden in between) — its cached copy is
-    /// known to be out of date.
+    /// known to be out of date. A fetched copy whose state left the requested `states` between the two
+    /// passes (a PR closed in between, under an open-only filter) is dropped too.
     public static func assemble(_ fingerprints: [GitHubItemFingerprint], cached: [GitHubItem],
-                                fetched: [GitHubItem]) -> [GitHubItem] {
+                                fetched: [GitHubItem], states: Set<GitHubItemState>) -> [GitHubItem] {
         let cachedByID = byID(cached)
         let fetchedByID = byID(fetched)
         return fingerprints.compactMap { fingerprint in
-            if let fresh = fetchedByID[fingerprint.id] { return fresh }
+            if let fresh = fetchedByID[fingerprint.id] { return states.contains(fresh.state) ? fresh : nil }
             guard let copy = cachedByID[fingerprint.id], isCurrent(copy, for: fingerprint) else { return nil }
             return copy
         }

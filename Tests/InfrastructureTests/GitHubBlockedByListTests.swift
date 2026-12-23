@@ -63,7 +63,8 @@ final class GitHubBlockedByListTests: XCTestCase {
             calls.bump()
             return (ok(request), Data(Self.nodesBody.utf8))
         }
-        let items = try await makeClient().itemsByID(["I_gw_482", "I_bill_7"])
+        let items = try await makeClient().itemsByID([("I_gw_482", "acme-corp/api-gateway"),
+                                                      ("I_bill_7", "acme-corp/billing")])
 
         XCTAssertEqual(calls.count, 1)
         XCTAssertEqual(items.map(\.blockedBy), [[440], [3]],

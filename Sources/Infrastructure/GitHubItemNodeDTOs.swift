@@ -146,16 +146,16 @@ struct ItemNode: Decodable {
             labelColors: labelColorMap,
             mergeable: mergeableBool, mergeStateStatus: mergeStateStatus, baseRefName: baseRefName,
             reviewers: reviewers, isCrossRepository: isCrossRepository,
-            blockedBy: sameRepoBlockers(in: repoNameWithOwner),
+            // A by-id node names its own repo as GitHub spells it, the surest match for its blockers'.
+            blockedBy: sameRepoBlockers(in: repository?.nameWithOwner ?? repoNameWithOwner),
             updatedAt: updatedAt, blockedByTotal: issueDependenciesSummary?.totalBlockedBy)
     }
 
-    /// A node read by id: its kind and repo come from the node itself (`__typename`, `repository`).
-    /// Nil when the node didn't carry its repo.
-    func toDomainByID() -> GitHubItem? {
-        guard let repo = repository?.nameWithOwner else { return nil }
+    /// A node read by id: its kind comes from the node (`__typename`), its repo name from the request
+    /// (`repository`, the `owner/name` the list pass listed it under).
+    func toDomainByID(repository: String) -> GitHubItem {
         let kind: GitHubItemKind = typeName == "PullRequest" ? .pullRequest : .issue
-        return toDomain(kind: kind, repoNameWithOwner: repo)
+        return toDomain(kind: kind, repoNameWithOwner: repository)
     }
 
     /// The numbers of this issue's blockers in its own repo, or nil when there are none — keeps PRs,

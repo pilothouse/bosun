@@ -56,13 +56,16 @@ extension GitHubAPIClient {
         }
     }
 
-    public func itemsByID(_ ids: [String]) async throws -> [GitHubItem] {
-        guard !ids.isEmpty else { return [] }
-        let chunks = ids.chunked(into: GitHubMineQueries.maxIDsPerRequest)
+    public func itemsByID(_ requests: [(id: String, repository: String)]) async throws -> [GitHubItem] {
+        guard !requests.isEmpty else { return [] }
+        let repoByID = Dictionary(requests.map { ($0.id, $0.repository) }, uniquingKeysWith: { first, _ in first })
+        let chunks = requests.map(\.id).chunked(into: GitHubMineQueries.maxIDsPerRequest)
         let pages = try await concurrentMap(chunks, limit: Self.maxConcurrentRequests) { chunk in
             let payload: ItemNodesResponse = try await self.graphQL(
                 query: GitHubGraphQLQueries.itemsByID, variables: ["ids": .stringArray(chunk)])
-            return payload.nodes.compactMap { $0?.toDomainByID() }
+            return payload.nodes.compactMap { node in
+                node.flatMap { node in repoByID[node.id].map { node.toDomainByID(repository: $0) } }
+            }
         }
         return pages.flatMap { $0 }
     }

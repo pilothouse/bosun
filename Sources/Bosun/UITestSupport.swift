@@ -450,9 +450,9 @@ actor FakeGitHubAPI: GitHubAPI {
         }
     }
 
-    func itemsByID(_ ids: [String]) async throws -> [GitHubItem] {
+    func itemsByID(_ requests: [(id: String, repository: String)]) async throws -> [GitHubItem] {
         let all = itemsByRepo.values.flatMap { $0 }
-        return ids.compactMap { id in all.first { $0.id == id } }
+        return requests.compactMap { request in all.first { $0.id == request.id } }
     }
 
     func itemDetail(owner: String, repo: String, number: Int) async throws -> GitHubItem {

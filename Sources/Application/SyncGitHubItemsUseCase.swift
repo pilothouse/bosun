@@ -24,14 +24,17 @@ public struct SyncGitHubItemsUseCase: Sendable {
         guard !repos.isEmpty else { return [:] }
         let lists = try await api.itemFingerprints(repos: repos, kind: kind, states: states)
         let toFetch = lists.flatMap { list in
-            GitHubItemFreshness.idsToFetch(list.fingerprints, cached: cached[list.repositoryNameWithOwner] ?? [],
-                                           refetchAll: refetchAll)
+            let key = list.repositoryNameWithOwner
+            return GitHubItemFreshness.idsToFetch(list.fingerprints, cached: cached[key] ?? [], refetchAll: refetchAll)
+                .map { (id: $0, repository: key) }
         }
         let fetched = toFetch.isEmpty ? [] : try await api.itemsByID(toFetch)
+        let requested = GitHubItemStates.requested(for: kind, selected: states)
         var result: [String: GitHubItemList] = [:]
         for list in lists {
             let key = list.repositoryNameWithOwner
-            let items = GitHubItemFreshness.assemble(list.fingerprints, cached: cached[key] ?? [], fetched: fetched)
+            let items = GitHubItemFreshness.assemble(list.fingerprints, cached: cached[key] ?? [],
+                                                     fetched: fetched, states: requested)
             result[key] = GitHubItemList(items: items, reachedHistoryCap: list.reachedHistoryCap)
         }
         return result

@@ -34,7 +34,7 @@ final class ManageReviewersUseCaseTests: XCTestCase {
                    states: Set<GitHubItemState>) throws -> GitHubItemList { throw Unused() }
         func itemFingerprints(repos: [(owner: String, name: String)], kind: GitHubItemKind,
                               states: Set<GitHubItemState>) throws -> [GitHubRepoFingerprints] { throw Unused() }
-        func itemsByID(_ ids: [String]) throws -> [GitHubItem] { throw Unused() }
+        func itemsByID(_ requests: [(id: String, repository: String)]) throws -> [GitHubItem] { throw Unused() }
         func itemDetail(owner: String, repo: String, number: Int) throws -> GitHubItem { throw Unused() }
         func issueDependencies(owner: String, repo: String, number: Int) throws -> [Int] { throw Unused() }
         func addComment(owner: String, repo: String, number: Int, body: String) throws -> GitHubComment { throw Unused() }
