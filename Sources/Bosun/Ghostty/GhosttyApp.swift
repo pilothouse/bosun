@@ -20,6 +20,8 @@ final class GhosttyApp {
 
     /// Colored panes' tinted configs by override text, built on first use (`surfaceConfig`, #158).
     private var surfaceConfigs: [String: ghostty_config_t] = [:]
+    /// The user's ghostty files as they were when `surfaceConfigs` was filled. A change empties it.
+    private var surfaceConfigsStamp: [ConfigFileStamp] = []
 
     /// Whether the terminal subsystem came up, and if not, where it failed. Read by the App layer
     /// to render an error state instead of a dead surface (issue #16).
@@ -238,24 +240,52 @@ final class GhosttyApp {
         ghostty_app_update_config(app, cfg)
         if let old = config { ghostty_config_free(old) }
         config = cfg
-        surfaceConfigs.values.forEach { ghostty_config_free($0) }
-        surfaceConfigs.removeAll()
+        freeSurfaceConfigs()
         return cfg
     }
 
     /// A finalized config for one surface's own palette — a colored connection's tinted terminal
     /// background (#102) — that the app does **not** adopt. The caller pushes it with
     /// `GhosttySurfaceView.updateConfig`; libghostty derives its own copies when a surface takes a
-    /// config. Built once per override text and cached until `applyPalette` (#158): restoring or
-    /// reconnecting ten panes of one color builds one config, not ten. Owned by this object; never
-    /// free it. Nil when the terminal never came up.
+    /// config. Built once per override text and cached until `applyPalette` or an edit to the user's
+    /// ghostty files (#158): restoring or reconnecting ten panes of one color builds one config, not
+    /// ten, and a pane opened after an edit still reads it, as each did before the cache. Owned by this
+    /// object; never free it. Nil when the terminal never came up.
     func surfaceConfig(_ palette: TerminalPalette) -> ghostty_config_t? {
         guard app != nil else { return nil }
+        let stamp = Self.userConfigStamp()
+        if stamp != surfaceConfigsStamp {
+            freeSurfaceConfigs()
+            surfaceConfigsStamp = stamp
+        }
         let overrides = overrideText(palette)
         if let cached = surfaceConfigs[overrides] { return cached }
         guard let cfg = makeConfig(overrides) else { return nil }
         surfaceConfigs[overrides] = cfg
         return cfg
+    }
+
+    private func freeSurfaceConfigs() {
+        surfaceConfigs.values.forEach { ghostty_config_free($0) }
+        surfaceConfigs.removeAll()
+    }
+
+    /// Path, modification time and size of each user file `makeConfig` loads (`GhosttyConfigFiles`):
+    /// four `stat` calls, so a colored pane can check for an edit without a file watcher. `stat`
+    /// follows symlinks, as ghostty does when it opens them (a config linked from a dotfiles repo).
+    private static func userConfigStamp() -> [ConfigFileStamp] {
+        let env = ProcessInfo.processInfo.environment
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.path
+            ?? NSHomeDirectory() + "/Library/Application Support"
+        let paths = GhosttyConfigFiles.defaultPaths(xdgConfigHome: env["XDG_CONFIG_HOME"],
+                                                    home: env["HOME"] ?? NSHomeDirectory(),
+                                                    applicationSupport: support)
+        return paths.map { path in
+            var info = stat()
+            guard stat(path, &info) == 0 else { return ConfigFileStamp(path: path, modified: nil, size: nil) }
+            let modified = Int64(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_mtimespec.tv_nsec)
+            return ConfigFileStamp(path: path, modified: modified, size: Int64(info.st_size))
+        }
     }
 
     /// The config the app (and every untinted surface) currently runs on — what a surface returns to
@@ -287,4 +317,12 @@ final class GhosttyApp {
     deinit {
         if let app { ghostty_app_free(app) }
     }
+}
+
+/// One of the user's ghostty config files as last seen (#158): enough to tell an edit, a new file or a
+/// removed one apart from no change. `modified` is nanoseconds since 1970; both are nil when it's absent.
+private struct ConfigFileStamp: Equatable {
+    let path: String
+    let modified: Int64?
+    let size: Int64?
 }
