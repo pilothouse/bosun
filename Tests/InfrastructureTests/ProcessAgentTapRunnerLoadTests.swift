@@ -97,6 +97,29 @@ final class ProcessAgentTapRunnerLoadTests: XCTestCase {
         XCTAssertEqual(all, [Data("done\n".utf8)])
     }
 
+    // MARK: Done before the deadline
+
+    /// A poll that ended lets go of its pipe at once (#156). Its deadline used to hold the poll — the
+    /// process, its pipe and what it read — until the timeout passed, ≥ 8 s per poll in the app.
+    func testAFinishedPollReleasesItsPipeAtOnce() async throws {
+        let before = openPipes()
+        let finished = expectation(description: "every poll returned")
+        _ = startPolls(20, of: shell("echo done\n"), timeout: 30, finished: finished)
+        await fulfillment(of: [finished], timeout: 10)
+        // Foundation reaps the children a moment after their output ends.
+        let settled = Date() + 3
+        while openPipes() > before, Date() < settled { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertLessThanOrEqual(openPipes(), before, "finished polls still hold their pipes")
+    }
+
+    /// Descriptors of this process that are pipes.
+    private func openPipes() -> Int {
+        (0..<getdtablesize()).filter { descriptor in
+            var info = stat()
+            return fstat(descriptor, &info) == 0 && (info.st_mode & S_IFMT) == S_IFIFO
+        }.count
+    }
+
     // MARK: Past the deadline
 
     func testAPollPastItsDeadlineReturnsEmpty() async throws {
