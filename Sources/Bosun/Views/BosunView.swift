@@ -33,9 +33,14 @@ class DragHandle: FlippedView {
         while let ev = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp],
                                         until: .distantFuture, inMode: .eventTracking, dequeue: true) {
             if ev.type == .leftMouseUp { break }
-            let p = ev.locationInWindow
-            onDrag?(axis == .vertical ? p.y - start.y : p.x - start.x)
-            window.contentView?.layoutSubtreeIfNeeded()
+            // A frame's relayout can throw away whole view trees (the detail pane re-lays its document
+            // mid-drag); drain them each frame, or every one stays alive until the mouse comes up and
+            // each later layout gets slower (#159).
+            autoreleasepool {
+                let p = ev.locationInWindow
+                onDrag?(axis == .vertical ? p.y - start.y : p.x - start.x)
+                window.contentView?.layoutSubtreeIfNeeded()
+            }
         }
         onEnd?()
     }
