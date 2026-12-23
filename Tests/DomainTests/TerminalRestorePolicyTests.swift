@@ -18,4 +18,25 @@ final class TerminalRestorePolicyTests: XCTestCase {
         XCTAssertFalse(TerminalRestorePolicy.defersSurface(kind: .local, missionControl: true))
         XCTAssertFalse(TerminalRestorePolicy.defersSurface(kind: .connection(id: "c1"), missionControl: true))
     }
+
+    // Which tabs' waiting panes start now: the ones on screen.
+
+    func testClassicLayoutStartsOnlyTheActiveTab() {
+        var tabs = TerminalTabs<String>()
+        ["a", "b", "c"].forEach { tabs.open($0) }
+        tabs.select("b")
+        XCTAssertEqual(TerminalRestorePolicy.tabsToStart(in: tabs, missionControl: false), ["b"])
+    }
+
+    func testClassicLayoutWithoutTabsStartsNothing() {
+        XCTAssertEqual(TerminalRestorePolicy.tabsToStart(in: TerminalTabs<String>(), missionControl: false), [])
+    }
+
+    func testMissionControlStartsEveryTabInOrder() {
+        // Every pane is a tile there, so no pane may stay without a surface.
+        var tabs = TerminalTabs<String>()
+        ["a", "b", "c"].forEach { tabs.open($0) }
+        tabs.select("a")
+        XCTAssertEqual(TerminalRestorePolicy.tabsToStart(in: tabs, missionControl: true), ["a", "b", "c"])
+    }
 }

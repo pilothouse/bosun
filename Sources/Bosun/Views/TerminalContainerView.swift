@@ -219,8 +219,9 @@ final class TerminalContainerView: FlippedView {
         didSet {
             guard oldValue != lendingSurfaces else { return }
             if !lendingSurfaces { for session in views.values { session.view.alphaValue = 1 } }
-            // Every pane becomes a tile, so every restored pane still waiting starts now (#158).
-            if lendingSurfaces { tabs.ids.forEach(startDormantPanes(inTab:)) }
+            // Lending makes every pane a tile, so every restored pane still waiting starts now (#158).
+            // Handing them back starts nothing new: every pane already runs.
+            startShownDormantPanes()
             needsLayout = true
         }
     }
@@ -653,6 +654,12 @@ final class TerminalContainerView: FlippedView {
     /// dot is the quiet gray an idle tile shows, not the live green: no shell runs there yet.
     private func makeDormantLocalSession() -> TerminalSession {
         TerminalSession(view: NSView(), title: "zsh", dot: Status.dim, origin: .local, isDormant: true)
+    }
+
+    /// Start the waiting panes of every tab on screen (`TerminalRestorePolicy.tabsToStart`): the
+    /// active tab in the dock, every tab while Mission Control borrows the panes.
+    private func startShownDormantPanes() {
+        TerminalRestorePolicy.tabsToStart(in: tabs, missionControl: lendingSurfaces).forEach(startDormantPanes(inTab:))
     }
 
     /// Start the dormant panes of `tabId` (#158): each gets a live local shell under its own pane id,
@@ -1358,7 +1365,7 @@ final class TerminalContainerView: FlippedView {
         layer?.backgroundColor = t.termBg.cgColor
         // The active tab is on screen: any of its restored panes still waiting start (#158). Every
         // path that changes the active tab also focuses it, which already did; this is the backstop.
-        if let active = tabs.activeID { startDormantPanes(inTab: active) }
+        startShownDormantPanes()
 
         // Keep every pane surface, the pooled divider grips + focus ring, and the tab strip, which
         // `layoutTabBar` replaces itself when it must rebuild. The detail↔terminal resize grip lives on

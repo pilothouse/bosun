@@ -10,4 +10,11 @@ public enum TerminalRestorePolicy {
     public static func defersSurface(kind: TerminalTabState.Kind, missionControl: Bool) -> Bool {
         kind == .local && !missionControl
     }
+
+    /// The tabs whose waiting panes start now, the ones on screen: the active tab in the classic
+    /// layout, every tab in Mission Control.
+    public static func tabsToStart<ID: Hashable>(in tabs: TerminalTabs<ID>, missionControl: Bool) -> [ID] {
+        if missionControl { return tabs.ids }
+        return tabs.activeID.map { [$0] } ?? []
+    }
 }
