@@ -63,6 +63,14 @@ final class AgentActivityTailTests: XCTestCase {
         XCTAssertEqual(activity.label, "Bash ls")
     }
 
+    /// Any JSON spacing counts, e.g. a space on both sides of the colon: JSON decides, not the byte pattern.
+    func testAnAssistantLineSpacedAroundTheColonStillCounts() {
+        let spaced = #"{"message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]},"type" : "assistant"}"#
+            + "\n"
+        let activity = AgentActivity.none.applying(poll(spaced))
+        XCTAssertEqual(activity.label, "Bash ls")
+    }
+
     func testFoldingA256KBTailIsFast() {
         let poll = tailPoll
         XCTAssertGreaterThan(poll.chunk?.bytes.count ?? 0, 230_000)

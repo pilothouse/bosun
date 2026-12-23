@@ -30,13 +30,15 @@ public enum ClaudeTranscript {
     /// The longest target a tile header or tooltip gets, in characters (an ellipsis replaces the rest).
     static let maxTargetLength = 48
 
-    /// What every `assistant` line holds: its type, as Claude Code writes it (compact JSON), or spaced.
-    private static let assistantMarkers = [Array(#""type":"assistant""#.utf8), Array(#""type": "assistant""#.utf8)]
+    /// What every `assistant` line holds, however its JSON is spaced: the string `"assistant"`. Inside
+    /// another string (a tool result quoting it) the quotes are escaped, so those lines don't match.
+    private static let assistantMarker = Array(#""assistant""#.utf8)
 
     /// `events(inLine:)` for a line inside a transcript chunk (#156). Most of a chunk is tool results, often
-    /// tens of KB each: a line without an `assistant` type is skipped before it is copied or parsed.
+    /// tens of KB each: a line without the `"assistant"` string is skipped before it is copied or parsed;
+    /// JSON decides the rest.
     static func events(inLine line: UnsafeRawBufferPointer) -> [ClaudeTranscriptEvent] {
-        guard let base = line.baseAddress, assistantMarkers.contains(where: { contains(line, $0) }) else { return [] }
+        guard let base = line.baseAddress, contains(line, assistantMarker) else { return [] }
         return events(inLine: Data(bytes: base, count: line.count))
     }
 
