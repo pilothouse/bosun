@@ -108,6 +108,17 @@ final class LocalAgentTapFilesTests: XCTestCase {
         XCTAssertNil(poll)
     }
 
+    /// A session file last written before the process started is another process's, left behind when
+    /// it exited and its pid was given out again: a miss, so the pane is searched.
+    func testASessionFileOlderThanTheProcessIsAMiss() async throws {
+        try register(getpid(), session: "s1")
+        try writeTranscript("s1", line)
+        let file = config.appendingPathComponent("sessions/\(getpid()).json").path
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: file)
+        let poll = await files.read(me, sessionId: "s1", offset: 0)
+        XCTAssertNil(poll)
+    }
+
     func testAPidOfOneOrLessIsAMissNeverASignal() async throws {
         for pid: Int32 in [-1, 0, 1] {
             let poll = await files.read(ClaudeProcess(pid: pid, configDirectory: config.path), sessionId: nil, offset: -1)

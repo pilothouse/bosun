@@ -59,11 +59,15 @@ public struct ClaudeProcess: Equatable, Sendable {
     /// Found below the pane a tagged tmux client shows (#144): the client may show another pane any
     /// time, so the process is trusted for less long (`AgentTapSchedule.tmuxRescanInterval`).
     public let throughTmux: Bool
+    /// When the process started, as the polled host tells it (opaque; nil when it can't). A later process
+    /// given the same pid started at another time, so the check of a known process compares it.
+    public let started: String?
 
-    public init(pid: Int32, configDirectory: String, throughTmux: Bool = false) {
+    public init(pid: Int32, configDirectory: String, throughTmux: Bool = false, started: String? = nil) {
         self.pid = pid
         self.configDirectory = configDirectory
         self.throughTmux = throughTmux
+        self.started = started
     }
 }
 
@@ -86,13 +90,13 @@ public struct AgentTapQuery: Equatable, Sendable {
     public let sessionId: String?
     public let offset: Int
     /// Checked first, without listing any process; nil makes the poll search from scratch.
-    public let claudePid: Int32?
+    public let claude: ClaudeProcess?
 
-    public init(pane: UUID, sessionId: String?, offset: Int, claudePid: Int32?) {
+    public init(pane: UUID, sessionId: String?, offset: Int, claude: ClaudeProcess?) {
         self.pane = pane
         self.sessionId = sessionId
         self.offset = offset
-        self.claudePid = claudePid
+        self.claude = claude
     }
 }
 
@@ -160,7 +164,7 @@ public enum AgentTap {
     public static func invocation(target: AgentTapTarget, pane: UUID, sessionId: String?,
                                   offset: Int) -> AgentTapInvocation {
         invocation(target: target, queries: [AgentTapQuery(pane: pane, sessionId: sessionId, offset: offset,
-                                                           claudePid: nil)])
+                                                           claude: nil)])
     }
 
     /// The process to launch for one poll of several panes of the same host (#156); its output holds
@@ -179,11 +183,23 @@ public enum AgentTap {
         }
     }
 
-    /// One pane's script arguments: `[pid=<pid>] <pane id> <session id or -> <offset or -1>`. Every
-    /// value is digits or the UUID alphabet, so it passes a remote shell as is.
+    /// One pane's script arguments: `[pid=<pid>[@<started>]] <pane id> <session id or -> <offset or -1>`.
+    /// Every value is digits, the UUID alphabet or `safeStarted`'s, so it passes a remote shell as is.
     static func arguments(_ query: AgentTapQuery) -> [String] {
-        let hint = query.claudePid.map { $0 > 1 ? ["pid=\($0)"] : [] } ?? []
+        var hint: [String] = []
+        if let claude = query.claude, claude.pid > 1 {
+            hint = ["pid=\(claude.pid)" + (safeStarted(claude.started).map { "@" + $0 } ?? "")]
+        }
         return hint + [paneTagValue(query.pane), safeSessionId(query.sessionId) ?? "-", String(max(query.offset, -1))]
+    }
+
+    /// A start time fit to pass as a remote shell argument, or nil: 1–64 characters of letters, digits
+    /// and `:._-` (`/proc/<pid>/stat`'s clock ticks, or `ps -o lstart` with `_` for spaces).
+    static func safeStarted(_ started: String?) -> String? {
+        guard let started, (1...64).contains(started.count),
+              started.unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || ":._-".unicodeScalars.contains($0)) })
+        else { return nil }
+        return started
     }
 
     /// A path as an ssh `-o` value. ssh splits option values on whitespace itself — after the shell has
@@ -278,7 +294,7 @@ public enum AgentTap {
     }
 
     /// One pane's block after its header: `session <session file as one line>` (or `session -`),
-    /// optionally `claude <pid> <pane|tmux|known> <config dir>`, optionally `chunk <start> <end>` + exactly
+    /// optionally `claude <pid> <pane|tmux|known> <started|-> <config dir>`, optionally `chunk <start> <end>` + exactly
     /// `end - start` transcript bytes + a newline, then `BOSUN-TAP END`.
     private static func body(_ rest: inout Data.SubSequence) -> AgentTapReport? {
         guard let sessionLine = readLine(&rest), sessionLine.hasPrefix("session ") else { return nil }
@@ -307,15 +323,17 @@ public enum AgentTap {
                               claude: claude)
     }
 
-    /// `claude <pid> <how> <config dir>`, where `how` is `pane` (found by the pane's tag), `tmux` (below
-    /// the pane a tagged tmux client shows) or `known` (the process the poll was told about). Nil unless
-    /// the pid is a real process's and the folder an absolute path.
+    /// `claude <pid> <how> <started|-> <config dir>`, where `how` is `pane` (found by the pane's tag),
+    /// `tmux` (below the pane a tagged tmux client shows) or `known` (the process the poll was told about).
+    /// Nil unless the pid is a real process's and the folder an absolute path; a start time outside
+    /// `safeStarted`'s alphabet is dropped.
     private static func claudeProcess(_ line: String) -> ClaudeProcess? {
-        let fields = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: false)
-        guard fields.count == 4, let pid = Int32(fields[1]), pid > 1, ["pane", "tmux", "known"].contains(fields[2]),
-              fields[3].hasPrefix("/"),
-              !fields[3].unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
-        return ClaudeProcess(pid: pid, configDirectory: String(fields[3]), throughTmux: fields[2] == "tmux")
+        let fields = line.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: false)
+        guard fields.count == 5, let pid = Int32(fields[1]), pid > 1, ["pane", "tmux", "known"].contains(fields[2]),
+              fields[4].hasPrefix("/"),
+              !fields[4].unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
+        return ClaudeProcess(pid: pid, configDirectory: String(fields[4]), throughTmux: fields[2] == "tmux",
+                             started: fields[3] == "-" ? nil : safeStarted(String(fields[3])))
     }
 
     private static func readLine(_ data: inout Data.SubSequence) -> String? {

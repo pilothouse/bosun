@@ -1,11 +1,13 @@
 extension AgentTap {
-    /// The poll script (see `AgentTap`). Arguments, per pane: `[pid=<pid>] <pane id> <known session id
-    /// or -> <offset or -1>`; `pid=` names the Claude Code process the last poll found there (#156).
-    /// Output, per pane in argument order: `BOSUN-TAP 1 <pane id>`, `session <session file as one line>` (or
-    /// `session -`), then `claude <pid> <pane|tmux|known> <config dir>`, optionally `chunk <start> <end>` + exactly
-    /// `end - start` transcript bytes + a newline, then `BOSUN-TAP END`.
+    /// The poll script (see `AgentTap`). Arguments, per pane: `[pid=<pid>[@<started>]] <pane id> <known
+    /// session id or -> <offset or -1>`; `pid=` names the Claude Code process the last poll found there and
+    /// when it started (#156). Output, per pane in argument order: `BOSUN-TAP 1 <pane id>`, `session <session
+    /// file as one line>` (or `session -`), then `claude <pid> <pane|tmux|known> <started|-> <config dir>`,
+    /// optionally `chunk <start> <end>` + exactly `end - start` transcript bytes + a newline, then
+    /// `BOSUN-TAP END`.
     ///
-    /// A known process that still runs and is still registered is the answer, with no `ps` and no tmux.
+    /// A known process that still runs, started when it did and is still registered is the answer, with no
+    /// process list and no tmux; on Linux that check launches nothing, on macOS one `ps -p`.
     /// Otherwise the pane is searched; on macOS one `ps -E` per run lists the tagged processes of every
     /// pane in it. macOS `/bin/sh` is bash 3.2, which misparses `case … )` inside `$( … )`.
     public static let script = """
@@ -66,10 +68,26 @@ extension AgentTap {
       fi
       echo "$found"
     }
-    # The session file of the process the last poll found ($1), if it still runs and is still registered.
+    # When process $1 started, as `started`: field 22 of /proc/<pid>/stat (launches nothing), else
+    # `ps -o lstart` with `_` for spaces; `-` when neither tells.
+    start_of() {
+      started=-
+      if [ -r "/proc/$1/stat" ]; then
+        read -r stat < "/proc/$1/stat" || return 0
+        set -- ${stat##*') '}
+        [ $# -ge 20 ] && started=${20}
+      else
+        set -- $(ps -o lstart= -p "$1" 2>/dev/null)
+        [ $# -ge 5 ] && started="${1}_${2}_${3}_${4}_${5}"
+      fi
+      case "$started" in *[!A-Za-z0-9:._-]*|'') started=- ;; esac
+    }
+    # The session file of the process the last poll found ($1, started at $2 if given), if it still runs,
+    # is still the process that started then — not a later one given its pid — and is still registered.
     # Sets `best`; lists no process.
     known_session() {
       kill -0 "$1" 2>/dev/null || return 0
+      if [ -n "$2" ]; then start_of "$1"; [ "$started" = "$2" ] || return 0; fi
       for d in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME/.claude"; do
         if [ -f "$d/sessions/$1.json" ]; then best="$d/sessions/$1.json"; return 0; fi
       done
@@ -116,13 +134,14 @@ extension AgentTap {
       done
     }
     while [ $# -ge 3 ]; do
-      known=""
+      known=""; known_started=""
       case "$1" in pid=*) known="${1#pid=}"; shift ;; esac
+      case "$known" in *@*) known_started="${known#*@}"; known="${known%%@*}" ;; esac
       [ $# -ge 3 ] || break
       pane="$1"; want="$2"; offset="$3"; shift 3
       echo "BOSUN-TAP 1 $pane"
       best=""; how=known
-      [ -n "$known" ] && known_session "$known"
+      [ -n "$known" ] && known_session "$known" "$known_started"
       if [ -z "$best" ]; then
         how=pane
         if [ -z "$listed" ] && [ ! -r /proc/self/environ ]; then tagged=$(list_tagged); listed=1; fi
@@ -144,8 +163,9 @@ extension AgentTap {
       dir="${best%/sessions/*}"
       line=$(tr -d '\\n' < "$best" | head -c \(sessionFileCap))
       printf 'session %s\\n' "$line"
-      claude="${best##*/}"
-      printf 'claude %s %s %s\\n' "${claude%.json}" "$how" "$dir"
+      claude="${best##*/}"; claude="${claude%.json}"
+      if [ "$how" = known ] && [ -n "$known_started" ]; then started="$known_started"; else start_of "$claude"; fi
+      printf 'claude %s %s %s %s\\n' "$claude" "$how" "$started" "$dir"
       # The session id, read in the shell: the value after the last "sessionId" key, UUID alphabet only.
       sid=${line##*'"sessionId"'}
       [ "$sid" = "$line" ] && sid=""

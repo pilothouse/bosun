@@ -7,40 +7,52 @@ final class AgentTapBatchTests: XCTestCase {
     private let paneA = UUID(uuidString: "3F2A9C1E-7B44-4D0A-9E21-55AA66BB77CC")!
     private let paneB = UUID(uuidString: "0B1C2D3E-4F50-4617-8293-A4B5C6D7E8F9")!
     private let paneC = UUID(uuidString: "9A8B7C6D-5E4F-4321-ABCD-0123456789AB")!
+    private let known = ClaudeProcess(pid: 4242, configDirectory: "/c", started: "Wed_Dec_23_20:54:10_2026")
 
     // MARK: Invocation
 
     func testAPollOfSeveralPanesPassesEachWithTheProcessItKnowsFirst() {
         let run = AgentTap.invocation(target: .local, queries: [
-            AgentTapQuery(pane: paneA, sessionId: "s-1", offset: 4096, claudePid: 4242),
-            AgentTapQuery(pane: paneB, sessionId: nil, offset: -1, claudePid: nil),
+            AgentTapQuery(pane: paneA, sessionId: "s-1", offset: 4096, claude: known),
+            AgentTapQuery(pane: paneB, sessionId: nil, offset: -1, claude: nil),
         ])
         XCTAssertEqual(run.executable, "/bin/sh")
-        XCTAssertEqual(run.arguments, ["-s", "--", "pid=4242", paneA.uuidString, "s-1", "4096",
+        XCTAssertEqual(run.arguments, ["-s", "--", "pid=4242@Wed_Dec_23_20:54:10_2026", paneA.uuidString, "s-1", "4096",
                                        paneB.uuidString, "-", "-1"])
         XCTAssertEqual(run.stdin, AgentTap.script)
     }
 
     func testTheKnownProcessRidesInTheRemoteCommand() {
         let run = AgentTap.invocation(target: .ssh(controlPath: "/tmp/s/x"), queries: [
-            AgentTapQuery(pane: paneA, sessionId: "s-1", offset: 10, claudePid: 4242),
+            AgentTapQuery(pane: paneA, sessionId: "s-1", offset: 10, claude: ClaudeProcess(pid: 4242, configDirectory: "/c", started: "8812345")),
         ])
-        XCTAssertEqual(run.arguments.last, "/bin/sh -s -- pid=4242 \(paneA.uuidString) s-1 10")
+        XCTAssertEqual(run.arguments.last, "/bin/sh -s -- pid=4242@8812345 \(paneA.uuidString) s-1 10")
     }
 
     /// `kill 0` and `kill -1` signal whole process groups: such a pid never reaches the script.
     func testAPidOfOneOrLessIsNeverPassed() {
         for pid: Int32 in [-1, 0, 1] {
             let run = AgentTap.invocation(target: .local, queries: [
-                AgentTapQuery(pane: paneA, sessionId: nil, offset: -1, claudePid: pid),
+                AgentTapQuery(pane: paneA, sessionId: nil, offset: -1, claude: ClaudeProcess(pid: pid, configDirectory: "/c")),
             ])
             XCTAssertEqual(run.arguments, ["-s", "--", paneA.uuidString, "-", "-1"], "pid \(pid)")
         }
     }
 
+    /// A start time that could break the remote command line never rides in it; the pid alone does.
+    func testAStartTimeOutsideItsAlphabetIsLeftOut() {
+        for started in ["", "a b", "x;rm", String(repeating: "9", count: 65)] {
+            let run = AgentTap.invocation(target: .local, queries: [
+                AgentTapQuery(pane: paneA, sessionId: nil, offset: -1,
+                              claude: ClaudeProcess(pid: 4242, configDirectory: "/c", started: started)),
+            ])
+            XCTAssertEqual(run.arguments, ["-s", "--", "pid=4242", paneA.uuidString, "-", "-1"], started)
+        }
+    }
+
     func testAOnePaneQueryWithoutAProcessIsTheSinglePanePoll() {
         XCTAssertEqual(AgentTap.invocation(target: .local, queries: [
-                           AgentTapQuery(pane: paneA, sessionId: "s-1", offset: 7, claudePid: nil)]),
+                           AgentTapQuery(pane: paneA, sessionId: "s-1", offset: 7, claude: nil)]),
                        AgentTap.invocation(target: .local, pane: paneA, sessionId: "s-1", offset: 7))
     }
 
@@ -53,34 +65,41 @@ final class AgentTapBatchTests: XCTestCase {
     private func header(_ pane: UUID) -> String { "BOSUN-TAP 1 \(pane.uuidString)\n" }
 
     func testReadsTheClaudeProcessLine() {
-        let text = "\(header(paneA))\(session)\nclaude 4242 pane /Users/me/.claude\nBOSUN-TAP END\n"
+        let text = "\(header(paneA))\(session)\nclaude 4242 pane 8812345 /Users/me/.claude\nBOSUN-TAP END\n"
         XCTAssertEqual(AgentTap.reports(data(text), panes: [paneA]),
                        [AgentTapReport(poll: AgentTapPoll(sessionId: "s-1", chunk: nil),
-                                       claude: ClaudeProcess(pid: 4242, configDirectory: "/Users/me/.claude"))])
+                                       claude: ClaudeProcess(pid: 4242, configDirectory: "/Users/me/.claude",
+                                                                     started: "8812345"))])
     }
 
     /// Found through tmux (#144): the client may show another pane soon, so the pane is searched again sooner.
     func testReadsAProcessFoundThroughTmux() {
-        let text = "\(header(paneA))\(session)\nclaude 4242 tmux /c\nBOSUN-TAP END\n"
+        let text = "\(header(paneA))\(session)\nclaude 4242 tmux - /c\nBOSUN-TAP END\n"
         XCTAssertEqual(AgentTap.reports(data(text), panes: [paneA]).first??.claude,
                        ClaudeProcess(pid: 4242, configDirectory: "/c", throughTmux: true))
     }
 
     /// The script checked a process it was told about: it doesn't know how that one was found.
     func testAKnownProcessIsReadAsFoundInThePane() {
-        let text = "\(header(paneA))\(session)\nclaude 4242 known /c\nBOSUN-TAP END\n"
+        let text = "\(header(paneA))\(session)\nclaude 4242 known - /c\nBOSUN-TAP END\n"
         XCTAssertEqual(AgentTap.reports(data(text), panes: [paneA]).first??.claude,
                        ClaudeProcess(pid: 4242, configDirectory: "/c", throughTmux: false))
     }
 
+    /// A start time outside its alphabet is dropped; the process is still named.
+    func testAStartTimeOutsideItsAlphabetIsDropped() {
+        let text = "\(header(paneA))\(session)\nclaude 4242 pane x;y /c\nBOSUN-TAP END\n"
+        XCTAssertEqual(AgentTap.reports(data(text), panes: [paneA]).first??.claude, ClaudeProcess(pid: 4242, configDirectory: "/c"))
+    }
+
     func testAConfigFolderWithASpaceIsKeptWhole() {
-        let text = "\(header(paneA))\(session)\nclaude 4242 pane /Volumes/My Disk/claude\nBOSUN-TAP END\n"
+        let text = "\(header(paneA))\(session)\nclaude 4242 pane - /Volumes/My Disk/claude\nBOSUN-TAP END\n"
         XCTAssertEqual(AgentTap.reports(data(text), panes: [paneA]).first??.claude?.configDirectory, "/Volumes/My Disk/claude")
     }
 
     func testAClaudeLineWithoutAPidOrAnAbsoluteFolderNamesNoProcess() {
-        for line in ["claude 1 pane /x", "claude abc pane /x", "claude 4242 pane relative", "claude 4242 pane",
-                     "claude 4242 /x", "claude 4242 shell /x"] {
+        for line in ["claude 1 pane - /x", "claude abc pane - /x", "claude 4242 pane - relative", "claude 4242 pane -",
+                     "claude 4242 - /x", "claude 4242 shell - /x", "claude 4242 pane /x"] {
             let text = "\(header(paneA))\(session)\n\(line)\nBOSUN-TAP END\n"
             let report = AgentTap.reports(data(text), panes: [paneA]).first ?? nil
             XCTAssertEqual(report?.poll, AgentTapPoll(sessionId: "s-1", chunk: nil), line)
@@ -90,7 +109,7 @@ final class AgentTapBatchTests: XCTestCase {
 
     func testTheSinglePaneParseReadsAroundTheClaudeLine() {
         let body = "{\"a\":1}\n"
-        let text = "\(header(paneA))\(session)\nclaude 4242 pane /c\nchunk 0 \(body.utf8.count)\n\(body)\nBOSUN-TAP END\n"
+        let text = "\(header(paneA))\(session)\nclaude 4242 pane - /c\nchunk 0 \(body.utf8.count)\n\(body)\nBOSUN-TAP END\n"
         XCTAssertEqual(AgentTap.parse(data(text)),
                        AgentTapPoll(sessionId: "s-1", chunk: .init(start: 0, end: body.utf8.count, bytes: data(body))))
     }
@@ -98,7 +117,7 @@ final class AgentTapBatchTests: XCTestCase {
     func testAPollOfSeveralPanesIsReadInOrder() {
         let body = "{\"a\":1}\n"
         let text = "\(header(paneA))session -\nBOSUN-TAP END\n"
-            + "\(header(paneB))\(session)\nclaude 4242 pane /c\nchunk 5 \(5 + body.utf8.count)\n\(body)\nBOSUN-TAP END\n"
+            + "\(header(paneB))\(session)\nclaude 4242 pane - /c\nchunk 5 \(5 + body.utf8.count)\n\(body)\nBOSUN-TAP END\n"
         let reports = AgentTap.reports(data(text), panes: [paneA, paneB])
         XCTAssertEqual(reports.count, 2)
         XCTAssertEqual(reports[0], AgentTapReport(poll: AgentTapPoll(sessionId: nil, chunk: nil), claude: nil))

@@ -63,7 +63,7 @@ public struct PollAgentActivityUseCase: Sendable {
     public func callAsFunction(target: AgentTapTarget, panes: [Pane]) async -> [Result] {
         guard !panes.isEmpty else { return [] }
         let queries = panes.map {
-            AgentTapQuery(pane: $0.id, sessionId: $0.current.sessionId, offset: $0.current.offset, claudePid: $0.claude?.pid)
+            AgentTapQuery(pane: $0.id, sessionId: $0.current.sessionId, offset: $0.current.offset, claude: $0.claude)
         }
         let output = try? await runner.run(AgentTap.invocation(target: target, queries: queries))
         let reports = output.map { AgentTap.reports($0, panes: panes.map(\.id)) } ?? Array(repeating: nil, count: panes.count)
@@ -74,6 +74,7 @@ public struct PollAgentActivityUseCase: Sendable {
             // Told about a process and answered with the same one: the script checked it, no search ran,
             // and the process is still the one found before (how it was found included).
             let searched = pane.claude == nil || report.claude?.pid != pane.claude?.pid
+                || report.claude?.started != pane.claude?.started
             return fold(report.poll, into: pane.current, claude: searched ? report.claude : pane.claude,
                         searched: searched)
         }

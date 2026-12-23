@@ -6,9 +6,12 @@ import Foundation
 #if os(macOS)
 
 /// `AgentTapFiles` over this Mac's file system (#156): a local pane's known Claude Code process is
-/// checked with `kill(pid, 0)` and its session file, and its transcript is read from the last offset —
+/// checked against the kernel and its session file, and its transcript is read from the last offset —
 /// a stat and one seek, no process launched. What it reads is exactly what the poll script would print
 /// (`AgentTap.chunkStart`), so a pane can switch between the two any time.
+///
+/// The process must have started before its session file was last written: Claude Code writes the file
+/// itself, so a file older than the process was left by an earlier one whose pid it was given.
 ///
 /// Reads run on a serial queue of their own, never on the shared pools (#146): a read stuck on a hung
 /// disk parks that one thread, not the app's. Transcript bytes are handed back for folding and dropped;
@@ -29,10 +32,13 @@ public final class LocalAgentTapFiles: AgentTapFiles, @unchecked Sendable {
     }
 
     private func readNow(_ claude: ClaudeProcess, sessionId: String?, offset: Int) -> AgentTapPoll? {
-        // `kill(0)` and `kill(-1)` would test whole process groups.
-        guard claude.pid > 1, kill(claude.pid, 0) == 0,
-              let sessionFile = Self.contents(of: "\(claude.configDirectory)/sessions/\(claude.pid).json",
-                                              limit: AgentTap.sessionFileCap),
+        guard claude.pid > 1, let started = Self.startTime(of: claude.pid),
+              let handle = Self.open("\(claude.configDirectory)/sessions/\(claude.pid).json") else { return nil }
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(handle.fileDescriptor, &info) == 0,
+              Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9 >= started - Self.clockSlack,
+              let sessionFile = try? handle.read(upToCount: AgentTap.sessionFileCap),
               let session = AgentTap.sessionId(inSessionFile: sessionFile) else { return nil }
         guard let path = transcript(in: claude.configDirectory, session: session),
               let handle = Self.open(path) else {
@@ -69,10 +75,18 @@ public final class LocalAgentTapFiles: AgentTapFiles, @unchecked Sendable {
         return newest?.path
     }
 
-    private static func contents(of path: String, limit: Int) -> Data? {
-        guard let handle = open(path) else { return nil }
-        defer { try? handle.close() }
-        return try? handle.read(upToCount: limit)
+    /// How far a session file's time may trail its process's start: the two come from one clock, but a
+    /// clock step between them shouldn't make a live Claude look like a stale one.
+    private static let clockSlack: Double = 1
+
+    /// When `pid` started (seconds since 1970), from the kernel; nil when no such process runs.
+    private static func startTime(of pid: Int32) -> Double? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&name, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let start = info.kp_proc.p_un.__p_starttime
+        return Double(start.tv_sec) + Double(start.tv_usec) / 1e6
     }
 
     /// Opened close-on-exec, like the poll's pipes: a terminal shell started meanwhile must not inherit it.

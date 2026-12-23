@@ -63,7 +63,7 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
     }
 
     func testALocalKnownProcessThatIsGoneIsSearchedForAtOnce() async {
-        let found = "4343 pane /c"
+        let found = "4343 pane - /c"
         let runner = FakeRunner([.success(Data(block(session: "s2", claude: found, toolLine).utf8))])
         let poll = PollAgentActivityUseCase(runner: runner, files: FakeFiles(nil))
         let result = await poll(target: .local, pane: paneA, current: .none, claude: claude)
@@ -76,7 +76,7 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
     }
 
     func testAnSSHPaneNamesItsKnownProcessToTheRemoteScript() async {
-        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 pane /c", toolLine).utf8))])
+        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 pane - /c", toolLine).utf8))])
         let files = FakeFiles(nil)
         let poll = PollAgentActivityUseCase(runner: runner, files: files)
         let result = await poll(target: .ssh(controlPath: "/tmp/s/x"), pane: paneA, current: .none, claude: claude)
@@ -90,7 +90,7 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
     /// The script answers `known` for a process it was told about; how it was first found is kept.
     func testAKnownProcessKeepsHowItWasFirstFound() async {
         let viaTmux = ClaudeProcess(pid: 4242, configDirectory: "/c", throughTmux: true)
-        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 known /c", toolLine).utf8))])
+        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 known - /c", toolLine).utf8))])
         let poll = PollAgentActivityUseCase(runner: runner, files: FakeFiles(nil))
         let result = await poll(target: .ssh(controlPath: "/tmp/s/x"), pane: paneA, current: .none, claude: viaTmux)
         XCTAssertEqual(result.claude, viaTmux)
@@ -98,7 +98,7 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
     }
 
     func testTheProcessASearchFoundComesBackForTheNextPoll() async {
-        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 pane /c", toolLine).utf8))])
+        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 pane - /c", toolLine).utf8))])
         let poll = PollAgentActivityUseCase(runner: runner, files: FakeFiles(nil))
         let result = await poll(target: .local, pane: paneA, current: .none)
         XCTAssertEqual(result.claude, claude)
@@ -108,7 +108,7 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
     // MARK: Several panes
 
     func testSeveralPanesShareOneRunAndAnswerInOrder() async {
-        let output = block(session: nil) + block(session: "s1", claude: "4242 pane /c", toolLine)
+        let output = block(session: nil) + block(session: "s1", claude: "4242 pane - /c", toolLine)
         let runner = FakeRunner([.success(Data(output.utf8))])
         let poll = PollAgentActivityUseCase(runner: runner, files: FakeFiles(nil))
         let results = await poll(target: .local, panes: [
@@ -124,7 +124,7 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
     }
 
     func testAFailedRunFailsEveryPaneAndKeepsWhatTheyShowed() async {
-        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 pane /c", toolLine).utf8)),
+        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 pane - /c", toolLine).utf8)),
                                  .failure(LaunchFailed())])
         let poll = PollAgentActivityUseCase(runner: runner, files: FakeFiles(nil))
         let first = await poll(target: .local, pane: paneA, current: .none)
