@@ -649,9 +649,10 @@ final class TerminalContainerView: FlippedView {
     }
 
     /// A restored local pane that waits for its first showing (#158, `TerminalRestorePolicy`): its tab,
-    /// title and place in the saved layout, with no surface or shell yet. Saved again like any pane.
+    /// title and place in the saved layout, with no surface or shell yet. Saved again like any pane. Its
+    /// dot is the quiet gray an idle tile shows, not the live green: no shell runs there yet.
     private func makeDormantLocalSession() -> TerminalSession {
-        TerminalSession(view: NSView(), title: "zsh", dot: Status.green, origin: .local, isDormant: true)
+        TerminalSession(view: NSView(), title: "zsh", dot: Status.dim, origin: .local, isDormant: true)
     }
 
     /// Start the dormant panes of `tabId` (#158): each gets a live local shell under its own pane id,
