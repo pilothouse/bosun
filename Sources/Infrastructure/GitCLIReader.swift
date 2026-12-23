@@ -13,7 +13,9 @@ import Foundation
 /// (it knows worktrees), then the branch is read again only when that HEAD file changes — git rewrites
 /// it on every switch, so one `stat` per prompt tells — and the origin, a detached HEAD and "not a
 /// checkout" are asked again after `GitReadPolicy.lifetime`. Branch and origin are kept per HEAD file,
-/// so every folder of one checkout shares them. The tables are bounded (`maxRemembered`).
+/// so every folder of one checkout shares them. Only answers are remembered: a read that timed out or
+/// couldn't start says nothing about the folder and is asked again at the next prompt. The tables are
+/// bounded (`maxRemembered`).
 ///
 /// Each call runs with a timeout and `GIT_OPTIONAL_LOCKS=0`, so a read never takes the index lock
 /// from a git command the user is running in that folder, and `GIT_TERMINAL_PROMPT=0`, so nothing
@@ -23,9 +25,22 @@ import Foundation
 /// Tools are missing, so it's used only when `xcode-select -p` reports a developer directory;
 /// Homebrew's git is preferred when present. With no usable git every read is nil.
 public actor GitCLIReader: GitWorkspaceReader {
-    /// Runs one command: its trimmed stdout when it exits 0 with output, else nil. Tests inject one
-    /// that answers without spawning, to count the reads.
-    typealias Runner = @Sendable (_ executable: URL, _ arguments: [String]) async -> String?
+    /// What one command said. `output` and `refused` are answers about the folder (git exited with
+    /// an error: not a checkout, a detached HEAD, no origin); `unavailable` is none (it timed out, was
+    /// killed, or couldn't start), so it is never remembered.
+    enum Reply: Equatable {
+        case output(String)
+        case refused
+        case unavailable
+
+        var text: String? {
+            if case .output(let text) = self { return text }
+            return nil
+        }
+    }
+
+    /// Runs one command. Tests inject one that answers without spawning, to count the reads.
+    typealias Runner = @Sendable (_ executable: URL, _ arguments: [String]) async -> Reply
 
     /// A file as `stat` reports it. Git replaces HEAD through a lock file and a rename, so a branch
     /// switch changes the inode as well as the modification time.
@@ -93,32 +108,35 @@ public actor GitCLIReader: GitWorkspaceReader {
             if let path = known.path, let stamp = Self.stamp(ofFile: path) { return (path, stamp) }
             if known.path == nil, GitReadPolicy.isFresh(readAt: known.readAt, now: now()) { return nil }
         }
-        let answer = await runner(git, ["-C", directory, "rev-parse", "--git-path", "HEAD"])
-        let path = answer.map { Self.absolute($0, in: directory) }
+        let reply = await runner(git, ["-C", directory, "rev-parse", "--git-path", "HEAD"])
+        guard reply != .unavailable else { return nil }
+        let path = reply.text.map { Self.absolute($0, in: directory) }
         Self.remember(HeadLookup(path: path, readAt: now()), at: directory, in: &heads)
         guard let path, let stamp = Self.stamp(ofFile: path) else { return nil }
         return (path, stamp)
     }
 
-    /// The attached branch, read again when HEAD changed. A detached HEAD (or a timed-out read) is
-    /// asked again after a lifetime too, so a slow read can't hide the branch for good.
+    /// The attached branch, read again when HEAD changed. A detached HEAD is asked again after a
+    /// lifetime too.
     private func branch(head: (path: String, stamp: FileStamp), directory: String, git: URL) async -> String? {
         if let known = branches[head.path], known.stamp == head.stamp,
            known.branch != nil || GitReadPolicy.isFresh(readAt: known.readAt, now: now()) {
             return known.branch
         }
-        let branch = await runner(git, ["-C", directory, "symbolic-ref", "--quiet", "--short", "HEAD"])
-        Self.remember(BranchRead(stamp: head.stamp, branch: branch, readAt: now()), at: head.path, in: &branches)
-        return branch
+        let reply = await runner(git, ["-C", directory, "symbolic-ref", "--quiet", "--short", "HEAD"])
+        guard reply != .unavailable else { return nil }
+        Self.remember(BranchRead(stamp: head.stamp, branch: reply.text, readAt: now()), at: head.path, in: &branches)
+        return reply.text
     }
 
     private func origin(headPath: String, directory: String, git: URL) async -> String? {
         if let known = origins[headPath], GitReadPolicy.isFresh(readAt: known.readAt, now: now()) {
             return known.url
         }
-        let url = await runner(git, ["-C", directory, "remote", "get-url", "origin"])
-        Self.remember(OriginRead(url: url, readAt: now()), at: headPath, in: &origins)
-        return url
+        let reply = await runner(git, ["-C", directory, "remote", "get-url", "origin"])
+        guard reply != .unavailable else { return nil }
+        Self.remember(OriginRead(url: reply.text, readAt: now()), at: headPath, in: &origins)
+        return reply.text
     }
 
     private static func remember<Value>(_ value: Value, at key: String, in table: inout [String: Value]) {
@@ -150,15 +168,15 @@ public actor GitCLIReader: GitWorkspaceReader {
             didLookForGit = true
             return git
         }
-        let hasDeveloperTools = await runner(URL(fileURLWithPath: "/usr/bin/xcode-select"), ["-p"]) != nil
-        git = hasDeveloperTools ? URL(fileURLWithPath: "/usr/bin/git") : nil
-        didLookForGit = true
+        let reply = await runner(URL(fileURLWithPath: "/usr/bin/xcode-select"), ["-p"])
+        git = reply.text != nil ? URL(fileURLWithPath: "/usr/bin/git") : nil
+        didLookForGit = reply != .unavailable   // a timed-out lookup is tried again next time
         return git
     }
 
-    /// One command through the live runner (`spawn`), with this reader's timeout.
+    /// One command through the live runner (`spawn`), with this reader's timeout: its output, or nil.
     func run(_ executable: URL, _ arguments: [String]) async -> String? {
-        await Self.spawn(executable, arguments, timeout: timeout)
+        await Self.spawn(executable, arguments, timeout: timeout).text
     }
 
     /// The environment every read runs with, built once: copying the app's environment per spawn
@@ -170,12 +188,13 @@ public actor GitCLIReader: GitWorkspaceReader {
         return environment
     }()
 
-    /// The command's trimmed stdout when it exits 0 with output, else nil (failure, timeout, or a
-    /// missing executable). Output is one short line, so it is all in the pipe when the command exits:
+    /// The command's trimmed stdout when it exits 0 with output; `refused` when it exits with an error
+    /// (or no output); `unavailable` when it was killed (the timeout) or couldn't start. Output is one
+    /// short line, so it is all in the pipe when the command exits:
     /// it is read without waiting for end of file, which never comes while another process still holds
     /// the pipe (a shell that inherited it, a background child of the command). Waiting there parked
     /// a dispatch thread for as long as that process lived.
-    static func spawn(_ executable: URL, _ arguments: [String], timeout: TimeInterval) async -> String? {
+    static func spawn(_ executable: URL, _ arguments: [String], timeout: TimeInterval) async -> Reply {
         await withCheckedContinuation { continuation in
             let process = Process()
             process.executableURL = executable
@@ -188,13 +207,17 @@ public actor GitCLIReader: GitWorkspaceReader {
             process.terminationHandler = { finished in
                 let data = readAvailable(output.fileHandleForReading)
                 let text = String(bytes: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard finished.terminationReason == .exit else {
+                    continuation.resume(returning: .unavailable)
+                    return
+                }
                 let succeeded = finished.terminationStatus == 0 && text?.isEmpty == false
-                continuation.resume(returning: succeeded ? text : nil)
+                continuation.resume(returning: succeeded ? text.map(Reply.output) ?? .refused : .refused)
             }
             do {
                 try process.run()
             } catch {
-                continuation.resume(returning: nil)
+                continuation.resume(returning: .unavailable)
                 return
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {

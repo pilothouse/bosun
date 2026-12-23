@@ -4,9 +4,10 @@ import Domain
 @testable import Infrastructure
 
 /// `GitCLIReader` asks git about a folder once and then only when something changed (#160): the HEAD
-/// path once per folder, the branch again only when the HEAD file changes, the origin (and "not a
-/// checkout") again after `GitReadPolicy.lifetime`. Git runs through an injected runner that counts
-/// the spawns, so no test waits on a process.
+/// path once per folder, the branch again only when HEAD's bytes change, the origin (and "not a
+/// checkout") again after `GitReadPolicy.lifetime`. A read that timed out or couldn't start is not an
+/// answer and isn't remembered. Git runs through an injected runner that counts the spawns, so no test
+/// waits on a process.
 final class GitCLIReaderCacheTests: XCTestCase {
     private var root: URL!
     private var head: URL!
@@ -127,6 +128,33 @@ final class GitCLIReaderCacheTests: XCTestCase {
         XCTAssertEqual(git.count("rev-parse"), 2)
     }
 
+    /// A read that timed out (or couldn't start) says nothing about the folder: the next prompt asks
+    /// again instead of taking "not a checkout" / "no origin" for a lifetime.
+    func testATimedOutReadIsAskedAgainAtTheNextPrompt() async {
+        git.failOnce("rev-parse")
+        let reader = makeReader()
+
+        let first = await reader.workspace(at: root.path)
+        let second = await reader.workspace(at: root.path)
+
+        XCTAssertNil(first)
+        XCTAssertEqual(second?.branch, "main")
+        XCTAssertEqual(git.count("rev-parse"), 2)
+    }
+
+    func testATimedOutOriginIsAskedAgainAtTheNextPrompt() async {
+        git.failOnce("remote")
+        let reader = makeReader()
+
+        let first = await reader.workspace(at: root.path)
+        let second = await reader.workspace(at: root.path)
+
+        XCTAssertNil(first)
+        XCTAssertEqual(second?.originURL, "https://github.com/acme/api.git")
+        XCTAssertEqual(git.count("remote"), 2)
+        XCTAssertEqual(git.count("symbolic-ref"), 1, "the branch answer is kept")
+    }
+
     // MARK: Real git
 
     /// The live runner against a checkout written by hand (no helper process): a relative
@@ -157,12 +185,15 @@ final class GitCLIReaderCacheTests: XCTestCase {
     }
 }
 
-/// Answers the three git reads the way the CLI would, and records which ones ran (by subcommand).
-/// `xcode-select` (the git lookup when Homebrew's git is missing) answers a path and isn't recorded.
+/// Answers the three git reads the way the CLI would — an answer is `.output`, git's error exit is
+/// `.refused` — and records which ones ran (by subcommand). `failOnce` makes the next read of a
+/// subcommand time out (`.unavailable`). `xcode-select` (the git lookup when Homebrew's git is missing)
+/// answers a path and isn't recorded.
 private final class FakeGit: @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [String] = []
     private var state: (headPath: String?, branch: String?, origin: String?)
+    private var timeouts: Set<String> = []
 
     init(headPath: String) {
         state = (headPath, "main", "https://github.com/acme/api.git")
@@ -184,17 +215,22 @@ private final class FakeGit: @unchecked Sendable {
         set { lock.withLock { state.origin = newValue } }
     }
 
-    func answer(_ arguments: [String]) -> String? {
-        guard arguments.first == "-C", arguments.count > 2 else { return "/Library/Developer/CommandLineTools" }
+    func failOnce(_ subcommand: String) { lock.withLock { _ = timeouts.insert(subcommand) } }
+
+    func answer(_ arguments: [String]) -> GitCLIReader.Reply {
+        guard arguments.first == "-C", arguments.count > 2 else { return .output("/Library/Developer/CommandLineTools") }
         let subcommand = arguments[2]
         return lock.withLock {
             recorded.append(subcommand)
+            if timeouts.remove(subcommand) != nil { return .unavailable }
+            let text: String?
             switch subcommand {
-            case "rev-parse": return state.headPath
-            case "symbolic-ref": return state.branch
-            case "remote": return state.origin
-            default: return nil
+            case "rev-parse": text = state.headPath
+            case "symbolic-ref": text = state.branch
+            case "remote": text = state.origin
+            default: text = nil
             }
+            return text.map(GitCLIReader.Reply.output) ?? .refused
         }
     }
 }
