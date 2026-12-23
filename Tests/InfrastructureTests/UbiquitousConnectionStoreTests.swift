@@ -291,6 +291,26 @@ final class UbiquitousConnectionStoreTests: XCTestCase {
         XCTAssertEqual(try inode(connURL), connectionsFile, "connections.json is not rewritten")
     }
 
+    /// A reconcile reads iCloud, then awaits the local files; a peer's write can land in that gap.
+    /// Committing the merge of the value read first would overwrite the peer's write: the reconcile
+    /// must merge again instead.
+    func testAPeerWriteThatLandsDuringAReconcileIsMergedNotOverwritten() async throws {
+        let store = makeStore(enabled: true)
+        let mine = ssh("mine")
+        try await store.save(mine)
+        let peerA = ssh("peer-a")
+        let peerB = ssh("peer-b")
+        let stamp = Date()
+        fake.set(try JSONEncoder().encode(ConnectionSyncSnapshot(connections: [peerA])), forKey: key)
+        fake.replaceAfterNextRead(with: try JSONEncoder().encode(ConnectionSyncSnapshot(
+            connections: [peerA, peerB], connectionsOrderUpdatedAt: stamp)), forKey: key)
+
+        await store.syncNow()
+
+        let published = Set(try pushedSnapshot()?.connections.map(\.id) ?? [])
+        XCTAssertEqual(published, [mine.id, peerA.id, peerB.id])
+    }
+
     func testTurningSyncOffReportsOffAndLeavesTheCloudAlone() async throws {
         let store = makeStore(enabled: true)
         let status = StatusRecorder()
@@ -316,6 +336,7 @@ final class UbiquitousConnectionStoreTests: XCTestCase {
 private final class FakeKeyValueStore: UbiquitousKeyValueStore, @unchecked Sendable {
     private let lock = NSLock()
     private var storage: [String: Data] = [:]
+    private var landing: [String: Data] = [:]
     private var handler: (@Sendable () -> Void)?
     private var syncResult = true
     private var sets = 0
@@ -331,7 +352,18 @@ private final class FakeKeyValueStore: UbiquitousKeyValueStore, @unchecked Senda
     var synchronizeCount: Int { lock.withLock { synchronizes } }
     func resetCounts() { lock.withLock { sets = 0; synchronizes = 0 } }
 
-    func data(forKey key: String) -> Data? { lock.withLock { storage[key] } }
+    /// A peer's write landing right after the next read of `key`: that read still sees the old value.
+    func replaceAfterNextRead(with data: Data, forKey key: String) {
+        lock.withLock { landing[key] = data }
+    }
+
+    func data(forKey key: String) -> Data? {
+        lock.withLock {
+            let value = storage[key]
+            if let next = landing.removeValue(forKey: key) { storage[key] = next }
+            return value
+        }
+    }
     func set(_ data: Data?, forKey key: String) { lock.withLock { storage[key] = data; sets += 1 } }
     func synchronize() -> Bool { lock.withLock { synchronizes += 1; return syncResult } }
     func observeExternalChanges(_ handler: @escaping @Sendable () -> Void) {

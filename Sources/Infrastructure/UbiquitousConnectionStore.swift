@@ -214,11 +214,23 @@ public actor UbiquitousConnectionStore: ConnectionStore {
         return .synced(Date())
     }
 
+    /// How many times one reconcile merges again because iCloud moved while it ran. A peer writing
+    /// faster than that is left to its own change notification, which reconciles again.
+    private static let maxReconcilePasses = 3
+
+    private enum ReconcilePass { case settled, remoteMoved }
+
     /// Pull the cloud snapshot, merge it into local, write the result back to both, and tell the App
     /// layer to refresh. With nothing in the cloud yet, seed it from local instead. The handler the
     /// observer fires and the `setEnabled(true)` initial sync both land here.
     private func reconcile() async {
-        guard enabled else { return }
+        for _ in 0..<Self.maxReconcilePasses {
+            guard await reconcileOnce() == .remoteMoved else { return }
+        }
+    }
+
+    private func reconcileOnce() async -> ReconcilePass {
+        guard enabled else { return .settled }
 
         // "Nothing there yet" and "there is something there and we can't read it" used to share one
         // branch, whose else was `push()`. That meant a snapshot written by a newer version of the
@@ -228,17 +240,17 @@ public actor UbiquitousConnectionStore: ConnectionStore {
         guard let data = cloud.data(forKey: key) else {
             remoteUnreadable = false   // nothing there to protect
             await push()               // first device on this account → publish what we have
-            return
+            return .settled
         }
         guard let remote = try? JSONDecoder().decode(ConnectionSyncSnapshot.self, from: data) else {
             remoteUnreadable = true
             report(.failed(Self.unreadableRemote))
-            return
+            return .settled
         }
         remoteUnreadable = false
         guard let localSnapshot = try? await currentSnapshot() else {
             report(.failed("couldn't read the local connections file"))
-            return
+            return .settled
         }
         let merged = ConnectionSyncMerge.merge(local: localSnapshot, remote: remote)
         // A peer re-publishing what we already hold lands here too, as an external change. Each side
@@ -258,7 +270,7 @@ public actor UbiquitousConnectionStore: ConnectionStore {
                 try await local.replaceAll(connections: merged.connections, folders: merged.folders)
             } catch {
                 report(.failed("couldn't save the merged connections locally"))
-                return
+                return .settled
             }
             meta = SyncMeta(
                 connectionTombstones: merged.connectionTombstones,
@@ -266,8 +278,12 @@ public actor UbiquitousConnectionStore: ConnectionStore {
                 connectionsOrderUpdatedAt: merged.connectionsOrderUpdatedAt,
                 foldersOrderUpdatedAt: merged.foldersOrderUpdatedAt)
         }
-        // Nothing to push still means in sync: this device just read iCloud and holds the same thing.
-        var outcome = remoteChanged ? commit(merged) : .synced(Date())
+        // The awaits above (reading, then writing, the local files) let a write land in iCloud since
+        // `data` was read: a peer's, or another reconcile's on this actor. Committing now would
+        // publish the merge of the older value over it, so iCloud is left alone and the merge runs
+        // again. Nothing to push still means in sync: this device just read iCloud and holds the same.
+        let remoteMoved = cloud.data(forKey: key) != data
+        var outcome = remoteChanged && !remoteMoved ? commit(merged) : .synced(Date())
         // A lost sidecar costs tombstones (deleted records would resurrect on a later merge), which is
         // worth reporting, but the merge itself landed — so the rail still reloads below.
         if localChanged {
@@ -281,6 +297,7 @@ public actor UbiquitousConnectionStore: ConnectionStore {
         }
         report(outcome)
         if localChanged { onRemoteChange?() }
+        return remoteMoved ? .remoteMoved : .settled
     }
 
     /// Hand an outcome to the App layer, which logs it and shows it in Settings.
