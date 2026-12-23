@@ -53,7 +53,8 @@ final class RepoPanelView: FlippedView {
     /// rows, `"section:owner/name"` for headers — each paired with the render signature it was built at.
     /// `reconcileListDoc` reuses an entry when the signature matches and rebuilds it otherwise, which is
     /// what makes a refresh *surgical* (only changed rows re-materialize) instead of a full teardown.
-    private var listRowViews: [String: (view: NSView, sig: Int)] = [:]
+    /// The row each view was built from is kept so a selection change can rebuild just that row (#159).
+    private var listRowViews: [String: (view: NSView, sig: Int, row: ListRow)] = [:]
     /// Non-row chrome inside `listDoc` (the loading spinner and the "no match"/truncation notes). Single
     /// views with no reuse value, rebuilt every reconcile; tracked so the prior set is removed first.
     private var listChromeViews: [NSView] = []
@@ -76,7 +77,30 @@ final class RepoPanelView: FlippedView {
     /// and drop the field's focus mid-type. Typing instead rebuilds only the list document below the
     /// (sibling) field via `repopulateList()`, so the field keeps its focus and insertion point.
     private var searchQuery = ""
-    private weak var searchField: NSTextField?
+    /// The search row, built once and restyled in place by `layoutSearchRow` (#159): a chrome rebuild
+    /// (a refresh landing, a status filter change) used to recreate the field, which dropped its focus
+    /// and caret mid-word.
+    private let searchCard = BoxView()
+    private let searchGlyph = label("⌕", sys(13), .secondaryLabelColor)
+    private let searchField = NSTextField(string: "")
+
+    /// The chrome below the orgs seam (the seam line, the repo header, tabs, search row, controls and
+    /// any open menu) and where `rebuild()` put it, so an orgs splitter drag or a vertical resize moves
+    /// it by the seam's shift instead of rebuilding it (#159). See `moveChrome()`.
+    private var chromeBelowSeam: [NSView] = []
+    private weak var leftLine: NSView?
+    private var builtOrgsHeight: CGFloat = 0
+    private var builtListTop: CGFloat = 0
+    /// The panel height and orgs cap the chrome was placed for; a change moves it (`moveChrome`).
+    private var placedFor: (height: CGFloat, orgsCap: CGFloat)?
+    /// The selected item the list rows are styled for; a change restyles just the two rows (#159).
+    private var listSelection = ""
+    /// The orgs list rows whose look follows the selected org or repo, with how to restyle each, so a
+    /// selection change restyles them in place instead of rebuilding the orgs document (#159).
+    private var orgsRowStyles: [(isSelected: () -> Bool, apply: (Bool) -> Void)] = []
+    /// The selection (`selectedOrgId`, `selectedRepoKey`) the orgs rows are styled for; nil after a
+    /// rebuild of the orgs document, so its rows get styled once.
+    private var orgsStyledFor: [String]?
 
     /// The draggable splitter on the orgs↔issues seam (#91). Reuses the detail↔terminal divider
     /// machinery (`DragHandle` + `SplitLayout`). `DragHandle` owns its gesture via a tracking loop,
@@ -109,10 +133,18 @@ final class RepoPanelView: FlippedView {
                 newCap, total: Double(self.bounds.height),
                 minTerminal: SplitLayout.minOrgsListHeight,
                 minDetail: Double(self.orgsBottomReserve)))
-            self.setNeedsRebuild()
+            self.needsLayout = true   // `layout()` moves the chrome to the new cap (#159)
         }
         // Persist the final cap once the drag ends, not on every frame (mirrors the terminal divider).
         orgsHandle.onEnd = { [weak self] in self?.store.persist() }
+
+        searchField.isBezeled = false
+        searchField.drawsBackground = false
+        searchField.focusRingType = .none
+        searchField.lineBreakMode = .byTruncatingTail
+        searchField.delegate = self
+        searchCard.addSubview(searchGlyph)
+        searchCard.addSubview(searchField)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -145,10 +177,14 @@ final class RepoPanelView: FlippedView {
     /// the detail pane hydrating, a refresh that fetched the same data, a rail or console change —
     /// leave it as it is. The list search query stays out: typing re-lays the list in place
     /// (`controlTextDidChange` → `reconcileListDoc`), and a full rebuild reads its current value.
+    ///
+    /// Three more stay out (#159), each handled by a cheaper pass in `layout()`: the selected item (an
+    /// ↑/↓ restyles two list rows), and the panel height and orgs cap (a splitter drag or a vertical
+    /// resize moves the chrome below the seam).
     private struct Inputs: Equatable {
         let themeKey: String
         let scale: CGFloat
-        let size: NSSize
+        let width: CGFloat
         let orgs: [Org]
         let prs: [Item]
         let issues: [Item]
@@ -158,14 +194,12 @@ final class RepoPanelView: FlippedView {
         let sortAscending: Bool
         let prStates: Set<GitHubItemState>
         let issueStates: Set<GitHubItemState>
-        let selectedItemId: String
         let selectedOrgId: String
         let selectedRepoKey: String?
         let expandedOrgs: Set<String>
         let collapsedItems: Set<String>
         let viewMenuOpen: Bool
         let statusMenuOpen: Bool
-        let orgsListHeight: CGFloat
         let isLoadingOrgs: Bool
         let isLoadingItems: Bool
         let prsTruncated: Bool
@@ -175,27 +209,25 @@ final class RepoPanelView: FlippedView {
     }
     private var gate = RebuildGate<Inputs>()
 
-    /// For a change to the panel's own state (the orgs splitter drag), which `Inputs` doesn't carry.
-    private func setNeedsRebuild() {
-        gate.invalidate()
-        needsLayout = true
-    }
-
     override func layout() {
         super.layout()
-        let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, size: bounds.size, orgs: store.visibleOrgs,
+        let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, width: bounds.width, orgs: store.visibleOrgs,
                             prs: store.prs, issues: store.issues, tab: store.tab, groupBy: store.groupBy,
                             sortField: store.sortField, sortAscending: store.sortAscending,
                             prStates: store.prStates, issueStates: store.issueStates,
-                            selectedItemId: store.selectedItemId, selectedOrgId: store.selectedOrgId,
+                            selectedOrgId: store.selectedOrgId,
                             selectedRepoKey: store.selectedRepoKey, expandedOrgs: store.expandedOrgs,
                             collapsedItems: store.collapsedItems, viewMenuOpen: store.viewMenuOpen,
-                            statusMenuOpen: store.statusMenuOpen, orgsListHeight: store.orgsListHeight,
+                            statusMenuOpen: store.statusMenuOpen,
                             isLoadingOrgs: store.isLoadingOrgs, isLoadingItems: store.isLoadingItems,
                             prsTruncated: store.prsTruncated, issuesTruncated: store.issuesTruncated,
                             dataError: store.dataError, authState: store.authState)
-        guard gate.shouldRebuild(for: inputs) else { return }
-        rebuild()
+        if gate.shouldRebuild(for: inputs) {
+            rebuild()
+            return
+        }
+        if let placed = placedFor, placed != (bounds.height, store.orgsListHeight) { moveChrome() }
+        if store.selectedItemId != listSelection { restyleListSelection() }
     }
 
     // The panel itself takes keyboard focus (never a row) so arrow navigation survives `rebuild()`,
@@ -264,7 +296,11 @@ final class RepoPanelView: FlippedView {
 
     // MARK: builders
 
+    /// The orgs document. Rows are built unselected; the selected org/repo is styled by
+    /// `restyleOrgsSelection()` through the `orgsRowStyles` registered here, so a selection change
+    /// restyles rows in place instead of rebuilding this document (#159).
     private func orgRows(width w: CGFloat, t: Theme) -> (FlippedView, CGFloat) {
+        orgsRowStyles = []
         let doc = FlippedView(frame: NSRect(x: 0, y: 0, width: w, height: z(10)))
         var y: CGFloat = 0
         let head = FlippedView(frame: NSRect(x: 0, y: y, width: w, height: z(30)))
@@ -299,16 +335,20 @@ final class RepoPanelView: FlippedView {
         // `store.orgs` — so it can't be hidden/reordered in the manage sheet — and is backed by the
         // `Org.allOrgsID` sentinel, which the controller/store resolve to the union of visible repos.
         // A leaf row: no expand caret, since expanding would just duplicate the per-org rows below.
-        let allSelected = store.selectedOrgId == Org.allOrgsID
-        let allRow = ClickRow(bg: allSelected ? t.accentbg : nil, radius: z(6))
+        let allRow = ClickRow(radius: z(6))
         allRow.hoverColor = t.hover
         allRow.frame = NSRect(x: 0, y: y, width: w, height: z(36))
         allRow.onClick = { [weak self] in self?.onSelectOrg?(Org.allOrgsID) }
-        let allSq = BoxView(bg: allSelected ? t.accent : t.accentbg2, radius: z(6))
+        let allSq = BoxView(radius: z(6))
         allSq.frame = NSRect(x: z(14), y: z(7), width: z(22), height: z(22))
-        let allGlyph = label("▦", sys(12, .bold), allSelected ? .white : t.accent, align: .center)
+        let allGlyph = label("▦", sys(12, .bold), t.accent, align: .center)
         allGlyph.frame = NSRect(x: 0, y: z(4), width: z(22), height: z(15))
         allSq.addSubview(allGlyph); allRow.addSubview(allSq)
+        orgsRowStyles.append((isSelected: { [store] in store.selectedOrgId == Org.allOrgsID }, apply: { selected in
+            allRow.setBase(selected ? t.accentbg : nil)
+            allSq.style(bg: selected ? t.accent : t.accentbg2)
+            allGlyph.textColor = selected ? .white : t.accent
+        }))
         let allName = label("All organizations", sys(12.5, .semibold), t.txt)
         allName.frame = NSRect(x: z(46), y: z(9), width: w - z(46) - z(60), height: z(18)); allRow.addSubview(allName)
         let allCount = label("\(store.allOrgRepos.count)", mono(10), t.txt4, align: .right)
@@ -317,8 +357,7 @@ final class RepoPanelView: FlippedView {
 
         for org in orgs {
             let expanded = store.expandedOrgs.contains(org.id)
-            let selectedOrg = store.selectedOrgId == org.id
-            let row = ClickRow(bg: selectedOrg ? t.accentbg : nil, radius: z(6))
+            let row = ClickRow(radius: z(6))
             row.hoverColor = t.hover
             row.frame = NSRect(x: 0, y: y, width: w, height: z(36))
             // Clicking the row body selects the org (clearing any repo highlight), expands it, and
@@ -347,27 +386,36 @@ final class RepoPanelView: FlippedView {
             caretBox.hoverColor = t.hover
             caretBox.frame = NSRect(x: w - z(30), y: z(6), width: z(24), height: z(24))
             caretBox.onClick = { [weak self] in self?.toggleOrgExpanded(org.id) }
-            let caret = label(expanded ? "▾" : "▸", sys(10), selectedOrg ? t.accent : t.txt4, align: .center)
+            let caret = label(expanded ? "▾" : "▸", sys(10), t.txt4, align: .center)
             caret.frame = NSRect(x: z(6), y: z(3), width: z(12), height: z(18)); caretBox.addSubview(caret)
             row.addSubview(caretBox)
+            orgsRowStyles.append((isSelected: { [store] in store.selectedOrgId == org.id }, apply: { selected in
+                row.setBase(selected ? t.accentbg : nil)
+                caret.textColor = selected ? t.accent : t.txt4
+            }))
             doc.addSubview(row); y += z(36)
 
             if expanded {
                 for rp in org.repos {
-                    let selectedRepo = store.selectedRepoKey == "\(rp.owner)/\(rp.name)"
-                    let rr = ClickRow(bg: selectedRepo ? t.accentbg : nil, radius: z(6))
+                    let repoKey = "\(rp.owner)/\(rp.name)"
+                    let rr = ClickRow(radius: z(6))
                     rr.hoverColor = t.hover
                     rr.frame = NSRect(x: 0, y: y, width: w, height: z(28))
                     rr.onClick = { [weak self] in self?.onSelectRepo?(rp.owner, rp.name) }
-                    let g = label("◇", sys(10), selectedRepo ? t.accent : t.txt4)
+                    let g = label("◇", sys(10), t.txt4)
                     g.frame = NSRect(x: z(30), y: z(6), width: z(12), height: z(16)); rr.addSubview(g)
-                    let rn = label(rp.name, sys(12), selectedRepo ? t.txt : t.txt2)
+                    let rn = label(rp.name, sys(12), t.txt2)
                     rn.frame = NSRect(x: z(46), y: z(5), width: w - z(46) - z(50), height: z(16)); rr.addSubview(rn)
                     let open = BoxView(bg: t.accentbg2, radius: z(9))
                     let ow = label("\(rp.open)", sys(9.5, .semibold), t.accent, align: .center)
                     let oww = max(z(20), ow.intrinsicContentSize.width + z(12))
                     open.frame = NSRect(x: w - oww - z(14), y: z(6), width: oww, height: z(16))
                     ow.frame = open.bounds; open.addSubview(ow); rr.addSubview(open)
+                    orgsRowStyles.append((isSelected: { [store] in store.selectedRepoKey == repoKey }, apply: { selected in
+                        rr.setBase(selected ? t.accentbg : nil)
+                        g.textColor = selected ? t.accent : t.txt4
+                        rn.textColor = selected ? t.txt : t.txt2
+                    }))
                     doc.addSubview(rr); y += z(28)
                 }
                 y += z(4)
@@ -379,8 +427,9 @@ final class RepoPanelView: FlippedView {
 
     /// A cheap fingerprint of everything `orgRows` renders, so `ensureOrgsDoc` can tell a pure
     /// geometry change (the divider drag) — where nothing here changes — from a real content change
-    /// (loading, selection, expand/collapse, a data refresh). Folds into one `Int` via `Hasher`;
-    /// over-inclusion only costs a spurious rebuild, which never happens mid-drag.
+    /// (loading, expand/collapse, a data refresh). Folds into one `Int` via `Hasher`; over-inclusion
+    /// only costs a spurious rebuild, which never happens mid-drag. The selected org/repo stays out:
+    /// `restyleOrgsSelection()` restyles those rows in place (#159).
     private func orgsSignature(width w: CGFloat, t: Theme) -> Int {
         var h = Hasher()
         h.combine(w); h.combine(uiScale); h.combine(t.key)
@@ -388,7 +437,6 @@ final class RepoPanelView: FlippedView {
         // `authState` isn't Hashable and only its *case* drives the empty-state hint, so fold a
         // discriminator: signed-in shows orgs/hint, everything else shows the sign-in prompt.
         h.combine({ if case .signedIn = store.authState { return true } else { return false } }())
-        h.combine(store.selectedOrgId); h.combine(store.selectedRepoKey ?? "")
         for id in store.expandedOrgs.sorted() { h.combine(id) }
         for org in store.visibleOrgs {
             h.combine(org.id); h.combine(org.name); h.combine(org.repos.count)
@@ -407,9 +455,19 @@ final class RepoPanelView: FlippedView {
             cachedOrgsDoc = built
             cachedOrgsSig = sig
             cachedOrgsContentH = contentH
+            orgsStyledFor = nil
         }
         cachedOrgsDoc?.frame.size.width = w
+        restyleOrgsSelection()
         return cachedOrgsContentH
+    }
+
+    /// Style the orgs rows for the current org/repo selection, when it differs from the one they show.
+    private func restyleOrgsSelection() {
+        let selection = [store.selectedOrgId, store.selectedRepoKey ?? ""]
+        guard selection != orgsStyledFor else { return }
+        orgsStyledFor = selection
+        for style in orgsRowStyles { style.apply(style.isSelected()) }
     }
 
     private func itemCard(_ it: Item, width w: CGFloat, t: Theme) -> ClickRow {
@@ -540,39 +598,35 @@ final class RepoPanelView: FlippedView {
     }
 
     private func rebuild() {
+        let started = ProcessInfo.processInfo.systemUptime
+        defer { Log.ui.debug("repo panel rebuild: \(Self.millis(since: started), privacy: .public) ms") }
         // Capture the orgs list's scroll position before the rebuild, so it can be put back if the
         // orgs document is swapped for a new one (which resets the clip view) or clamped if it shrank.
-        // The PR/issue list keeps its place differently — see the anchor logic in the list body,
+        // The PR/issue list keeps its place differently — see the anchor logic in `layoutList`,
         // where the persistent `listDoc` means the scroll is never zeroed in the first place.
         let priorOrgsOffset = orgsScroll?.contentView.bounds.origin
-        // Keep the persistent orgs splitter and both scroll views out of the teardown; everything
-        // else is rebuilt from scratch. Reusing the scroll views (rather than recreating them every
-        // rebuild) is what lets an in-flight trackpad/momentum scroll survive a repaint — removing one
-        // from the hierarchy mid-scroll would halt the gesture (the aggregate-org scroll-stops bug).
-        let keptScrolls: [NSView?] = [self.listScroll, self.orgsScroll]
+        // Keep the persistent orgs splitter, both scroll views and the search row out of the teardown;
+        // everything else is rebuilt from scratch. Reusing the scroll views (rather than recreating them
+        // every rebuild) is what lets an in-flight trackpad/momentum scroll survive a repaint — removing
+        // one from the hierarchy mid-scroll would halt the gesture (the aggregate-org scroll-stops bug).
+        let keptViews: [NSView?] = [self.listScroll, self.orgsScroll, searchCard]
         subviews.forEach { view in
-            if view !== orgsHandle && !keptScrolls.contains(where: { $0 === view }) { view.removeFromSuperview() }
+            if view !== orgsHandle && !keptViews.contains(where: { $0 === view }) { view.removeFromSuperview() }
         }
+        chromeBelowSeam = []
+        placedFor = nil
         let t = store.theme
         layer?.backgroundColor = t.panel.cgColor
         let w = bounds.width
         guard w > 60 else { return }
-
         let lb = BoxView(bg: t.line)
         lb.frame = NSRect(x: 0, y: 0, width: 1, height: bounds.height); addSubview(lb)
+        leftLine = lb
 
-        // 1. Orgs (scroll region; the user-draggable cap from `store.orgsListHeight`). The cap is
-        // clamped so the orgs region keeps its floor and the chrome + list below it keep theirs — the
-        // same `SplitLayout` clamp the divider drag uses (#91). The document is cached and reused when
-        // its content is unchanged, so the divider drag doesn't rebuild it every frame.
+        // 1. Orgs (scroll region; the user-draggable cap from `store.orgsListHeight`). The document is
+        // cached and reused when its content is unchanged, so the divider drag doesn't rebuild it.
         let orgsContentH = ensureOrgsDoc(width: w, t: t)
-        let orgsCap = CGFloat(SplitLayout.clampExtent(
-            Double(store.orgsListHeight), total: Double(bounds.height),
-            minTerminal: SplitLayout.minOrgsListHeight, minDetail: Double(orgsBottomReserve)))
-        // Once there are orgs, hold the region at its (clamped) cap and let it scroll internally, so
-        // expanding/collapsing an org never resizes the issues list below it. Before any orgs load,
-        // hug the small sign-in/loading hint rather than showing a tall empty box.
-        let orgsH: CGFloat = store.visibleOrgs.isEmpty ? min(orgsContentH, orgsCap) : orgsCap
+        let orgsH = orgsRegionHeight(contentHeight: orgsContentH)
         let orgsScroll = self.orgsScroll ?? makeOrgsScroll()
         orgsScroll.frame = NSRect(x: 0, y: 0, width: w, height: orgsH)
         // Swap the document only when `ensureOrgsDoc` built a new one: re-attaching the same document
@@ -598,7 +652,7 @@ final class RepoPanelView: FlippedView {
             orgsScroll.reflectScrolledClipView(orgsScroll.contentView)
         }
         let ob = BoxView(bg: t.line)
-        ob.frame = NSRect(x: 0, y: orgsH, width: w, height: 1); addSubview(ob)
+        ob.frame = NSRect(x: 0, y: orgsH, width: w, height: 1); addChrome(ob)
 
         // 2. Repo header + tabs.
         var y = orgsH + z(12)
@@ -613,10 +667,10 @@ final class RepoPanelView: FlippedView {
             let starText = "★ \(rp.stars)"
             let sw = fitW(starText, starFont)
             let star = label(starText, starFont, t.txt3, align: .right)
-            star.frame = NSRect(x: w - z(14) - sw, y: y, width: sw, height: z(18)); addSubview(star)
+            star.frame = NSRect(x: w - z(14) - sw, y: y, width: sw, height: z(18)); addChrome(star)
             titleW -= sw + z(8)
         }
-        repoTitle.frame = NSRect(x: z(14), y: y, width: titleW, height: z(18)); addSubview(repoTitle)
+        repoTitle.frame = NSRect(x: z(14), y: y, width: titleW, height: z(18)); addChrome(repoTitle)
         y += z(30)
 
         let tabW = (w - z(28) - z(5)) / 2
@@ -626,7 +680,7 @@ final class RepoPanelView: FlippedView {
         let prL = label("PRs · \(store.visiblePRs.count)", sys(11.5, .semibold), prSel ? t.accent : t.txt3, align: .center)
         prL.frame = NSRect(x: 0, y: z(6), width: tabW, height: z(16)); prTab.addSubview(prL)
         prTab.onClick = { [weak self] in self?.store.tab = .prs }
-        addSubview(prTab)
+        addChrome(prTab)
 
         let isSel = store.tab == .issues
         let isTab = ClickRow(bg: isSel ? t.accentbg2 : t.card, radius: z(7))
@@ -634,13 +688,14 @@ final class RepoPanelView: FlippedView {
         let isL = label("Issues · \(store.visibleIssues.count)", sys(11.5, .semibold), isSel ? t.accent : t.txt3, align: .center)
         isL.frame = NSRect(x: 0, y: z(6), width: tabW, height: z(16)); isTab.addSubview(isL)
         isTab.onClick = { [weak self] in self?.store.tab = .issues }
-        addSubview(isTab)
+        addChrome(isTab)
         y += z(38)
 
         // 2.5 Search row: a live free-text filter over the loaded list (title / number / labels),
         // modeled on the rail's search field. A keystroke rebuilds only the list document (see
-        // `repopulateList`), so the field keeps focus while the rows below it narrow.
-        addSubview(searchFieldRow(y: y, width: w, t: t))
+        // `repopulateList`), and the row itself is never rebuilt, so the field keeps focus.
+        layoutSearchRow(y: y, width: w, t: t)
+        chromeBelowSeam.append(searchCard)
         y += z(42)
 
         // 3. Controls row: the View (grouping) icon button, the inline sort control, and the status
@@ -651,14 +706,14 @@ final class RepoPanelView: FlippedView {
         let sortX = z(12) + viewW + gap
         let statusX = w - z(12) - statusW
         let sortW = statusX - gap - sortX
-        addSubview(dropdownButton(x: z(12), y: y, width: viewW, t: t, icon: "≣", text: "") { [weak self] in
+        addChrome(dropdownButton(x: z(12), y: y, width: viewW, t: t, icon: "≣", text: "") { [weak self] in
             guard let self else { return }
             self.store.statusMenuOpen = false
             self.store.viewMenuOpen.toggle()
         })
-        addSubview(sortControl(x: sortX, y: y, width: sortW, t: t))
-        addSubview(dropdownButton(x: statusX, y: y, width: statusW, t: t, icon: "⚑",
-                                  text: statusSummary()) { [weak self] in
+        addChrome(sortControl(x: sortX, y: y, width: sortW, t: t))
+        addChrome(dropdownButton(x: statusX, y: y, width: statusW, t: t, icon: "⚑",
+                                 text: statusSummary()) { [weak self] in
             guard let self else { return }
             self.store.viewMenuOpen = false
             self.store.statusMenuOpen.toggle()
@@ -694,7 +749,126 @@ final class RepoPanelView: FlippedView {
         listScroll.autohidesScrollers = true
         if listScroll.superview == nil { addSubview(listScroll) }
         self.listScroll = listScroll
+        layoutList(in: listScroll, width: w, t: t)
 
+        // Dropdown overlay.
+        if store.viewMenuOpen {
+            let menu = BoxView(bg: t.panel, radius: z(10), border: t.line2)
+            let mh = CGFloat(Store.GroupBy.allCases.count) * z(36) + z(10)
+            menu.frame = NSRect(x: z(12), y: y + z(36), width: w - z(24), height: mh)
+            dropShadow(on: menu)
+            var my: CGFloat = z(5)
+            for g in Store.GroupBy.allCases {
+                let on = store.groupBy == g
+                let row = ClickRow(bg: on ? t.accentbg : nil, radius: z(7))
+                row.hoverColor = t.hover
+                row.frame = NSRect(x: z(5), y: my, width: w - z(24) - z(10), height: z(34))
+                let chk = label(on ? "✓" : "", sys(11), t.accent); chk.frame = NSRect(x: z(10), y: z(9), width: z(14), height: z(16)); row.addSubview(chk)
+                let gl = label(g.rawValue, sys(12.5), t.txt); gl.frame = NSRect(x: z(30), y: z(9), width: z(160), height: z(16)); row.addSubview(gl)
+                row.onClick = { [weak self] in
+                    self?.store.groupBy = g
+                    self?.store.viewMenuOpen = false
+                }
+                menu.addSubview(row); my += z(36)
+            }
+            addChrome(menu)
+        }
+
+        // Status filter overlay — a multi-check menu of the active tab's states (Open/Closed, plus
+        // Merged for PRs). Toggling keeps the menu open so several states can be flipped at once.
+        if store.statusMenuOpen {
+            let options = statusOptions
+            let selected = store.tab == .prs ? store.prStates : store.issueStates
+            let menu = BoxView(bg: t.panel, radius: z(10), border: t.line2)
+            let mh = CGFloat(options.count) * z(36) + z(10)
+            menu.frame = NSRect(x: statusX, y: y + z(36), width: statusW, height: mh)
+            dropShadow(on: menu)
+            var my: CGFloat = z(5)
+            for state in options {
+                let on = selected.contains(state)
+                let row = ClickRow(bg: on ? t.accentbg : nil, radius: z(7))
+                row.hoverColor = t.hover
+                row.frame = NSRect(x: z(5), y: my, width: statusW - z(10), height: z(34))
+                let chk = label(on ? "✓" : "", sys(11), t.accent); chk.frame = NSRect(x: z(10), y: z(9), width: z(14), height: z(16)); row.addSubview(chk)
+                let gl = label(Self.stateName(state), sys(12.5), t.txt); gl.frame = NSRect(x: z(30), y: z(9), width: statusW - z(40), height: z(16)); row.addSubview(gl)
+                row.onClick = { [weak self] in self?.toggleStatus(state) }
+                menu.addSubview(row); my += z(36)
+            }
+            addChrome(menu)
+        }
+
+        // The orgs/issues splitter sits on the seam, added last so it's frontmost (#84). Only shown
+        // when there are orgs to resize; otherwise (signed out / first load) there's nothing to drag.
+        if store.visibleOrgs.isEmpty {
+            orgsHandle.removeFromSuperview()
+        } else {
+            layoutOrgsHandle(seamY: orgsH, width: w, t: t)
+        }
+        builtOrgsHeight = orgsH
+        builtListTop = listTop
+        placedFor = (bounds.height, store.orgsListHeight)
+    }
+
+    /// Whole milliseconds since `start` (a `systemUptime`), for the debug rebuild log.
+    private static func millis(since start: TimeInterval) -> Int {
+        Int(((ProcessInfo.processInfo.systemUptime - start) * 1000).rounded())
+    }
+
+    /// Add a piece of the chrome below the orgs seam, so `moveChrome()` can move it with the seam.
+    private func addChrome(_ view: NSView) {
+        addSubview(view)
+        chromeBelowSeam.append(view)
+    }
+
+    /// The orgs region's height: the user's cap from `store.orgsListHeight`, clamped so the orgs region
+    /// keeps its floor and the chrome + list below it keep theirs — the same `SplitLayout` clamp the
+    /// divider drag uses (#91). Once there are orgs the region holds the cap and scrolls internally, so
+    /// expanding/collapsing an org never resizes the list below it; before any load it hugs the hint.
+    private func orgsRegionHeight(contentHeight: CGFloat) -> CGFloat {
+        let cap = CGFloat(SplitLayout.clampExtent(
+            Double(store.orgsListHeight), total: Double(bounds.height),
+            minTerminal: SplitLayout.minOrgsListHeight, minDetail: Double(orgsBottomReserve)))
+        return store.visibleOrgs.isEmpty ? min(contentHeight, cap) : cap
+    }
+
+    /// An orgs splitter drag or a vertical resize: nothing the chrome shows changed, only where the
+    /// seam sits and how tall the list is. Move the existing chrome by the seam's shift and resize the
+    /// two scroll regions, instead of rebuilding ~40 views per drag frame (#159). An open menu's
+    /// click-guard rects are window coordinates published by `rebuild()`, so with one open it rebuilds.
+    private func moveChrome() {
+        guard let listScroll, let orgsScroll, !store.viewMenuOpen, !store.statusMenuOpen else {
+            rebuild()
+            return
+        }
+        let started = ProcessInfo.processInfo.systemUptime
+        defer { Log.ui.debug("repo panel move: \(Self.millis(since: started), privacy: .public) ms") }
+        let orgsH = orgsRegionHeight(contentHeight: cachedOrgsContentH)
+        let shift = orgsH - builtOrgsHeight
+        if shift != 0 {
+            orgsScroll.frame.size.height = orgsH
+            // A taller region may now show past the end of the orgs: pull the offset back in, as
+            // `rebuild()` does.
+            let maxOrgsY = max(0, (cachedOrgsDoc?.frame.height ?? 0) - orgsScroll.contentView.bounds.height)
+            if orgsScroll.contentView.bounds.origin.y > maxOrgsY {
+                orgsScroll.contentView.scroll(to: NSPoint(x: 0, y: maxOrgsY))
+                orgsScroll.reflectScrolledClipView(orgsScroll.contentView)
+            }
+            for view in chromeBelowSeam { view.frame.origin.y += shift }
+            builtOrgsHeight = orgsH
+            builtListTop += shift
+        }
+        leftLine?.frame.size.height = bounds.height
+        listScroll.frame = NSRect(x: 0, y: builtListTop, width: bounds.width,
+                                  height: bounds.height - builtListTop - z(8))
+        // The list content is unchanged, so this only re-stretches `listDoc` to the new viewport.
+        reconcileListDoc(into: listScroll, width: bounds.width, t: store.theme)
+        if orgsHandle.superview != nil { layoutOrgsHandle(seamY: orgsH, width: bounds.width, t: store.theme) }
+        placedFor = (bounds.height, store.orgsListHeight)
+    }
+
+    /// Lay the list out against the current store: reconcile its rows, keep the user's place, and
+    /// bring a newly selected item into view.
+    private func layoutList(in listScroll: NSScrollView, width w: CGFloat, t: Theme) {
         // The list's identity — repo/org + tab + grouping + sort + status filter. A change means a
         // *different* list (not a refresh of the same one): drop the row cache and send the scroll back
         // to the top. When it's unchanged, anchor the scroll to whatever the user is looking at, so a
@@ -729,6 +903,7 @@ final class RepoPanelView: FlippedView {
         }
 
         let selectedRect = reconcileListDoc(into: listScroll, width: w, t: t)
+        listSelection = store.selectedItemId
 
         // Restore the user's place. A different list starts at the top; a same-list refresh re-pins the
         // captured anchor (clamped to the new content) so what the user was viewing stays put.
@@ -745,77 +920,52 @@ final class RepoPanelView: FlippedView {
             }
         }
         listIdentity = identity
+        focusSelectedItem(at: selectedRect)
+    }
 
-        // Focus the open item: scroll it into view once when the selection changes (e.g. restored on
-        // launch, or switched to its tab), but never on a plain repaint — so manual scrolling sticks.
+    /// Only the selected item changed (↑/↓, a click): nothing else the panel shows did, so rebuild just
+    /// the row that lost the selection and the one that gained it, in place (#159) — not the chrome,
+    /// and not a pass over every row. The next full reconcile finds both rows' signatures current.
+    private func restyleListSelection() {
+        let started = ProcessInfo.processInfo.systemUptime
+        defer { Log.ui.debug("repo panel selection: \(Self.millis(since: started), privacy: .public) ms") }
+        let previous = listSelection
+        listSelection = store.selectedItemId
+        let t = store.theme, w = bounds.width
+        var selectedRect: NSRect?
+        for key in [previous, store.selectedItemId] where !key.isEmpty {
+            guard let entry = listRowViews[key] else { continue }
+            let view = buildRow(entry.row, width: w, t: t)
+            view.frame.origin = entry.view.frame.origin
+            listDoc.replaceSubview(entry.view, with: view)
+            listRowViews[key] = (view, rowSignature(for: entry.row, width: w, t: t), entry.row)
+            if key == store.selectedItemId { selectedRect = view.frame }
+        }
+        focusSelectedItem(at: selectedRect)
+    }
+
+    /// Focus the open item: scroll it into view once when the selection changes (e.g. restored on
+    /// launch, or switched to its tab), but never on a plain repaint — so manual scrolling sticks.
+    private func focusSelectedItem(at rect: NSRect?) {
         if store.selectedItemId.isEmpty {
             focusedItemId = nil
-        } else if let rect = selectedRect, store.selectedItemId != focusedItemId {
+        } else if let rect, store.selectedItemId != focusedItemId {
             focusedItemId = store.selectedItemId
             DispatchQueue.main.async { [weak self] in self?.listDoc.scrollToVisible(rect.insetBy(dx: 0, dy: z(-28))) }
         }
+    }
 
-        // Dropdown overlay.
-        if store.viewMenuOpen {
-            let menu = BoxView(bg: t.panel, radius: z(10), border: t.line2)
-            let mh = CGFloat(Store.GroupBy.allCases.count) * z(36) + z(10)
-            menu.frame = NSRect(x: z(12), y: y + z(36), width: w - z(24), height: mh)
-            menu.layer?.shadowColor = NSColor.black.cgColor
-            menu.layer?.shadowOpacity = 0.45
-            menu.layer?.shadowRadius = z(16)
-            menu.layer?.shadowOffset = CGSize(width: 0, height: z(-6))
-            menu.layer?.masksToBounds = false
-            var my: CGFloat = z(5)
-            for g in Store.GroupBy.allCases {
-                let on = store.groupBy == g
-                let row = ClickRow(bg: on ? t.accentbg : nil, radius: z(7))
-                row.hoverColor = t.hover
-                row.frame = NSRect(x: z(5), y: my, width: w - z(24) - z(10), height: z(34))
-                let chk = label(on ? "✓" : "", sys(11), t.accent); chk.frame = NSRect(x: z(10), y: z(9), width: z(14), height: z(16)); row.addSubview(chk)
-                let gl = label(g.rawValue, sys(12.5), t.txt); gl.frame = NSRect(x: z(30), y: z(9), width: z(160), height: z(16)); row.addSubview(gl)
-                row.onClick = { [weak self] in
-                    self?.store.groupBy = g
-                    self?.store.viewMenuOpen = false
-                }
-                menu.addSubview(row); my += z(36)
-            }
-            addSubview(menu)
-        }
-
-        // Status filter overlay — a multi-check menu of the active tab's states (Open/Closed, plus
-        // Merged for PRs). Toggling keeps the menu open so several states can be flipped at once.
-        if store.statusMenuOpen {
-            let options = statusOptions
-            let selected = store.tab == .prs ? store.prStates : store.issueStates
-            let menu = BoxView(bg: t.panel, radius: z(10), border: t.line2)
-            let mh = CGFloat(options.count) * z(36) + z(10)
-            menu.frame = NSRect(x: statusX, y: y + z(36), width: statusW, height: mh)
-            menu.layer?.shadowColor = NSColor.black.cgColor
-            menu.layer?.shadowOpacity = 0.45
-            menu.layer?.shadowRadius = z(16)
-            menu.layer?.shadowOffset = CGSize(width: 0, height: z(-6))
-            menu.layer?.masksToBounds = false
-            var my: CGFloat = z(5)
-            for state in options {
-                let on = selected.contains(state)
-                let row = ClickRow(bg: on ? t.accentbg : nil, radius: z(7))
-                row.hoverColor = t.hover
-                row.frame = NSRect(x: z(5), y: my, width: statusW - z(10), height: z(34))
-                let chk = label(on ? "✓" : "", sys(11), t.accent); chk.frame = NSRect(x: z(10), y: z(9), width: z(14), height: z(16)); row.addSubview(chk)
-                let gl = label(Self.stateName(state), sys(12.5), t.txt); gl.frame = NSRect(x: z(30), y: z(9), width: statusW - z(40), height: z(16)); row.addSubview(gl)
-                row.onClick = { [weak self] in self?.toggleStatus(state) }
-                menu.addSubview(row); my += z(36)
-            }
-            addSubview(menu)
-        }
-
-        // The orgs/issues splitter sits on the seam, added last so it's frontmost (#84). Only shown
-        // when there are orgs to resize; otherwise (signed out / first load) there's nothing to drag.
-        if store.visibleOrgs.isEmpty {
-            orgsHandle.removeFromSuperview()
-        } else {
-            layoutOrgsHandle(seamY: orgsH, width: w, t: t)
-        }
+    /// The drop shadow under a floating dropdown menu. The path is the menu's rounded rect, so Core
+    /// Animation doesn't render the menu offscreen to find its shape each frame (#159).
+    private func dropShadow(on menu: NSView) {
+        guard let layer = menu.layer else { return }
+        layer.shadowColor = NSColor.black.cgColor
+        layer.shadowOpacity = 0.45
+        layer.shadowRadius = z(16)
+        layer.shadowOffset = CGSize(width: 0, height: z(-6))
+        layer.shadowPath = CGPath(roundedRect: menu.bounds, cornerWidth: layer.cornerRadius,
+                                  cornerHeight: layer.cornerRadius, transform: nil)
+        layer.masksToBounds = false
     }
 
     /// One entry in the list's visible, search/scope/group/collapse-aware order — the single source
@@ -841,13 +991,9 @@ final class RepoPanelView: FlippedView {
 
     /// The active tab's items narrowed by the live search query (an empty query yields the full list),
     /// via the pure `GitHubItemSearch` rule. The one place the filter is defined, so `visibleListRows`
-    /// and the "no match" note agree.
+    /// and the "no match" note agree. The store keeps the prepared items and the last result (#159).
     private func filteredListItems() -> [Item] {
-        let needle = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return store.listItems }
-        return store.listItems.filter {
-            GitHubItemSearch.matches(query: needle, title: $0.title, number: $0.number, labels: $0.labels)
-        }
+        store.listItems(matching: searchQuery)
     }
 
     /// The list rows in display order — THE ordering authority. Applies the same search filter, org
@@ -945,7 +1091,7 @@ final class RepoPanelView: FlippedView {
                 } else {
                     listRowViews[key]?.view.removeFromSuperview()   // drop the stale view this key had
                     view = buildRow(row, width: w, t: t)
-                    listRowViews[key] = (view, rowSig)
+                    listRowViews[key] = (view, rowSig, row)
                     listDoc.addSubview(view)
                     built += 1
                 }
@@ -1098,26 +1244,26 @@ final class RepoPanelView: FlippedView {
     /// The live search field row above the list: a borderless `NSTextField` in a card with a ⌕ glyph,
     /// styled like the rail's "Search connections" field. Filters the list as the user types (via the
     /// `NSTextFieldDelegate` extension below) and clears on Esc. The query is panel-local — see
-    /// `searchQuery`.
-    private func searchFieldRow(y: CGFloat, width w: CGFloat, t: Theme) -> NSView {
-        let card = BoxView(bg: t.card, radius: z(8), border: t.cardbr)
-        card.frame = NSRect(x: z(12), y: y, width: w - z(24), height: z(32))
-        let mag = label("⌕", sys(13), t.txt4)
-        mag.frame = NSRect(x: z(10), y: z(7), width: z(16), height: z(18)); card.addSubview(mag)
-        let field = NSTextField(string: searchQuery)
-        field.font = sys(12.5)
-        field.placeholderString = store.tab == .prs ? "Search pull requests…" : "Search issues…"
-        field.isBezeled = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.textColor = t.txt
-        field.lineBreakMode = .byTruncatingTail
-        field.delegate = self
-        field.appearance = NSAppearance(named: t.key == "light" ? .aqua : .darkAqua)
-        field.frame = NSRect(x: z(30), y: z(7), width: w - z(24) - z(40), height: z(18))
-        card.addSubview(field)
-        searchField = field
-        return card
+    /// `searchQuery`. Built once in `init`; this only places and restyles it, touching the field only
+    /// where something changed, so an active edit keeps its focus and caret.
+    private func layoutSearchRow(y: CGFloat, width w: CGFloat, t: Theme) {
+        searchCard.frame = NSRect(x: z(12), y: y, width: w - z(24), height: z(32))
+        searchCard.layer?.cornerRadius = z(8)
+        searchCard.layer?.borderWidth = 1
+        searchCard.style(bg: t.card, border: t.cardbr)
+        searchGlyph.font = sys(13)
+        searchGlyph.textColor = t.txt4
+        searchGlyph.frame = NSRect(x: z(10), y: z(7), width: z(16), height: z(18))
+        let font = sys(12.5)
+        if searchField.font != font { searchField.font = font }
+        let placeholder = store.tab == .prs ? "Search pull requests…" : "Search issues…"
+        if searchField.placeholderString != placeholder { searchField.placeholderString = placeholder }
+        if searchField.textColor != t.txt { searchField.textColor = t.txt }
+        let appearance: NSAppearance.Name = t.key == "light" ? .aqua : .darkAqua
+        if searchField.appearance?.name != appearance { searchField.appearance = NSAppearance(named: appearance) }
+        let fieldFrame = NSRect(x: z(30), y: z(7), width: w - z(24) - z(40), height: z(18))
+        if searchField.frame != fieldFrame { searchField.frame = fieldFrame }
+        if searchCard.superview == nil { addSubview(searchCard) }
     }
 
     /// The lifecycle states the status filter offers for the active tab — issues have no `merged`.
@@ -1222,8 +1368,8 @@ extension RepoPanelView: NSTextFieldDelegate {
     /// Esc clears an active filter (and the field) instead of AppKit's default "revert" behavior.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard control === searchField, selector == #selector(NSResponder.cancelOperation(_:)),
-              !(searchField?.stringValue.isEmpty ?? true) else { return false }
-        searchField?.stringValue = ""
+              !searchField.stringValue.isEmpty else { return false }
+        searchField.stringValue = ""
         searchQuery = ""
         repopulateList()
         return true
