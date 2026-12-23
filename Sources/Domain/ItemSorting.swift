@@ -20,22 +20,30 @@ public enum ItemSorting {
     /// Order `items` by `field`. Title compares case-insensitively; date and number use their natural
     /// orderings. Every field breaks ties on `number` so the result is deterministic even though
     /// `sorted` isn't guaranteed stable. `ascending` reverses the natural ascending order.
+    ///
+    /// Each item's keys are read once, before sorting, rather than inside every comparison (#159): the
+    /// comparisons are the same, so the order is too. Titles are held as `NSString`s so each localized
+    /// comparison doesn't bridge two Swift strings again — that bridging was half of a title sort.
     public static func sort<T>(_ items: [T], by field: ItemSortField, ascending: Bool,
                                date: (T) -> Date, number: (T) -> Int, title: (T) -> String) -> [T] {
-        let asc: [T]
+        let numbers = items.map(number)
+        let order: [Int]
         switch field {
         case .date:
-            asc = items.sorted {
-                date($0) != date($1) ? date($0) < date($1) : number($0) < number($1)
+            let dates = items.map(date)
+            order = items.indices.sorted {
+                dates[$0] != dates[$1] ? dates[$0] < dates[$1] : numbers[$0] < numbers[$1]
             }
         case .number:
-            asc = items.sorted { number($0) < number($1) }
+            order = items.indices.sorted { numbers[$0] < numbers[$1] }
         case .title:
-            asc = items.sorted {
-                let cmp = title($0).localizedCaseInsensitiveCompare(title($1))
-                return cmp != .orderedSame ? cmp == .orderedAscending : number($0) < number($1)
+            let titles = items.map { NSString(string: title($0)) }
+            order = items.indices.sorted {
+                let cmp = titles[$0].localizedCaseInsensitiveCompare(titles[$1] as String)
+                return cmp != .orderedSame ? cmp == .orderedAscending : numbers[$0] < numbers[$1]
             }
         }
+        let asc = order.map { items[$0] }
         return ascending ? asc : asc.reversed()
     }
 }
