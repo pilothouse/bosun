@@ -27,6 +27,9 @@ public struct TerminalPalette: Equatable, Sendable {
     /// line only when supplied (non-`nil`), so the three-argument form stays byte-identical and a
     /// `nil` simply leaves ghostty's own default in place. `systemBell` is a flag set, not a bool —
     /// `true` emits `bell-features = system`, `false` omits the key (writing `= false` is rejected).
+    /// The line records the setting but does nothing in an embedding: only ghostty's own GTK and macOS
+    /// app shells read `bell-features`. The Mac beep is the host's `NSSound.beep`, gated by
+    /// `TerminalBellPolicy.effects(systemBell:appActive:)`.
     public func ghosttyConfig(fontFamily: String,
                               cursorStyle: String,
                               fontSize: Double,

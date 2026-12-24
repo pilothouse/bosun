@@ -445,10 +445,13 @@ final class GhosttySurfaceView: NSView {
         onTitleChange?(s)
     }
 
-    /// RING_BELL: audible beep, plus a Dock bounce when we're in the background.
+    /// RING_BELL: a beep only with the system-bell setting on, a Dock bounce when we're in the
+    /// background (`TerminalBellPolicy.effects`, #157), then the dock's badge. libghostty has already
+    /// dropped any bell within 100 ms of this surface's previous one.
     func ringBell() {
-        NSSound.beep()
-        if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
+        let effects = TerminalBellPolicy.effects(systemBell: terminalConfig.systemBell, appActive: NSApp.isActive)
+        if effects.beep { NSSound.beep() }
+        if effects.requestAttention { NSApp.requestUserAttention(.informationalRequest) }
         onBell?()
     }
 
