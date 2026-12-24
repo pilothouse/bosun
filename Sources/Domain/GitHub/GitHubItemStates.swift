@@ -29,6 +29,16 @@ public enum GitHubItemStates {
         states != [.open]
     }
 
+    /// Where a paged list fetch goes after a page, given how many items it holds so far: the next
+    /// page's cursor, or nil to stop. A bounded fetch stops once it holds `historyCap` items and
+    /// reports whether more history remained (`reachedHistoryCap`); an open-only fetch follows every
+    /// page. Shared by the full and the fingerprint list fetches so both cap history the same way.
+    public static func continuation(fetched count: Int, nextCursor: String?,
+                                    bounded: Bool) -> (cursor: String?, reachedHistoryCap: Bool) {
+        if bounded && count >= historyCap { return (nil, nextCursor != nil) }
+        return (nextCursor, false)
+    }
+
     /// The GraphQL enum token GitHub's `IssueState`/`PullRequestState` filters expect.
     public static func graphQLToken(_ state: GitHubItemState) -> String {
         switch state {

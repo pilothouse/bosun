@@ -598,7 +598,7 @@ final class DetailView: FlippedView {
         avatar.frame.origin = NSPoint(x: padX, y: y); doc.addSubview(avatar)
         var rx = padX + z(28)
         let auth = label(it.author, sys(12, .semibold), t.txt2); auth.frame = NSRect(x: rx, y: y + z(3), width: fitW(auth), height: z(16)); doc.addSubview(auth); rx += auth.frame.width + z(9)
-        let opened = label("opened \(it.age)", sys(12), t.txt4); opened.frame = NSRect(x: rx, y: y + z(3), width: fitW(opened), height: z(16)); doc.addSubview(opened); rx += opened.frame.width + z(9)
+        let opened = label("opened \(GitHubRelativeAge.compact(from: it.createdAt, now: Date()))", sys(12), t.txt4); opened.frame = NSRect(x: rx, y: y + z(3), width: fitW(opened), height: z(16)); doc.addSubview(opened); rx += opened.frame.width + z(9)
         if let branch = it.branch {
             // GitHub-style head → base: the PR's branch and, once the detail is hydrated, the branch a
             // merge lands on. Base-less (lead) rows show just the head branch until the detail arrives.

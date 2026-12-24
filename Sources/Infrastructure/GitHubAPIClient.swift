@@ -99,14 +99,12 @@ public actor GitHubAPIClient: GitHubAPI {
                 page = try payload.repository.orThrowNotFound().pullRequests
             }
             items += page.nodes.map { $0.toDomain(kind: kind, repoNameWithOwner: nameWithOwner) }
-            let next = page.pageInfo.next
             // Bound closed/merged history: stop once we have the newest `historyCap`, recording
             // whether more pages remained so the caller can surface the cap.
-            if bounded && items.count >= GitHubItemStates.historyCap {
-                reachedCap = next != nil
-                break
-            }
-            cursor = next
+            let step = GitHubItemStates.continuation(fetched: items.count, nextCursor: page.pageInfo.next,
+                                                     bounded: bounded)
+            reachedCap = step.reachedHistoryCap
+            cursor = step.cursor
         } while cursor != nil
         return GitHubItemList(items: items, reachedHistoryCap: reachedCap)
     }

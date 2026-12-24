@@ -45,7 +45,8 @@ struct LatestReviewConnection: Decodable {
 }
 
 /// One issue/PR node. The list queries fill the lead fields; the detail query also sets
-/// `typeName` and the PR's `commits` rollup. PR-only fields stay nil for issues. Lives here (not in
+/// `typeName` and the PR's `commits` rollup; the by-id query sets `typeName` and `repository`, since
+/// its nodes come from many repos. PR-only fields stay nil for issues. Lives here (not in
 /// `GitHubAPIClient`) for the same line-cap reason as the DTOs above; the `commits`/`files`/context
 /// connection DTOs it references stay `internal` in `GitHubAPIClient`, so the cross-file refs resolve.
 struct ItemNode: Decodable {
@@ -54,6 +55,7 @@ struct ItemNode: Decodable {
     let title: String
     let body: String
     let createdAt: Date
+    let updatedAt: Date?
     let state: String
     let author: AuthorDTO?
     let labels: LabelConnection?
@@ -74,25 +76,30 @@ struct ItemNode: Decodable {
     let reviewRequests: ReviewRequestConnection?
     let latestReviews: LatestReviewConnection?
     let blockedBy: BlockerConnection?
+    let issueDependenciesSummary: DependencySummary?
+    let repository: RepositoryRef?
 
     /// The sub-issue parent, when this issue is one — only its `number` is needed to group locally.
     struct ParentRef: Decodable { let number: Int }
     /// The item's milestone — only its `title` is surfaced.
     struct MilestoneRef: Decodable { let title: String }
+    /// A repository named by its `owner/name`.
+    struct RepositoryRef: Decodable { let nameWithOwner: String }
+    /// GitHub's blocker counts for an issue; only the total (any repo, open or closed) is read.
+    struct DependencySummary: Decodable { let totalBlockedBy: Int }
     /// An issue's "blocked by" list: each blocker's number and repo. Issue-only (a PR has no
     /// `blockedBy`). A node is null when the token can't read the blocker (another org's private
     /// repo), so the elements are optional and the nulls drop out.
     struct BlockerConnection: Decodable {
         let nodes: [Blocker?]
         struct Blocker: Decodable { let number: Int; let repository: RepositoryRef }
-        struct RepositoryRef: Decodable { let nameWithOwner: String }
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, number, title, body, createdAt, state, author, labels
+        case id, number, title, body, createdAt, updatedAt, state, author, labels
         case isDraft, additions, deletions, headRefName, isCrossRepository, commits, files, parent
         case assignees, milestone, mergeable, mergeStateStatus, baseRefName
-        case reviewRequests, latestReviews, blockedBy
+        case reviewRequests, latestReviews, blockedBy, issueDependenciesSummary, repository
         case typeName = "__typename"
     }
 
@@ -139,7 +146,16 @@ struct ItemNode: Decodable {
             labelColors: labelColorMap,
             mergeable: mergeableBool, mergeStateStatus: mergeStateStatus, baseRefName: baseRefName,
             reviewers: reviewers, isCrossRepository: isCrossRepository,
-            blockedBy: sameRepoBlockers(in: repoNameWithOwner))
+            // A by-id node names its own repo as GitHub spells it, the surest match for its blockers'.
+            blockedBy: sameRepoBlockers(in: repository?.nameWithOwner ?? repoNameWithOwner),
+            updatedAt: updatedAt, blockedByTotal: issueDependenciesSummary?.totalBlockedBy)
+    }
+
+    /// A node read by id: its kind comes from the node (`__typename`), its repo name from the request
+    /// (`repository`, the `owner/name` the list pass listed it under).
+    func toDomainByID(repository: String) -> GitHubItem {
+        let kind: GitHubItemKind = typeName == "PullRequest" ? .pullRequest : .issue
+        return toDomain(kind: kind, repoNameWithOwner: repository)
     }
 
     /// The numbers of this issue's blockers in its own repo, or nil when there are none — keeps PRs,

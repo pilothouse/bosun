@@ -82,12 +82,14 @@ enum GitHubGraphQLQueries {
             title
             body
             createdAt
+            updatedAt
             state
             author { login avatarUrl }
             labels(first: 20) { nodes { name color } }
             assignees(first: 10) { nodes { login avatarUrl } }
             milestone { title }
             parent { number }
+            issueDependenciesSummary { totalBlockedBy }
             \(blockedByField)
           }
         }
@@ -109,6 +111,7 @@ enum GitHubGraphQLQueries {
             title
             body
             createdAt
+            updatedAt
             state
             isDraft
             additions
@@ -171,48 +174,39 @@ enum GitHubGraphQLQueries {
     }
     """
 
-    /// Build the aggregate org view's batched list query: `repoCount` repos aliased into one
-    /// document (`r0…r{n-1}`), each `repository(owner: $o{i}, name: $n{i})` selecting the first
-    /// page of its open issues or PRs. A single shared `$states` filters them all; per-repo
-    /// `$o{i}/$n{i}` keep repo names out of the query text (passed as variables, like the
-    /// single-repo queries). The node fields match the per-repo `issues`/`pullRequests` queries
-    /// exactly, so `ItemNode` decodes each alias node unchanged; `pageInfo` lets the client page
-    /// only the repos whose first page overflowed. Newest-first, like the single-repo path.
-    static func batchItems(repoCount: Int, kind: GitHubItemKind) -> String {
+    /// Items per page of a fingerprint list: GitHub's maximum. A fingerprint node is a few scalars, so
+    /// a full page costs no more points than a small one.
+    static let fingerprintPageSize = 100
+
+    /// The cheap list pass of a refresh for `repoCount` repos of any owners, aliased `r0…r{n-1}`. Each
+    /// alias is `repository(owner: $o{i}, name: $n{i})` paging its issues or PRs in the shared `$states`
+    /// from `$c{i}` (null = first page), newest first like the full lists. A node carries only what
+    /// `GitHubItemFingerprint` needs: `id` + `updatedAt`, and for issues the sub-issue parent and the
+    /// blocker count — adding either doesn't move `updatedAt`. `issueDependenciesSummary` is a plain
+    /// object, so unlike a `blockedBy` connection it adds no point cost (measured with
+    /// `rateLimit(dryRun: true)`: 15 issue repos cost 1 point this way, 15 with `blockedBy` 15).
+    static func fingerprintBatch(repoCount: Int, kind: GitHubItemKind) -> String {
         let isIssue = kind == .issue
         let stateType = isIssue ? "IssueState" : "PullRequestState"
         let field = isIssue ? "issues" : "pullRequests"
-        // PR-only lead fields; issues instead carry the sub-issue parent and their blockers — mirrors
-        // the per-repo `issues`/`pullRequests` documents so the shared `ItemNode` decoder needs no
-        // special case.
-        let prFields = "isDraft\n            additions\n            deletions\n            headRefName"
-        let issueFields = "parent { number }\n            \(blockedByField)"
-        let extraFields = isIssue ? issueFields : prFields
+        let nodeFields = isIssue
+            ? "id updatedAt parent { number } issueDependenciesSummary { totalBlockedBy }"
+            : "id updatedAt"
 
         var varDecls = ["$states: [\(stateType)!]"]
         for index in 0..<repoCount {
             varDecls.append("$o\(index): String!")
             varDecls.append("$n\(index): String!")
+            varDecls.append("$c\(index): String")
         }
 
         let aliases = (0..<repoCount).map { index in
             """
               r\(index): repository(owner: $o\(index), name: $n\(index)) {
-                \(field)(first: 50, states: $states, orderBy: {field: CREATED_AT, direction: DESC}) {
+                \(field)(first: \(fingerprintPageSize), after: $c\(index), states: $states,
+                       orderBy: {field: CREATED_AT, direction: DESC}) {
                   pageInfo { hasNextPage endCursor }
-                  nodes {
-                    id
-                    number
-                    title
-                    body
-                    createdAt
-                    state
-                    \(extraFields)
-                    author { login avatarUrl }
-                    labels(first: 20) { nodes { name color } }
-                    assignees(first: 10) { nodes { login avatarUrl } }
-                    milestone { title }
-                  }
+                  nodes { \(nodeFields) }
                 }
               }
             """
@@ -220,6 +214,38 @@ enum GitHubGraphQLQueries {
 
         return "query(\(varDecls.joined(separator: ", "))) {\n\(aliases)\n}"
     }
+
+    /// Issues and PRs by node id (at most `GitHubMineQueries.maxIDsPerRequest` per request), with the
+    /// lead fields of the `issues`/`pullRequests` lists plus each node's own repo and type, so the
+    /// shared `ItemNode` decoder maps them unchanged. The refresh's second pass: only the items whose
+    /// fingerprint moved. An id that no longer resolves comes back as a null node.
+    static let itemsByID = """
+    query($ids: [ID!]!) {
+      nodes(ids: $ids) {
+        __typename
+        ... on Issue {
+          id number title body createdAt updatedAt state
+          repository { nameWithOwner }
+          author { login avatarUrl }
+          labels(first: 20) { nodes { name color } }
+          assignees(first: 10) { nodes { login avatarUrl } }
+          milestone { title }
+          parent { number }
+          issueDependenciesSummary { totalBlockedBy }
+          \(blockedByField)
+        }
+        ... on PullRequest {
+          id number title body createdAt updatedAt state
+          repository { nameWithOwner }
+          isDraft additions deletions headRefName
+          author { login avatarUrl }
+          labels(first: 20) { nodes { name color } }
+          assignees(first: 10) { nodes { login avatarUrl } }
+          milestone { title }
+        }
+      }
+    }
+    """
 
     /// Build the branch-link lookup: one repository's canonical name, default branch, the open PRs
     /// headed by `$branch`, and the state of each candidate number aliased as `i{k}` with its

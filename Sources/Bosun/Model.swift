@@ -117,7 +117,7 @@ struct Item: Equatable {
     var statusLabel: String
     var statusColor: NSColor
     var dotColor: NSColor
-    let age, author: String
+    let author: String
     /// The item's label names, carried raw (not just the first, as `metaLeft` shows) so the list's
     /// free-text search can match any label via the `GitHubItemSearch` rule.
     var labels: [String] = []
@@ -136,8 +136,9 @@ struct Item: Equatable {
     /// The item's milestone title, or nil when it has none. Carried on the list row too, like
     /// `assignees`, so the metadata section doesn't grow when the detail lands.
     var milestone: String? = nil
-    /// When the item was created, the raw value behind the `age` display string. Kept so the list
-    /// can sort by date. See `ItemSorting`.
+    /// When the item was created. The list sorts by it (see `ItemSorting`), and the detail pane
+    /// shows its age, worked out when the pane is drawn: an age stored here would go stale on rows a
+    /// refresh leaves alone, and refreshing it would make every unchanged row compare unequal.
     let createdAt: Date
     let authorColor: NSColor
     let authorInitials: String

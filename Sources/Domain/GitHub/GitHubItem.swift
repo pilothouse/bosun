@@ -88,6 +88,16 @@ public struct GitHubItem: Sendable, Equatable, Identifiable, Codable {
     /// repo's number could collide with a local one. Optional so an older cache missing the key
     /// still decodes (to nil).
     public let blockedBy: [Int]?
+    /// When GitHub last changed this item, or nil when the fetch didn't carry it (detail and REST
+    /// items, older caches). A refresh lists only ids and this stamp, and fetches an item in full only
+    /// when the stamp moved (`GitHubItemFreshness`); nil always counts as changed. Optional so an
+    /// older cache missing the key still decodes (to nil).
+    public let updatedAt: Date?
+    /// How many issues block this one on GitHub, in any repo, open or closed — nil for pull requests
+    /// and items whose fetch didn't carry it. Adding or removing a blocker doesn't move `updatedAt`,
+    /// and `blockedBy` keeps only same-repo numbers, so this count is what tells a refresh the
+    /// blockers changed. Optional so an older cache missing the key still decodes (to nil).
+    public let blockedByTotal: Int?
 
     public init(id: String, number: Int, kind: GitHubItemKind, title: String,
                 state: GitHubItemState, author: GitHubActor, createdAt: Date, body: String,
@@ -99,7 +109,7 @@ public struct GitHubItem: Sendable, Equatable, Identifiable, Codable {
                 labelColors: [String: String]? = nil, mergeable: Bool? = nil,
                 mergeStateStatus: String? = nil, baseRefName: String? = nil,
                 reviewers: [GitHubReviewer]? = nil, isCrossRepository: Bool? = nil,
-                blockedBy: [Int]? = nil) {
+                blockedBy: [Int]? = nil, updatedAt: Date? = nil, blockedByTotal: Int? = nil) {
         self.id = id
         self.number = number
         self.kind = kind
@@ -128,5 +138,7 @@ public struct GitHubItem: Sendable, Equatable, Identifiable, Codable {
         self.reviewers = reviewers
         self.isCrossRepository = isCrossRepository
         self.blockedBy = blockedBy
+        self.updatedAt = updatedAt
+        self.blockedByTotal = blockedByTotal
     }
 }

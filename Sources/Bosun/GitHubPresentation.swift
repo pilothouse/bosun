@@ -73,10 +73,7 @@ extension Item {
         let status = Item.status(for: it)
         let isEpic = it.labels.contains { $0.caseInsensitiveCompare("epic") == .orderedSame }
         self.init(
-            // Globally unique across repos (`owner/name#number`) so the org-aggregate view can list
-            // items from many repos without two repos' identically-numbered items colliding on
-            // selection/collapse. The raw number stays in `number`; the repo in `repo`.
-            id: "\(it.repositoryNameWithOwner)#\(it.number)",
+            id: Item.rowID(for: it),
             num: "#\(it.number)",
             title: it.title,
             number: it.number,
@@ -87,7 +84,6 @@ extension Item {
             statusLabel: status.label,
             statusColor: status.color,
             dotColor: status.color,
-            age: GitHubRelativeAge.compact(from: it.createdAt, now: Date()),
             author: it.author.login,
             labels: it.labels,
             labelColors: (it.labelColors ?? [:]).compactMapValues(NSColor.hex(string:)),
@@ -127,6 +123,13 @@ extension Item {
             baseRef: it.baseRefName,
             isCrossRepository: it.isCrossRepository
         )
+    }
+
+    /// The row id for an item: globally unique across repos (`owner/name#number`) so the org-aggregate
+    /// view can list items from many repos without two repos' identically-numbered items colliding on
+    /// selection/collapse. The raw number stays in `number`; the repo in `repo`.
+    static func rowID(for it: GitHubItem) -> String {
+        "\(it.repositoryNameWithOwner)#\(it.number)"
     }
 
     /// The status chip the cards/detail show. Open PRs reflect their checks once hydrated (the
