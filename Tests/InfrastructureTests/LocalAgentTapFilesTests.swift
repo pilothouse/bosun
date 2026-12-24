@@ -226,6 +226,30 @@ final class LocalAgentTapFilesTests: XCTestCase {
         XCTAssertNil(identified)
     }
 
+    /// A process that exited but isn't reaped yet (a zombie) still has its pid and start: it is gone all
+    /// the same. Spawned without Foundation, which would reap it; this test reaps it at the end.
+    func testAZombieIsGone() async throws {
+        var pid: pid_t = 0
+        let words: [String] = ["/bin/sleep", "0.3"]
+        var argv: [UnsafeMutablePointer<CChar>?] = words.map { strdup($0) } + [nil]
+        defer { argv.forEach { free($0) } }
+        XCTAssertEqual(posix_spawn(&pid, "/bin/sleep", nil, nil, &argv, nil), 0)
+        defer { var status: Int32 = 0; kill(pid, SIGKILL); waitpid(pid, &status, 0) }
+        try register(pid, session: "s1")
+        try writeTranscript("s1", line)
+        let alive = await files.identify(ClaudeProcess(pid: pid, configDirectory: config.path), sessionId: "s1")
+        let found = try XCTUnwrap(alive)
+        var identified: ClaudeProcess? = found
+        let deadline = Date() + 3
+        while identified != nil, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+            identified = await files.identify(found, sessionId: "s1")
+        }
+        XCTAssertNil(identified, "an exited, unreaped process is not identified")
+        let poll = await files.read(found, sessionId: "s1", offset: 0)
+        XCTAssertNil(poll)
+    }
+
     func testAProcessThatExitedIsNotIdentified() async throws {
         let done = Process()
         done.executableURL = URL(fileURLWithPath: "/usr/bin/true")

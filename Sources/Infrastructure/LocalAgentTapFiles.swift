@@ -93,12 +93,13 @@ public final class LocalAgentTapFiles: AgentTapFiles, @unchecked Sendable {
     }
 
     /// When `pid` started, from the kernel, as "<seconds since 1970>.<microseconds>"; nil when no such
-    /// process runs.
+    /// process runs — including one that exited and waits to be reaped (a zombie).
     private static func startTime(of pid: Int32) -> String? {
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
         var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-        guard sysctl(&name, 4, &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else { return nil }
+        guard sysctl(&name, 4, &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid,
+              Int32(info.kp_proc.p_stat) != SZOMB else { return nil }
         let start = info.kp_proc.p_un.__p_starttime
         return String(format: "%ld.%06d", start.tv_sec, start.tv_usec)
     }
