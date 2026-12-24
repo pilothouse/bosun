@@ -42,6 +42,10 @@ public struct ProcessAgentTapRunner: AgentTapRunner {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
+        // Without a termination handler, Foundation keeps a process launched off a run-loop thread (a
+        // task or dispatch worker, like every poll) alive after it exits — and with it the pipe and its
+        // descriptor, one per poll for good (#156). Setting one makes Foundation let go once it's reaped.
+        process.terminationHandler = { _ in }
         try process.run()
         // The child reads its own copy of the descriptor.
         try? input.close()
@@ -76,7 +80,9 @@ private enum StdinFile {
 }
 
 /// One poll in flight. Returns stdout at end of file, or empty at the deadline, whichever comes first —
-/// exactly once. Holds itself alive through its read handler and deadline timer until both are done.
+/// exactly once. The read handler holds the poll alive until then; the deadline is a timer that holds it
+/// only weakly and is cancelled the moment the poll ends, so a finished poll lets go of its process, pipe
+/// and output at once instead of keeping them until the timeout (#156).
 private final class RunningPoll: @unchecked Sendable {
     /// How long a poll that ignored SIGTERM gets before SIGKILL.
     private static let killGrace: TimeInterval = 1
@@ -86,6 +92,7 @@ private final class RunningPoll: @unchecked Sendable {
     private let lock = NSLock()
     private var received = Data()
     private var continuation: CheckedContinuation<Data, Never>?
+    private var deadline: DispatchSourceTimer?
 
     init(process: Process, stdout: FileHandle) {
         self.process = process
@@ -93,8 +100,12 @@ private final class RunningPoll: @unchecked Sendable {
     }
 
     func start(timeout: TimeInterval, continuation: CheckedContinuation<Data, Never>) {
+        let deadline = DispatchSource.makeTimerSource(queue: .global())
+        deadline.schedule(deadline: .now() + timeout)
+        deadline.setEventHandler { [weak self] in self?.expire() }
         lock.lock()
         self.continuation = continuation
+        self.deadline = deadline
         lock.unlock()
         stdout.readabilityHandler = { [self] handle in
             let chunk = handle.availableData
@@ -106,14 +117,18 @@ private final class RunningPoll: @unchecked Sendable {
                 lock.unlock()
             }
         }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [self] in
-            // Fail the poll first: output the kill lets through is cut short.
-            finish(returning: Data())
-            guard process.isRunning else { return }
-            process.terminate()
-            DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace) { [self] in
-                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-            }
+        // Resumed even when the poll already ended (then cancelled): a source released while suspended traps.
+        deadline.resume()
+    }
+
+    /// The deadline passed: fail the poll first (output the kill lets through is cut short), then stop the
+    /// process — SIGTERM, and SIGKILL a moment later if it ignored that.
+    private func expire() {
+        finish(returning: Data())
+        guard process.isRunning else { return }
+        process.terminate()
+        DispatchQueue.global().asyncAfter(deadline: .now() + Self.killGrace) { [process] in
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         }
     }
 
@@ -125,8 +140,12 @@ private final class RunningPoll: @unchecked Sendable {
         let pending = continuation
         continuation = nil
         let result = data ?? received
+        received = Data()
+        let timer = deadline
+        deadline = nil
         lock.unlock()
         guard let pending else { return }
+        timer?.cancel()
         stdout.readabilityHandler = nil
         pending.resume(returning: result)
     }

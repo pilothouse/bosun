@@ -275,4 +275,176 @@ final class ProcessAgentTapRunnerTests: XCTestCase {
         let result = try await poll(pane: pane)
         XCTAssertEqual(result?.sessionId, "sess-plain")
     }
+
+    // MARK: A known process and several panes (#156)
+
+    private func reports(_ queries: [AgentTapQuery], pollerConfigDir: String? = nil) async throws -> [AgentTapReport?] {
+        AgentTap.reports(try await output(queries, pollerConfigDir: pollerConfigDir), panes: queries.map(\.pane))
+    }
+
+    private func output(_ queries: [AgentTapQuery], pollerConfigDir: String? = nil) async throws -> Data {
+        try await output(arguments: AgentTap.invocation(target: .local, queries: queries).arguments,
+                         pollerConfigDir: pollerConfigDir)
+    }
+
+    /// The local poll script run with `arguments` exactly (`-s -- …`).
+    private func output(arguments: [String], pollerConfigDir: String? = nil) async throws -> Data {
+        let base = AgentTap.invocation(target: .local, queries: [])
+        let path = root.appendingPathComponent("bin").path + ":" + (ProcessInfo.processInfo.environment["PATH"] ?? "")
+        let run = AgentTapInvocation(executable: base.executable, arguments: arguments,
+                                     environment: ["CLAUDE_CONFIG_DIR": pollerConfigDir ?? config.path,
+                                                   "HOME": root.path, "TMUX_TMPDIR": root.path, "PATH": path],
+                                     stdin: base.stdin)
+        return try await ProcessAgentTapRunner().run(run)
+    }
+
+    private func query(_ pane: UUID, claude: ClaudeProcess? = nil, session: String? = nil, offset: Int = -1) -> AgentTapQuery {
+        AgentTapQuery(pane: pane, sessionId: session, offset: offset, claude: claude)
+    }
+
+    func testReportsTheProcessItFoundAndItsConfigFolder() async throws {
+        try startClaude(tag: pane, session: "sess-1")
+        let pid = try XCTUnwrap(started.last?.processIdentifier)
+        let result = try await reports([query(pane)])
+        XCTAssertEqual(result.first??.claude?.pid, pid)
+        XCTAssertEqual(result.first??.claude?.configDirectory, config.path)
+        XCTAssertNotNil(result.first??.claude?.started, "the process's start time, to tell it from a later one with its pid")
+    }
+
+    func testAProcessFoundThroughTmuxSaysSo() async throws {
+        let client = try startTmuxClient(tag: pane)
+        let claude = try startStandIn().processIdentifier
+        try register(claude, session: "sess-t")
+        try tmuxServer(clients: [(client, "$1", claude)], panes: ["$1": [claude]])
+        let result = try await reports([query(pane)])
+        XCTAssertEqual(result.first??.claude?.pid, claude)
+        XCTAssertEqual(result.first??.claude?.throughTmux, true)
+    }
+
+    /// The Claude a search finds for `pane`, start time and all: what the next poll names.
+    private func found(in pane: UUID, pollerConfigDir: String? = nil) async throws -> ClaudeProcess {
+        let first = try await reports([query(pane)], pollerConfigDir: pollerConfigDir)
+        return try XCTUnwrap(first.first??.claude)
+    }
+
+    /// The process found is the one checked next time, start time and all — before any search: asked for
+    /// another pane, only that check can find it.
+    func testAKnownProcessWithTheStartTimeFoundIsTheAnswer() async throws {
+        try startClaude(tag: pane, session: "sess-known")
+        try writeTranscript("sess-known", line)
+        let known = try await found(in: pane)
+        let result = try await reports([query(UUID(), claude: known)])
+        XCTAssertEqual(result.first??.poll.sessionId, "sess-known")
+        XCTAssertEqual(result.first??.poll.chunk?.bytes.count, line.utf8.count)
+        XCTAssertEqual(result.first??.claude, known)
+    }
+
+    /// A hint without a start can't tell the process from a later one given its pid: the pane is searched.
+    /// (The app never sends one; the script refuses it all the same.) Here the process carries no tag, so
+    /// only an accepted hint could find it.
+    func testAHintWithoutAStartIsSearchedFor() async throws {
+        let untagged = try startStandIn().processIdentifier
+        try register(untagged, session: "sess-known")
+        for hint in ["pid=\(untagged)", "pid=\(untagged)@", "pid=\(untagged)@-"] {
+            let output = try await output(arguments: ["-s", "--", hint, pane.uuidString, "-", "-1"])
+            XCTAssertEqual(AgentTap.reports(output, panes: [pane]).first??.poll, AgentTapPoll(sessionId: nil, chunk: nil), hint)
+        }
+    }
+
+    /// A pid that now belongs to another process — reused, with the old Claude's session file left behind —
+    /// is not the known process: its start time differs, so the pane is searched.
+    func testAKnownPidThatStartedAtAnotherTimeIsSearchedFor() async throws {
+        let untagged = try startStandIn().processIdentifier
+        try register(untagged, session: "sess-stale")
+        let result = try await reports([query(pane, claude: ClaudeProcess(pid: untagged, configDirectory: config.path,
+                                                                           started: "1"))])
+        XCTAssertEqual(result.first??.poll, AgentTapPoll(sessionId: nil, chunk: nil))
+    }
+
+    func testAKnownProcessThatExitedIsSearchedFor() async throws {
+        let gone = try startStandIn()
+        try register(gone.processIdentifier, session: "sess-gone")
+        gone.terminate()
+        let reaped = Date() + 3
+        while gone.isRunning, Date() < reaped { try await Task.sleep(for: .milliseconds(20)) }
+        try startClaude(tag: pane, session: "sess-now")
+        let known = ClaudeProcess(pid: gone.processIdentifier, configDirectory: config.path, started: "Wed_Dec_23_20:54:10_2026")
+        let result = try await reports([query(pane, claude: known, session: "sess-gone", offset: 0)])
+        XCTAssertEqual(result.first??.poll.sessionId, "sess-now")
+    }
+
+    func testAKnownProcessNoLongerRegisteredIsSearchedFor() async throws {
+        try startClaude(tag: pane, session: "sess-ended")
+        let known = try await found(in: pane)
+        try FileManager.default.removeItem(at: config.appendingPathComponent("sessions/\(known.pid).json"))
+        let result = try await reports([query(UUID(), claude: known)])
+        XCTAssertEqual(result.first??.poll, AgentTapPoll(sessionId: nil, chunk: nil))
+    }
+
+    /// A remote poll doesn't run the user's rc files: the known process's own environment names its folder.
+    func testAKnownProcessUnderAConfigDirSetOnlyInItsEnvironment() async throws {
+        let custom = root.appendingPathComponent("custom-claude")
+        try FileManager.default.createDirectory(at: custom.appendingPathComponent("sessions"),
+                                                withIntermediateDirectories: true)
+        try startClaude(tag: pane, session: "sess-c", configDir: custom, extraEnvironment: ["CLAUDE_CONFIG_DIR": custom.path])
+        let unset = root.appendingPathComponent("unset").path
+        let known = try await found(in: pane, pollerConfigDir: unset)
+        let result = try await reports([query(UUID(), claude: known)], pollerConfigDir: unset)
+        XCTAssertEqual(result.first??.poll.sessionId, "sess-c")
+        XCTAssertEqual(result.first??.claude?.configDirectory, custom.path)
+    }
+
+    /// Put a logging wrapper named `tool` first on the poll's PATH, in front of `real`.
+    private func logCalls(of tool: String, real: String) throws {
+        let wrapper = root.appendingPathComponent("bin/\(tool)")
+        try FileManager.default.createDirectory(at: wrapper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\necho \"$*\" >> '\(root.path)/\(tool).calls'\nexec '\(real)' \"$@\"\n".utf8).write(to: wrapper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+    }
+
+    private func calls(of tool: String, containing text: String) -> Int {
+        let log = (try? String(contentsOf: root.appendingPathComponent("\(tool).calls"), encoding: .utf8)) ?? ""
+        return log.split(separator: "\n").filter { $0.contains(text) }.count
+    }
+
+    /// A run's search cost doesn't grow with its panes (#156): tmux is asked for its clients, and the
+    /// process table is read, once per run however many panes it searches.
+    func testTmuxAndTheProcessTableAreReadOncePerRun() async throws {
+        let other = UUID()
+        let client = try startTmuxClient(tag: pane)
+        let otherClient = try startTmuxClient(tag: other)
+        let claude = try startStandIn().processIdentifier
+        let otherClaude = try startStandIn().processIdentifier
+        try register(claude, session: "sess-a")
+        try register(otherClaude, session: "sess-b")
+        try tmuxServer(clients: [(client, "$1", claude), (otherClient, "$2", otherClaude)],
+                       panes: ["$1": [claude], "$2": [otherClaude]])
+        let fakeTmux = root.appendingPathComponent("bin/tmux-answers")
+        try FileManager.default.moveItem(at: root.appendingPathComponent("bin/tmux"), to: fakeTmux)
+        try logCalls(of: "tmux", real: fakeTmux.path)
+        try logCalls(of: "ps", real: "/bin/ps")
+        let result = try await reports([query(pane), query(UUID()), query(other)])
+        XCTAssertEqual(result.map { $0?.poll.sessionId }, ["sess-a", nil, "sess-b"])
+        XCTAssertEqual(calls(of: "tmux", containing: "list-clients"), 1)
+        XCTAssertEqual(calls(of: "ps", containing: "ppid="), 1)
+    }
+
+    /// Each block names its pane, so an answer can only land on the tile it belongs to.
+    func testEachBlockNamesItsPane() async throws {
+        let other = UUID()
+        let text = String(decoding: try await output([query(pane), query(other)]), as: UTF8.self)
+        XCTAssertTrue(text.hasPrefix("BOSUN-TAP 1 \(pane.uuidString)\n"), text)
+        XCTAssertTrue(text.contains("\nBOSUN-TAP 1 \(other.uuidString)\n"), text)
+    }
+
+    func testOnePollAnswersSeveralPanesInOrder() async throws {
+        let other = UUID(), idle = UUID()
+        try startClaude(tag: pane, session: "sess-a")
+        try startClaude(tag: other, session: "sess-b")
+        try writeTranscript("sess-b", line)
+        let result = try await reports([query(pane), query(idle), query(other)])
+        XCTAssertEqual(result.map { $0?.poll.sessionId }, ["sess-a", nil, "sess-b"])
+        XCTAssertEqual(result[1]?.poll, AgentTapPoll(sessionId: nil, chunk: nil))
+        XCTAssertEqual(result[2]?.poll.chunk?.bytes.count, line.utf8.count)
+    }
 }

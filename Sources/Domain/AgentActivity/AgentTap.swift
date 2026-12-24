@@ -50,8 +50,58 @@ public struct AgentTapPoll: Equatable, Sendable {
     }
 }
 
-/// The agentless side channel of #137 (Phase A): a small read-only POSIX `sh` script that finds the
-/// Claude Code process started in a given pane and prints its transcript since the last offset.
+/// The Claude Code process a poll found in a pane (#156): its pid and the config folder it registered
+/// in (`<configDirectory>/sessions/<pid>.json`), as the polled host names them. The next poll checks
+/// this process first instead of searching every process again.
+public struct ClaudeProcess: Equatable, Sendable {
+    public let pid: Int32
+    public let configDirectory: String
+    /// Found below the pane a tagged tmux client shows (#144): the client may show another pane any
+    /// time, so the process is trusted for less long (`AgentTapSchedule.tmuxRescanInterval`).
+    public let throughTmux: Bool
+    /// When the process started, as the polled host tells it (opaque; nil when it can't). A later process
+    /// given the same pid started at another time, so the check of a known process compares it.
+    public let started: String?
+
+    public init(pid: Int32, configDirectory: String, throughTmux: Bool = false, started: String? = nil) {
+        self.pid = pid
+        self.configDirectory = configDirectory
+        self.throughTmux = throughTmux
+        self.started = started
+    }
+}
+
+/// One pane's answer in a poll's output: what it saw, and which Claude Code process it saw it in.
+public struct AgentTapReport: Equatable, Sendable {
+    public let poll: AgentTapPoll
+    /// Nil when no session runs in the pane, or the output didn't name the process.
+    public let claude: ClaudeProcess?
+
+    public init(poll: AgentTapPoll, claude: ClaudeProcess?) {
+        self.poll = poll
+        self.claude = claude
+    }
+}
+
+/// What one pane asks of a poll: where the last poll stopped, and the Claude Code process it found (#156).
+public struct AgentTapQuery: Equatable, Sendable {
+    public let pane: UUID
+    /// The session the last poll read, or nil; with `offset` -1 the poll reads the transcript's tail.
+    public let sessionId: String?
+    public let offset: Int
+    /// Checked first, without listing any process; nil makes the poll search from scratch.
+    public let claude: ClaudeProcess?
+
+    public init(pane: UUID, sessionId: String?, offset: Int, claude: ClaudeProcess?) {
+        self.pane = pane
+        self.sessionId = sessionId
+        self.offset = offset
+        self.claude = claude
+    }
+}
+
+/// The agentless side channel of #137 (Phase A): a small read-only POSIX `sh` script (`script`) that
+/// finds the Claude Code process started in a given pane and prints its transcript since the last offset.
 ///
 /// How a pane is found: every pane's environment carries `LC_BOSUN_PANE=<pane id>`, inherited by
 /// whatever runs in it. The script lists the tagged processes in one pass (one `grep` over
@@ -68,6 +118,10 @@ public struct AgentTapPoll: Equatable, Sendable {
 /// pane of the session. It never falls back to the plain tag search then: a server started by a tagged
 /// client copies that tab's tag into every later session.
 ///
+/// A found process is checked first on the next poll (#156): while it still runs and is still
+/// registered, the search — `ps` over every process, tmux — is skipped. One run can answer several
+/// panes of the same host, listing the processes once.
+///
 /// The script goes in on stdin (`sh -s`), so it needs no quoting or encoding and runs the same under
 /// any remote login shell. It writes nothing and leaves no process behind.
 public enum AgentTap {
@@ -81,6 +135,9 @@ public enum AgentTap {
 
     /// The most transcript bytes one poll returns. A first poll (or a new session) reads only the tail.
     public static let chunkCap = 262_144
+
+    /// The biggest session file a poll passes on; Claude Code's are a few hundred bytes.
+    public static let sessionFileCap = 65_536
 
     /// The longest `ControlPath` ssh can use. ssh binds `<path>.<16 random chars>` first and `sun_path`
     /// holds 104 bytes with its NUL, so a longer path makes ssh exit 255 — which the app would read as
@@ -106,7 +163,14 @@ public enum AgentTap {
     /// stopped; an unknown session or `-1` makes the script read the tail.
     public static func invocation(target: AgentTapTarget, pane: UUID, sessionId: String?,
                                   offset: Int) -> AgentTapInvocation {
-        let args = [paneTagValue(pane), safeSessionId(sessionId) ?? "-", String(max(offset, -1))]
+        invocation(target: target, queries: [AgentTapQuery(pane: pane, sessionId: sessionId, offset: offset,
+                                                           claude: nil)])
+    }
+
+    /// The process to launch for one poll of several panes of the same host (#156); its output holds
+    /// one report per query, in order (`reports`).
+    public static func invocation(target: AgentTapTarget, queries: [AgentTapQuery]) -> AgentTapInvocation {
+        let args = queries.flatMap(arguments)
         switch target {
         case .local:
             return AgentTapInvocation(executable: "/bin/sh", arguments: ["-s", "--"] + args,
@@ -117,6 +181,26 @@ public enum AgentTap {
                                           + [pollDestination, (["/bin/sh", "-s", "--"] + args).joined(separator: " ")],
                                       environment: ["SHELL": "/bin/sh"], stdin: script)
         }
+    }
+
+    /// One pane's script arguments: `[pid=<pid>@<started>] <pane id> <session id or -> <offset or -1>`.
+    /// Every value is digits, the UUID alphabet or `safeStarted`'s, so it passes a remote shell as is. A
+    /// process without a usable start is not named: the script couldn't tell it from a later one.
+    static func arguments(_ query: AgentTapQuery) -> [String] {
+        var hint: [String] = []
+        if let claude = query.claude, claude.pid > 1, let started = safeStarted(claude.started), started != "-" {
+            hint = ["pid=\(claude.pid)@\(started)"]
+        }
+        return hint + [paneTagValue(query.pane), safeSessionId(query.sessionId) ?? "-", String(max(query.offset, -1))]
+    }
+
+    /// A start time fit to pass as a remote shell argument, or nil: 1–64 characters of letters, digits
+    /// and `:._-` (`/proc/<pid>/stat`'s clock ticks, or `ps -o lstart` with `_` for spaces).
+    static func safeStarted(_ started: String?) -> String? {
+        guard let started, (1...64).contains(started.count),
+              started.unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || ":._-".unicodeScalars.contains($0)) })
+        else { return nil }
+        return started
     }
 
     /// A path as an ssh `-o` value. ssh splits option values on whitespace itself — after the shell has
@@ -156,26 +240,119 @@ public enum AgentTap {
         return id
     }
 
+    /// The session id in a Claude Code session file (`sessions/<pid>.json`), or nil when it has none fit
+    /// to use (`safeSessionId`).
+    public static func sessionId(inSessionFile data: Data) -> String? {
+        safeSessionId(try? JSONDecoder().decode(SessionFile.self, from: data).sessionId)
+    }
+
+    /// Where a read of a transcript of `size` bytes starts, given where the last poll stopped (#156):
+    /// at `offset` when the read continues the same session inside the file, else at the tail; never
+    /// more than `chunkCap` bytes before the end. The script applies the same rule in `sh`.
+    public static func chunkStart(size: Int, offset: Int, sameSession: Bool) -> Int {
+        var start = offset
+        if !sameSession || start < 0 || start > size { start = size - chunkCap }
+        if size - start > chunkCap { start = size - chunkCap }
+        return max(start, 0)
+    }
+
+    // MARK: Output
+
     /// Parse a poll's output. Nil when it's malformed or the end marker is missing (a timed-out or
     /// failed poll), so a half-read never counts as "no session".
     public static func parse(_ output: Data) -> AgentTapPoll? {
         var rest = output[...]
-        guard readLine(&rest) == "BOSUN-TAP 1", let sessionLine = readLine(&rest),
-              sessionLine.hasPrefix("session ") else { return nil }
+        guard let header = readLine(&rest), isHeader(header, bareAllowed: true) else { return nil }
+        return body(&rest)?.poll
+    }
+
+    /// Parse the output of a poll of several panes: one report per pane, in order (#156). Each pane's block
+    /// is found by its header, which names the pane (`BOSUN-TAP 1 <pane id>`); a header without an id
+    /// answers only a poll of one pane. A block that is malformed, cut off or missing is nil for its own
+    /// pane only: a session file caught mid-write never blanks the other panes of the run. A whole block's
+    /// transcript is skipped by its length, never searched for a header; after a broken block the search
+    /// resumes right after that block's header, so it does read through what the block printed (Claude
+    /// Code transcripts are JSON lines, none of which is a header).
+    public static func reports(_ output: Data, panes: [UUID]) -> [AgentTapReport?] {
+        var rest = output[...]
+        return panes.map { pane in
+            guard let afterHeader = block(of: pane, in: rest, bareAllowed: panes.count == 1) else { return nil }
+            rest = afterHeader
+            return body(&rest)
+        }
+    }
+
+    private static let blockHeader = "BOSUN-TAP 1"
+
+    /// A block header: `BOSUN-TAP 1 <pane id>`, or a bare `BOSUN-TAP 1` where `bareAllowed`.
+    private static func isHeader(_ line: String, bareAllowed: Bool) -> Bool {
+        if line == blockHeader { return bareAllowed }
+        guard line.hasPrefix(blockHeader + " ") else { return false }
+        return UUID(uuidString: String(line.dropFirst(blockHeader.count + 1))) != nil
+    }
+
+    /// The bytes after the first header of `pane`'s block in `data` (or of a bare header, where
+    /// `bareAllowed`), or nil when there is none.
+    private static func block(of pane: UUID, in data: Data.SubSequence, bareAllowed: Bool) -> Data.SubSequence? {
+        let named = blockHeader + " " + paneTagValue(pane)
+        var rest = data
+        while let line = readLine(&rest) {
+            if line == named || bareAllowed && line == blockHeader { return rest }
+        }
+        return nil
+    }
+
+    /// One pane's block after its header: `session <session file as one line>` (or `session -`),
+    /// optionally `claude <pid> <pane|tmux|known> <started|-> <config dir>`, optionally `chunk <start> <end>` + exactly
+    /// `end - start` transcript bytes + a newline, then `BOSUN-TAP END`.
+    ///
+    /// A whole block — its chunk ends exactly where `BOSUN-TAP END` follows — leaves `rest` after it. A
+    /// broken one leaves `rest` where the block began: a chunk's length can be wrong (the transcript shrank
+    /// between `wc` and `tail`), and skipping by it would run into the next panes' blocks.
+    private static func body(_ rest: inout Data.SubSequence) -> AgentTapReport? {
+        var data = rest
+        guard let sessionLine = readLine(&data), sessionLine.hasPrefix("session ") else { return nil }
         let sessionJSON = String(sessionLine.dropFirst("session ".count))
         guard sessionJSON != "-" else {
-            return readLine(&rest) == "BOSUN-TAP END" ? AgentTapPoll(sessionId: nil, chunk: nil) : nil
+            guard readLine(&data) == "BOSUN-TAP END" else { return nil }
+            rest = data
+            return AgentTapReport(poll: AgentTapPoll(sessionId: nil, chunk: nil), claude: nil)
         }
-        guard let sessionId = safeSessionId(decodeSessionId(sessionJSON)) else { return nil }
-        guard let next = readLine(&rest) else { return nil }
-        if next == "BOSUN-TAP END" { return AgentTapPoll(sessionId: sessionId, chunk: nil) }
+        guard let sessionId = sessionId(inSessionFile: Data(sessionJSON.utf8)), var next = readLine(&data) else {
+            return nil
+        }
+        var claude: ClaudeProcess?
+        if next.hasPrefix("claude ") {
+            claude = claudeProcess(next)
+            guard let line = readLine(&data) else { return nil }
+            next = line
+        }
+        if next == "BOSUN-TAP END" {
+            rest = data
+            return AgentTapReport(poll: AgentTapPoll(sessionId: sessionId, chunk: nil), claude: claude)
+        }
         let fields = next.split(separator: " ")
         guard fields.count == 3, fields[0] == "chunk", let start = Int(fields[1]), let end = Int(fields[2]),
-              start >= 0, end >= start, rest.count >= end - start else { return nil }
-        let bytes = Data(rest.prefix(end - start))
-        rest = rest.dropFirst(end - start)
-        guard readLine(&rest) == "", readLine(&rest) == "BOSUN-TAP END" else { return nil }
-        return AgentTapPoll(sessionId: sessionId, chunk: .init(start: start, end: end, bytes: bytes))
+              start >= 0, end >= start else { return nil }
+        let bytes = Data(data.prefix(end - start))
+        data = data.dropFirst(end - start)
+        guard bytes.count == end - start, readLine(&data) == "", readLine(&data) == "BOSUN-TAP END" else { return nil }
+        rest = data
+        return AgentTapReport(poll: AgentTapPoll(sessionId: sessionId, chunk: .init(start: start, end: end, bytes: bytes)),
+                              claude: claude)
+    }
+
+    /// `claude <pid> <how> <started|-> <config dir>`, where `how` is `pane` (found by the pane's tag),
+    /// `tmux` (below the pane a tagged tmux client shows) or `known` (the process the poll was told about).
+    /// Nil unless the pid is a real process's and the folder an absolute path; a start time outside
+    /// `safeStarted`'s alphabet is dropped.
+    private static func claudeProcess(_ line: String) -> ClaudeProcess? {
+        let fields = line.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: false)
+        guard fields.count == 5, let pid = Int32(fields[1]), pid > 1, ["pane", "tmux", "known"].contains(fields[2]),
+              fields[4].hasPrefix("/"),
+              !fields[4].unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
+        return ClaudeProcess(pid: pid, configDirectory: String(fields[4]), throughTmux: fields[2] == "tmux",
+                             started: fields[3] == "-" ? nil : safeStarted(String(fields[3])))
     }
 
     private static func readLine(_ data: inout Data.SubSequence) -> String? {
@@ -186,117 +363,4 @@ public enum AgentTap {
     }
 
     private struct SessionFile: Decodable { let sessionId: String }
-
-    private static func decodeSessionId(_ json: String) -> String? {
-        try? JSONDecoder().decode(SessionFile.self, from: Data(json.utf8)).sessionId
-    }
-
-    /// The poll script. Arguments: `<pane id> <known session id or -> <offset or -1>`.
-    /// Output: `BOSUN-TAP 1`, `session <session file as one line>` (or `session -`), then optionally
-    /// `chunk <start> <end>` + exactly `end - start` transcript bytes + a newline, then `BOSUN-TAP END`.
-    public static let script = """
-    tag="\(paneTagVariable)=$1"; want="$2"; offset="$3"; cap=\(chunkCap)
-    # A poll runs no rc files, so tmux from Homebrew or /usr/local may be off PATH.
-    PATH="$PATH:/usr/local/bin:/opt/homebrew/bin"
-    echo "BOSUN-TAP 1"
-    # Every process carrying the pane's tag, in one pass: the pane's shell, Claude, Claude's children.
-    tagged_pids() {
-      if [ -r /proc/self/environ ]; then
-        grep -l -F "$tag" /proc/[0-9]*/environ 2>/dev/null | sed 's|^/proc/||; s|/environ$||'
-      else
-        ps -E -ww -A -o pid=,command= 2>/dev/null | awk -v t="$tag" '{ for (i = 2; i <= NF; i++) if ($i == t) { print $1; break } }'
-      fi
-    }
-    # CLAUDE_CONFIG_DIR as set in a process's own environment, if it is.
-    config_dir_of() {
-      if [ -r "/proc/$1/environ" ]; then
-        tr '\\000' '\\n' < "/proc/$1/environ" | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -n 1
-      else
-        ps -E -ww -p "$1" -o command= 2>/dev/null | tr ' ' '\\n' | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -n 1
-      fi
-    }
-    # Of the given pids, the session file of the newest one Claude Code registered (<config>/sessions/<pid>.json).
-    session_of() {
-      found=""
-      for pid in $1; do
-        for d in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME/.claude"; do
-          f="$d/sessions/$pid.json"
-          if [ -f "$f" ]; then
-            if [ -z "$found" ] || [ "$f" -nt "$found" ]; then found="$f"; fi
-            break
-          fi
-        done
-      done
-      if [ -z "$found" ]; then
-        for pid in $1; do
-          d=$(config_dir_of "$pid")
-          f="$d/sessions/$pid.json"
-          if [ -n "$d" ] && [ -f "$f" ]; then
-            if [ -z "$found" ] || [ "$f" -nt "$found" ]; then found="$f"; fi
-          fi
-        done
-      fi
-      echo "$found"
-    }
-    # The given pids and every process below them.
-    tree_of() {
-      roots=$(echo $1)
-      [ -n "$roots" ] || return 0
-      ps -A -o pid= -o ppid= 2>/dev/null | awk -v roots="$roots" '
-        BEGIN { n = split(roots, r, " "); for (i = 1; i <= n; i++) keep[r[i]] = 1 }
-        { parent[$1] = $2 }
-        END {
-          grew = 1
-          while (grew) {
-            grew = 0
-            for (p in parent) if (!(p in keep) && (parent[p] in keep)) { keep[p] = 1; grew = 1 }
-          }
-          for (p in keep) print p
-        }'
-    }
-    # tmux (#144): a tab that attaches to tmux tags only the tmux client; Claude runs under the server, which
-    # is usually older than the tab. For each tmux server of this user whose client carries the tag: a
-    # `client` line, `active <pid>` for the pane the client shows, `pane <pid>` for every pane of its session.
-    tmux_view() {
-      command -v tmux >/dev/null 2>&1 || return 0
-      for sock in "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"/*; do
-        [ -e "$sock" ] || continue
-        tmux -S "$sock" list-clients -F '#{client_pid} #{session_id} #{pane_pid}' 2>/dev/null |
-          while read -r cpid sess active; do
-            printf '%s\\n' $1 | grep -qx "$cpid" || continue
-            echo "client"
-            [ -n "$active" ] && echo "active $active"
-            tmux -S "$sock" list-panes -s -t "$sess" -F '#{pane_pid}' 2>/dev/null | sed 's/^/pane /'
-          done
-      done
-    }
-    pids=$(tagged_pids)
-    view=$(tmux_view "$pids")
-    if [ -n "$view" ]; then
-      # The active pane's Claude, else any in the session; never the plain tag search: a server this tab's
-      # client started copied the tag into its global environment, so other tabs' sessions carry it too.
-      best=$(session_of "$(tree_of "$(echo "$view" | sed -n 's/^active //p')")")
-      [ -z "$best" ] && best=$(session_of "$(tree_of "$(echo "$view" | sed -n 's/^pane //p')")")
-    else
-      best=$(session_of "$pids")
-    fi
-    if [ -z "$best" ]; then echo "session -"; echo "BOSUN-TAP END"; exit 0; fi
-    dir="${best%/sessions/*}"
-    printf 'session %s\\n' "$(tr -d '\\n' < "$best" | head -c 65536)"
-    sid=$(sed -n 's/.*"sessionId" *: *"\\([A-Za-z0-9-]*\\)".*/\\1/p' "$best" | head -n 1)
-    t=""
-    [ -n "$sid" ] && t=$(ls -t "$dir"/projects/*/"$sid.jsonl" 2>/dev/null | head -n 1)
-    if [ -n "$t" ] && [ -f "$t" ]; then
-      size=$(wc -c < "$t" | tr -d ' ')
-      start="$offset"
-      if [ "$sid" != "$want" ] || [ "$start" -lt 0 ] || [ "$start" -gt "$size" ]; then start=$((size - cap)); fi
-      [ $((size - start)) -gt "$cap" ] && start=$((size - cap))
-      [ "$start" -lt 0 ] && start=0
-      echo "chunk $start $size"
-      tail -c +$((start + 1)) "$t" | head -c $((size - start))
-      echo
-    fi
-    echo "BOSUN-TAP END"
-
-    """
 }
