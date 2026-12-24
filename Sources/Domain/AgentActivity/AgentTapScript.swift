@@ -7,7 +7,8 @@ extension AgentTap {
     /// `BOSUN-TAP END`.
     ///
     /// A known process that still runs, started when it did and is still registered is the answer, with no
-    /// process list and no tmux; on Linux that check launches nothing, on macOS one `ps -p`.
+    /// process list and no tmux; on Linux that check launches nothing, on macOS one `ps -p`. A hint without
+    /// a start can't tell the process from a later one given its pid, so it is never checked.
     /// Otherwise the pane is searched; on macOS one `ps -E` per run lists the tagged processes of every
     /// pane in it. macOS `/bin/sh` is bash 3.2, which misparses `case … )` inside `$( … )`.
     public static let script = """
@@ -82,12 +83,13 @@ extension AgentTap {
       fi
       case "$started" in *[!A-Za-z0-9:._-]*|'') started=- ;; esac
     }
-    # The session file of the process the last poll found ($1, started at $2 if given), if it still runs,
-    # is still the process that started then — not a later one given its pid — and is still registered.
-    # Sets `best`; lists no process.
+    # The session file of the process the last poll found ($1, started at $2), if it still runs, is still
+    # the process that started then — not a later one given its pid — and is still registered. Without a
+    # start to compare, it can't be told from a later one: a miss. Sets `best`; lists no process.
     known_session() {
+      case "$2" in ''|-) return 0 ;; esac
       kill -0 "$1" 2>/dev/null || return 0
-      if [ -n "$2" ]; then start_of "$1"; [ "$started" = "$2" ] || return 0; fi
+      start_of "$1"; [ "$started" = "$2" ] || return 0
       for d in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME/.claude"; do
         if [ -f "$d/sessions/$1.json" ]; then best="$d/sessions/$1.json"; return 0; fi
       done
@@ -164,7 +166,7 @@ extension AgentTap {
       line=$(tr -d '\\n' < "$best" | head -c \(sessionFileCap))
       printf 'session %s\\n' "$line"
       claude="${best##*/}"; claude="${claude%.json}"
-      if [ "$how" = known ] && [ -n "$known_started" ]; then started="$known_started"; else start_of "$claude"; fi
+      if [ "$how" = known ]; then started="$known_started"; else start_of "$claude"; fi
       printf 'claude %s %s %s %s\\n' "$claude" "$how" "$started" "$dir"
       # The session id, read in the shell: the value after the last "sessionId" key, UUID alphabet only.
       sid=${line##*'"sessionId"'}

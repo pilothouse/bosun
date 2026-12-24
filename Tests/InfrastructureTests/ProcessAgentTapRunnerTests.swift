@@ -320,26 +320,31 @@ final class ProcessAgentTapRunnerTests: XCTestCase {
         XCTAssertEqual(result.first??.claude?.throughTmux, true)
     }
 
-    /// The known process is checked before any search: here it carries no tag, so only that check finds it.
-    func testAKnownProcessThatStillRunsIsTheAnswerWithoutASearch() async throws {
-        let untagged = try startStandIn().processIdentifier
-        try register(untagged, session: "sess-known")
-        try writeTranscript("sess-known", line)
-        let result = try await reports([query(pane, pid: untagged)])
-        XCTAssertEqual(result.first??.poll.sessionId, "sess-known")
-        XCTAssertEqual(result.first??.poll.chunk?.bytes.count, line.utf8.count)
-        XCTAssertEqual(result.first??.claude?.pid, untagged)
+    /// The Claude a search finds for `pane`, start time and all: what the next poll names.
+    private func found(in pane: UUID, pollerConfigDir: String? = nil) async throws -> ClaudeProcess {
+        let first = try await reports([query(pane)], pollerConfigDir: pollerConfigDir)
+        return try XCTUnwrap(first.first??.claude)
     }
 
-    /// The process found is the one checked next time, start time and all.
+    /// The process found is the one checked next time, start time and all — before any search: asked for
+    /// another pane, only that check can find it.
     func testAKnownProcessWithTheStartTimeFoundIsTheAnswer() async throws {
         try startClaude(tag: pane, session: "sess-known")
-        let first = try await reports([query(pane)])
-        let found = try XCTUnwrap(first.first??.claude)
-        // Asked for another pane, so only the check of the known process can find it.
-        let result = try await reports([query(UUID(), claude: found)])
+        try writeTranscript("sess-known", line)
+        let known = try await found(in: pane)
+        let result = try await reports([query(UUID(), claude: known)])
         XCTAssertEqual(result.first??.poll.sessionId, "sess-known")
-        XCTAssertEqual(result.first??.claude, found)
+        XCTAssertEqual(result.first??.poll.chunk?.bytes.count, line.utf8.count)
+        XCTAssertEqual(result.first??.claude, known)
+    }
+
+    /// A hint without a start can't tell the process from a later one given its pid: the pane is searched.
+    /// Here the process carries no tag, so only an accepted hint could find it.
+    func testAKnownProcessWithoutAStartIsSearchedFor() async throws {
+        let untagged = try startStandIn().processIdentifier
+        try register(untagged, session: "sess-known")
+        let result = try await reports([query(pane, pid: untagged)])
+        XCTAssertEqual(result.first??.poll, AgentTapPoll(sessionId: nil, chunk: nil))
     }
 
     /// A pid that now belongs to another process — reused, with the old Claude's session file left behind —
@@ -359,13 +364,16 @@ final class ProcessAgentTapRunnerTests: XCTestCase {
         let reaped = Date() + 3
         while gone.isRunning, Date() < reaped { try await Task.sleep(for: .milliseconds(20)) }
         try startClaude(tag: pane, session: "sess-now")
-        let result = try await reports([query(pane, pid: gone.processIdentifier, session: "sess-gone", offset: 0)])
+        let known = ClaudeProcess(pid: gone.processIdentifier, configDirectory: config.path, started: "Wed_Dec_23_20:54:10_2026")
+        let result = try await reports([query(pane, claude: known, session: "sess-gone", offset: 0)])
         XCTAssertEqual(result.first??.poll.sessionId, "sess-now")
     }
 
     func testAKnownProcessNoLongerRegisteredIsSearchedFor() async throws {
-        let unregistered = try startStandIn().processIdentifier
-        let result = try await reports([query(pane, pid: unregistered)])
+        try startClaude(tag: pane, session: "sess-ended")
+        let known = try await found(in: pane)
+        try FileManager.default.removeItem(at: config.appendingPathComponent("sessions/\(known.pid).json"))
+        let result = try await reports([query(UUID(), claude: known)])
         XCTAssertEqual(result.first??.poll, AgentTapPoll(sessionId: nil, chunk: nil))
     }
 
@@ -374,10 +382,10 @@ final class ProcessAgentTapRunnerTests: XCTestCase {
         let custom = root.appendingPathComponent("custom-claude")
         try FileManager.default.createDirectory(at: custom.appendingPathComponent("sessions"),
                                                 withIntermediateDirectories: true)
-        let claude = try startStandIn(environment: ["CLAUDE_CONFIG_DIR": custom.path]).processIdentifier
-        try register(claude, session: "sess-c", configDir: custom)
-        let result = try await reports([query(pane, pid: claude)],
-                                       pollerConfigDir: root.appendingPathComponent("unset").path)
+        try startClaude(tag: pane, session: "sess-c", configDir: custom, extraEnvironment: ["CLAUDE_CONFIG_DIR": custom.path])
+        let unset = root.appendingPathComponent("unset").path
+        let known = try await found(in: pane, pollerConfigDir: unset)
+        let result = try await reports([query(UUID(), claude: known)], pollerConfigDir: unset)
         XCTAssertEqual(result.first??.poll.sessionId, "sess-c")
         XCTAssertEqual(result.first??.claude?.configDirectory, custom.path)
     }

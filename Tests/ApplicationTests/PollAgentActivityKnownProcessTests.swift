@@ -9,6 +9,9 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
     private let paneA = UUID()
     private let paneB = UUID()
     private let claude = ClaudeProcess(pid: 4242, configDirectory: "/c")
+    /// `claude` as a host's script tells it: with the start that host gives it.
+    private let started = "Wed_Dec_23_20:54:10_2026"
+    private var told: ClaudeProcess { ClaudeProcess(pid: 4242, configDirectory: "/c", started: started) }
 
     private struct LaunchFailed: Error {}
 
@@ -87,21 +90,21 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
 
     /// Without a way to read files in place, the script checks the known process.
     func testWithoutInPlaceReadsTheScriptChecksTheKnownProcess() async {
-        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 known - /c", toolLine).utf8))])
+        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 known \(started) /c", toolLine).utf8))])
         let poll = PollAgentActivityUseCase(runner: runner)
-        let result = await poll.readKnown(claude, pane: paneA, current: .none)
+        let result = await poll.readKnown(told, pane: paneA, current: .none)
         XCTAssertEqual(result?.activity.sessionId, "s1")
         let sent = await runner.invocations
-        XCTAssertEqual(sent.first?.arguments, ["-s", "--", "pid=4242", paneA.uuidString, "-", "-1"])
+        XCTAssertEqual(sent.first?.arguments, ["-s", "--", "pid=4242@\(started)", paneA.uuidString, "-", "-1"])
     }
 
     func testAnSSHPaneNamesItsKnownProcessToTheRemoteScript() async {
-        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 pane - /c", toolLine).utf8))])
+        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 known \(started) /c", toolLine).utf8))])
         let files = FakeFiles(nil)
         let poll = PollAgentActivityUseCase(runner: runner, files: files)
-        let result = await poll(target: .ssh(controlPath: "/tmp/s/x"), pane: paneA, current: .none, claude: claude)
+        let result = await poll(target: .ssh(controlPath: "/tmp/s/x"), pane: paneA, current: .none, claude: told)
         let sent = await runner.invocations
-        XCTAssertEqual(sent.first?.arguments.last, "/bin/sh -s -- pid=4242 \(paneA.uuidString) - -1")
+        XCTAssertEqual(sent.first?.arguments.last, "/bin/sh -s -- pid=4242@\(started) \(paneA.uuidString) - -1")
         XCTAssertFalse(result.searched, "the remote script found the process it was told about")
         let reads = await files.reads
         XCTAssertTrue(reads.isEmpty, "a remote transcript is never read from this Mac's disk")
@@ -109,8 +112,8 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
 
     /// The script answers `known` for a process it was told about; how it was first found is kept.
     func testAKnownProcessKeepsHowItWasFirstFound() async {
-        let viaTmux = ClaudeProcess(pid: 4242, configDirectory: "/c", throughTmux: true)
-        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 known - /c", toolLine).utf8))])
+        let viaTmux = ClaudeProcess(pid: 4242, configDirectory: "/c", throughTmux: true, started: started)
+        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 known \(started) /c", toolLine).utf8))])
         let poll = PollAgentActivityUseCase(runner: runner, files: FakeFiles(nil))
         let result = await poll(target: .ssh(controlPath: "/tmp/s/x"), pane: paneA, current: .none, claude: viaTmux)
         XCTAssertEqual(result.claude, viaTmux)
@@ -144,6 +147,15 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
         let poll = PollAgentActivityUseCase(runner: runner, files: FakeFiles(nil))
         let result = await poll(target: .ssh(controlPath: "/tmp/s/x"), pane: paneA, current: .none)
         XCTAssertEqual(result.claude?.started, "Wed_Dec_23_20:54:10_2026")
+    }
+
+    /// A known process without a start can't be checked (the script searches instead), so whatever comes
+    /// back was searched for, even when it is the same pid.
+    func testAKnownProcessWithoutAStartIsAlwaysSearchedAgain() async {
+        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 pane - /c", toolLine).utf8))])
+        let poll = PollAgentActivityUseCase(runner: runner, files: FakeFiles(nil))
+        let result = await poll(target: .ssh(controlPath: "/tmp/s/x"), pane: paneA, current: .none, claude: claude)
+        XCTAssertTrue(result.searched)
     }
 
     // MARK: Several panes
