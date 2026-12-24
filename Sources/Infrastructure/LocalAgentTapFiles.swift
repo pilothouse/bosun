@@ -31,8 +31,15 @@ public final class LocalAgentTapFiles: AgentTapFiles, @unchecked Sendable {
 
     public init() {}
 
-    public func identify(_ claude: ClaudeProcess) -> ClaudeProcess? {
-        guard claude.pid > 1, let started = Self.startTime(of: claude.pid) else { return nil }
+    public func identify(_ claude: ClaudeProcess, sessionId: String) async -> ClaudeProcess? {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: Self.identifyNow(claude, sessionId: sessionId)) }
+        }
+    }
+
+    private static func identifyNow(_ claude: ClaudeProcess, sessionId: String) -> ClaudeProcess? {
+        guard claude.pid > 1, let started = startTime(of: claude.pid),
+              registeredSession(of: claude) == sessionId else { return nil }
         return ClaudeProcess(pid: claude.pid, configDirectory: claude.configDirectory,
                              throughTmux: claude.throughTmux, started: started)
     }
@@ -45,9 +52,7 @@ public final class LocalAgentTapFiles: AgentTapFiles, @unchecked Sendable {
 
     private func readNow(_ claude: ClaudeProcess, sessionId: String?, offset: Int) -> AgentTapPoll? {
         guard claude.pid > 1, let started = claude.started, started == Self.startTime(of: claude.pid),
-              let sessionFile = RegularFile(path: "\(claude.configDirectory)/sessions/\(claude.pid).json"),
-              let contents = sessionFile.read(from: 0, count: AgentTap.sessionFileCap),
-              let session = AgentTap.sessionId(inSessionFile: contents) else { return nil }
+              let session = Self.registeredSession(of: claude) else { return nil }
         guard let path = transcript(in: claude.configDirectory, session: session),
               let transcript = RegularFile(path: path) else {
             return AgentTapPoll(sessionId: session, chunk: nil)
@@ -59,6 +64,13 @@ public final class LocalAgentTapFiles: AgentTapFiles, @unchecked Sendable {
             bytes = read
         }
         return AgentTapPoll(sessionId: session, chunk: .init(start: start, end: start + bytes.count, bytes: bytes))
+    }
+
+    /// The session `claude`'s session file (`<dir>/sessions/<pid>.json`) names, if it is a regular file.
+    private static func registeredSession(of claude: ClaudeProcess) -> String? {
+        guard let file = RegularFile(path: "\(claude.configDirectory)/sessions/\(claude.pid).json"),
+              let contents = file.read(from: 0, count: AgentTap.sessionFileCap) else { return nil }
+        return AgentTap.sessionId(inSessionFile: contents)
     }
 
     /// The newest `<dir>/projects/*/<session>.jsonl` that is a regular file (through symlinks), remembered

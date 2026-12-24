@@ -328,9 +328,10 @@ public protocol AgentTapRunner: Sendable {
 /// byte range the poll script would print) — no process launched. Transcript bytes are only handed back
 /// for folding; nothing is written. Never used for an SSH pane: a remote path means nothing on this Mac.
 public protocol AgentTapFiles: Sendable {
-    /// `claude`, which a local search just found, tied to this run of its pid: its `started` becomes the
-    /// start this Mac's kernel gives it, which `read` then requires. Nil when it no longer runs.
-    func identify(_ claude: ClaudeProcess) -> ClaudeProcess?
+    /// `claude`, which a local search just found in `sessionId`, tied to this run of its pid: its `started`
+    /// becomes the start this Mac's kernel gives it, which `read` then requires. Nil when it no longer runs,
+    /// or its session file no longer names `sessionId` — the pid may have gone to a later Claude since.
+    func identify(_ claude: ClaudeProcess, sessionId: String) async -> ClaudeProcess?
 
     /// What a poll of `claude` (as `identify` gave it) would see, or nil when its pid no longer runs, now
     /// belongs to a process that started at another time, or is no longer registered — the pane must then

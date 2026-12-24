@@ -69,26 +69,31 @@ public struct PollAgentActivityUseCase: Sendable {
         }
         let output = try? await runner.run(AgentTap.invocation(target: target, queries: queries))
         let reports = output.map { AgentTap.reports($0, panes: panes.map(\.id)) } ?? Array(repeating: nil, count: panes.count)
-        return zip(panes, reports).map { pane, report in
+        var results: [Result] = []
+        for (pane, report) in zip(panes, reports) {
             guard let report else {
-                return Result(activity: pane.current, outcome: .failed, claude: pane.claude, searched: false)
+                results.append(Result(activity: pane.current, outcome: .failed, claude: pane.claude, searched: false))
+                continue
             }
             // Told about a process and answered with the same one: the script checked it, no search ran,
             // and the process is still the one found before (how it was found included). One without a
             // start is never checked (the script can't tell it from a later one with its pid).
             let searched = pane.claude?.started == nil || report.claude?.pid != pane.claude?.pid
                 || report.claude?.started != pane.claude?.started
-            return fold(report.poll, into: pane.current,
-                        claude: searched ? identified(report.claude, target: target) : pane.claude, searched: searched)
+            let claude = searched ? await identified(report, target: target) : pane.claude
+            results.append(fold(report.poll, into: pane.current, claude: claude, searched: searched))
         }
+        return results
     }
 
-    /// A process a local search found, tied to this run of its pid (`AgentTapFiles.identify`): reading it
-    /// in place later must not mistake a later process given the same pid for it. Nil when it is gone
-    /// already. An SSH pane's keeps the start its host told: a remote pid means nothing on this Mac.
-    private func identified(_ claude: ClaudeProcess?, target: AgentTapTarget) -> ClaudeProcess? {
-        guard let claude, target == .local, let files else { return claude }
-        return files.identify(claude)
+    /// The process a local search found, tied to this run of its pid (`AgentTapFiles.identify`): reading
+    /// it in place later must not mistake a later process given the same pid for it. Nil when it is gone
+    /// already or its pid is registered with another session by now. An SSH pane's keeps the start its
+    /// host told: a remote pid means nothing on this Mac.
+    private func identified(_ report: AgentTapReport, target: AgentTapTarget) async -> ClaudeProcess? {
+        guard let claude = report.claude, target == .local, let files else { return report.claude }
+        guard let session = report.poll.sessionId else { return nil }
+        return await files.identify(claude, sessionId: session)
     }
 
     private func fold(_ poll: AgentTapPoll, into current: AgentActivity, claude: ClaudeProcess?,

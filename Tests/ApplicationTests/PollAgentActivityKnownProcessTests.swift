@@ -25,23 +25,26 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
         }
     }
 
-    /// Reads answer `reply`; a process is identified with the start `kernelStart`, or not at all (gone).
+    /// Reads answer `reply`. A process is identified with the start `kernelStart` while its session file
+    /// names `registered`; not at all when it is gone (`kernelStart` nil) or names another session.
     private actor FakeFiles: AgentTapFiles {
         private let reply: AgentTapPoll?
         private let kernelStart: String?
+        private let registered: String
         private(set) var reads: [(ClaudeProcess, String?, Int)] = []
-        init(_ reply: AgentTapPoll?, kernelStart: String? = "1766530450.123456") {
+        init(_ reply: AgentTapPoll?, kernelStart: String? = "1766530450.123456", registered: String = "s1") {
             self.reply = reply
             self.kernelStart = kernelStart
+            self.registered = registered
         }
         func read(_ claude: ClaudeProcess, sessionId: String?, offset: Int) async -> AgentTapPoll? {
             reads.append((claude, sessionId, offset))
             return reply
         }
-        nonisolated func identify(_ claude: ClaudeProcess) -> ClaudeProcess? {
-            kernelStart.map {
-                ClaudeProcess(pid: claude.pid, configDirectory: claude.configDirectory, throughTmux: claude.throughTmux, started: $0)
-            }
+        func identify(_ claude: ClaudeProcess, sessionId: String) async -> ClaudeProcess? {
+            guard sessionId == registered, let kernelStart else { return nil }
+            return ClaudeProcess(pid: claude.pid, configDirectory: claude.configDirectory, throughTmux: claude.throughTmux,
+                                 started: kernelStart)
         }
     }
 
@@ -140,6 +143,16 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
         let result = await poll(target: .local, pane: paneA, current: .none)
         XCTAssertNil(result.claude)
         XCTAssertEqual(result.activity.label, "Edit a.swift", "what the search saw still shows")
+    }
+
+    /// By the time the search came back, the pid is registered with another session (a later Claude given
+    /// it): not the process the search saw, so nothing is kept; what the search saw still shows.
+    func testALocalSearchedProcessNowRegisteredWithAnotherSessionIsNotKept() async {
+        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 pane - /c", toolLine).utf8))])
+        let poll = PollAgentActivityUseCase(runner: runner, files: FakeFiles(nil, registered: "s-later"))
+        let result = await poll(target: .local, pane: paneA, current: .none)
+        XCTAssertNil(result.claude)
+        XCTAssertEqual(result.activity.sessionId, "s1")
     }
 
     /// A remote pid means nothing on this Mac: an SSH pane keeps the start its host told.

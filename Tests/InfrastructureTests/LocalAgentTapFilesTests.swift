@@ -3,15 +3,11 @@ import Domain
 @testable import Infrastructure
 
 /// Reading a local Claude Code session in place (#156) against a scratch config folder. The "running
-/// Claude" is this test process itself (its pid is alive), as a search hands it over: tied to its start
-/// by `identify`. A `/bin/sleep` that is stopped stands in for one that exited.
+/// Claude" is this test process itself (its pid is alive), as a search hands it over: registered under a
+/// session and tied to its start by `identify`. A `/bin/sleep` that is stopped stands in for one that exited.
 final class LocalAgentTapFilesTests: XCTestCase {
     private var config: URL!
     private let files = LocalAgentTapFiles()
-    private var me: ClaudeProcess {
-        let found = ClaudeProcess(pid: getpid(), configDirectory: config.path)
-        return files.identify(found) ?? found
-    }
 
     override func setUpWithError() throws {
         config = FileManager.default.temporaryDirectory.appendingPathComponent("AgentTapFiles-\(UUID().uuidString)")
@@ -33,10 +29,21 @@ final class LocalAgentTapFilesTests: XCTestCase {
         try Data(text.utf8).write(to: config.appendingPathComponent("projects/\(project)/\(session).jsonl"))
     }
 
+    /// This test process as a search hands it over: registered under `session`, then identified.
+    private func me(registeredAs session: String = "s1") async throws -> ClaudeProcess {
+        try register(getpid(), session: session)
+        let identified = await files.identify(ClaudeProcess(pid: getpid(), configDirectory: config.path), sessionId: session)
+        return try XCTUnwrap(identified)
+    }
+
+    private var sessionFile: String { config.appendingPathComponent("sessions/\(getpid()).json").path }
+
     private let line = #"{"type":"assistant","message":{"content":[]}}"# + "\n"
 
+    // MARK: Reading
+
     func testReadsTheKnownSessionsTranscriptFromTheStart() async throws {
-        try register(getpid(), session: "s1")
+        let me = try await me()
         try writeTranscript("s1", line + line)
         let poll = await files.read(me, sessionId: nil, offset: -1)
         XCTAssertEqual(poll, AgentTapPoll(sessionId: "s1", chunk: .init(start: 0, end: 2 * line.utf8.count,
@@ -44,7 +51,7 @@ final class LocalAgentTapFilesTests: XCTestCase {
     }
 
     func testResumesFromTheOffsetOfTheSameSession() async throws {
-        try register(getpid(), session: "s1")
+        let me = try await me()
         try writeTranscript("s1", line + line)
         let poll = await files.read(me, sessionId: "s1", offset: line.utf8.count)
         XCTAssertEqual(poll?.chunk?.start, line.utf8.count)
@@ -52,14 +59,14 @@ final class LocalAgentTapFilesTests: XCTestCase {
     }
 
     func testNothingNewIsAnEmptyChunkAtTheEnd() async throws {
-        try register(getpid(), session: "s1")
+        let me = try await me()
         try writeTranscript("s1", line)
         let poll = await files.read(me, sessionId: "s1", offset: line.utf8.count)
         XCTAssertEqual(poll?.chunk, .init(start: line.utf8.count, end: line.utf8.count, bytes: Data()))
     }
 
     func testABigTranscriptGivesOnlyItsTail() async throws {
-        try register(getpid(), session: "s1")
+        let me = try await me()
         let big = String(repeating: line, count: 300_000 / line.utf8.count + 1)
         try writeTranscript("s1", big)
         let poll = await files.read(me, sessionId: nil, offset: -1)
@@ -69,6 +76,7 @@ final class LocalAgentTapFilesTests: XCTestCase {
 
     /// `/clear` in Claude Code starts a new session in the same process: its file names the new one.
     func testANewSessionOfTheSameProcessIsReadFromItsTail() async throws {
+        let me = try await me()
         try register(getpid(), session: "s2")
         try writeTranscript("s2", line)
         let poll = await files.read(me, sessionId: "s1", offset: 5000)
@@ -77,13 +85,13 @@ final class LocalAgentTapFilesTests: XCTestCase {
     }
 
     func testASessionWithoutATranscriptYet() async throws {
-        try register(getpid(), session: "s-new")
+        let me = try await me(registeredAs: "s-new")
         let poll = await files.read(me, sessionId: nil, offset: -1)
         XCTAssertEqual(poll, AgentTapPoll(sessionId: "s-new", chunk: nil))
     }
 
     func testTheNewestTranscriptOfTheSessionWins() async throws {
-        try register(getpid(), session: "s1")
+        let me = try await me()
         try writeTranscript("s1", line, project: "-v")
         let old = config.appendingPathComponent("projects/-v/s1.jsonl").path
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -600)], ofItemAtPath: old)
@@ -93,6 +101,8 @@ final class LocalAgentTapFilesTests: XCTestCase {
     }
 
     func testAProcessNoLongerRegisteredIsAMiss() async throws {
+        let me = try await me()
+        try FileManager.default.removeItem(atPath: sessionFile)
         let poll = await files.read(me, sessionId: "s1", offset: 0)
         XCTAssertNil(poll)
     }
@@ -105,24 +115,16 @@ final class LocalAgentTapFilesTests: XCTestCase {
         sleeper.terminationHandler = { _ in }
         try sleeper.run()
         defer { if sleeper.isRunning { sleeper.terminate() } }
-        let found = try XCTUnwrap(files.identify(ClaudeProcess(pid: sleeper.processIdentifier, configDirectory: config.path)))
+        try register(sleeper.processIdentifier, session: "s1")
+        try writeTranscript("s1", line)
+        let identified = await files.identify(ClaudeProcess(pid: sleeper.processIdentifier, configDirectory: config.path),
+                                              sessionId: "s1")
+        let found = try XCTUnwrap(identified)
         sleeper.terminate()
         let reaped = Date() + 3
         while sleeper.isRunning, Date() < reaped { try await Task.sleep(for: .milliseconds(20)) }
-        try register(found.pid, session: "s1")
-        try writeTranscript("s1", line)
         let poll = await files.read(found, sessionId: "s1", offset: 0)
         XCTAssertNil(poll)
-    }
-
-    func testAProcessThatExitedIsNotIdentified() async throws {
-        let done = Process()
-        done.executableURL = URL(fileURLWithPath: "/usr/bin/true")
-        done.terminationHandler = { _ in }
-        try done.run()
-        let reaped = Date() + 3
-        while done.isRunning, Date() < reaped { try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertNil(files.identify(ClaudeProcess(pid: done.processIdentifier, configDirectory: config.path)))
     }
 
     /// The pid a search found, given out again to a later Claude that registered under it: the later one
@@ -146,32 +148,24 @@ final class LocalAgentTapFilesTests: XCTestCase {
     /// File times are not compared: a clock step, or a session file restored with an old time, must not
     /// turn a live Claude into a search every poll.
     func testASessionFileWithAnOldTimeIsStillRead() async throws {
-        try register(getpid(), session: "s1")
+        let me = try await me()
         try writeTranscript("s1", line)
-        let file = config.appendingPathComponent("sessions/\(getpid()).json").path
-        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: sessionFile)
         let poll = await files.read(me, sessionId: "s1", offset: 0)
         XCTAssertEqual(poll?.sessionId, "s1")
-    }
-
-    func testIdentifyingKeepsWhereAndHowTheProcessWasFound() throws {
-        let found = ClaudeProcess(pid: getpid(), configDirectory: "/c", throughTmux: true, started: "Wed_Dec_23_20:54:10_2026")
-        let identified = try XCTUnwrap(files.identify(found))
-        XCTAssertEqual(identified.pid, found.pid)
-        XCTAssertEqual(identified.configDirectory, "/c")
-        XCTAssertTrue(identified.throughTmux)
-        XCTAssertEqual(files.identify(found), identified, "the same process is identified the same way every time")
     }
 
     /// A FIFO where the session file should be never blocks the reads: opening one for reading waits for
     /// a writer, and every local pane's read queues behind it.
     func testASessionFileThatIsAFIFOIsAMissAtOnce() async throws {
-        let path = config.appendingPathComponent("sessions/\(getpid()).json").path
+        let me = try await me()
+        let path = sessionFile
+        try FileManager.default.removeItem(atPath: path)
         XCTAssertEqual(mkfifo(path, 0o600), 0)
         // If a read does block on it, a writer opening the FIFO lets it go after the test.
         defer { let writer = open(path, O_WRONLY | O_NONBLOCK); if writer >= 0 { close(writer) } }
         let done = expectation(description: "the read returned")
-        let files = files, me = me
+        let files = files
         Task.detached {
             let poll = await files.read(me, sessionId: nil, offset: -1)
             XCTAssertNil(poll)
@@ -181,7 +175,7 @@ final class LocalAgentTapFilesTests: XCTestCase {
     }
 
     func testATranscriptThatIsAFIFOIsNotRead() async throws {
-        try register(getpid(), session: "s1")
+        let me = try await me()
         XCTAssertEqual(mkfifo(config.appendingPathComponent("projects/-w/s1.jsonl").path, 0o600), 0)
         let poll = await files.read(me, sessionId: nil, offset: -1)
         XCTAssertEqual(poll, AgentTapPoll(sessionId: "s1", chunk: nil))
@@ -189,7 +183,7 @@ final class LocalAgentTapFilesTests: XCTestCase {
 
     /// The script's `[ -f ]` follows a symlinked transcript; reading in place does the same.
     func testASymlinkedTranscriptIsRead() async throws {
-        try register(getpid(), session: "s1")
+        let me = try await me()
         let real = config.appendingPathComponent("elsewhere.jsonl")
         try Data(line.utf8).write(to: real)
         try FileManager.default.createSymbolicLink(atPath: config.appendingPathComponent("projects/-w/s1.jsonl").path,
@@ -203,5 +197,45 @@ final class LocalAgentTapFilesTests: XCTestCase {
             let poll = await files.read(ClaudeProcess(pid: pid, configDirectory: config.path), sessionId: nil, offset: -1)
             XCTAssertNil(poll, "pid \(pid)")
         }
+    }
+
+    // MARK: Identifying
+
+    func testIdentifyingKeepsWhereAndHowTheProcessWasFound() async throws {
+        try register(getpid(), session: "s1")
+        let found = ClaudeProcess(pid: getpid(), configDirectory: config.path, throughTmux: true, started: "Wed_Dec_23_20:54:10_2026")
+        let identified = await files.identify(found, sessionId: "s1")
+        let process = try XCTUnwrap(identified)
+        XCTAssertEqual(process.pid, found.pid)
+        XCTAssertEqual(process.configDirectory, config.path)
+        XCTAssertTrue(process.throughTmux)
+        let again = await files.identify(found, sessionId: "s1")
+        XCTAssertEqual(again, process, "the same process is identified the same way every time")
+    }
+
+    /// By the time a search's answer comes back, its pid may belong to a later Claude that registered a
+    /// session of its own: that one is not the process the search saw.
+    func testAProcessWhoseSessionFileNamesAnotherSessionIsNotIdentified() async throws {
+        try register(getpid(), session: "s2")
+        let identified = await files.identify(ClaudeProcess(pid: getpid(), configDirectory: config.path), sessionId: "s1")
+        XCTAssertNil(identified)
+    }
+
+    func testAProcessNoLongerRegisteredIsNotIdentified() async throws {
+        let identified = await files.identify(ClaudeProcess(pid: getpid(), configDirectory: config.path), sessionId: "s1")
+        XCTAssertNil(identified)
+    }
+
+    func testAProcessThatExitedIsNotIdentified() async throws {
+        let done = Process()
+        done.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        done.terminationHandler = { _ in }
+        try done.run()
+        let reaped = Date() + 3
+        while done.isRunning, Date() < reaped { try await Task.sleep(for: .milliseconds(20)) }
+        try register(done.processIdentifier, session: "s1")
+        let identified = await files.identify(ClaudeProcess(pid: done.processIdentifier, configDirectory: config.path),
+                                              sessionId: "s1")
+        XCTAssertNil(identified)
     }
 }
