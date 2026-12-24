@@ -22,15 +22,28 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
         }
     }
 
+    /// Reads answer `reply`; a process is identified with the start `kernelStart`, or not at all (gone).
     private actor FakeFiles: AgentTapFiles {
         private let reply: AgentTapPoll?
+        private let kernelStart: String?
         private(set) var reads: [(ClaudeProcess, String?, Int)] = []
-        init(_ reply: AgentTapPoll?) { self.reply = reply }
+        init(_ reply: AgentTapPoll?, kernelStart: String? = "1766530450.123456") {
+            self.reply = reply
+            self.kernelStart = kernelStart
+        }
         func read(_ claude: ClaudeProcess, sessionId: String?, offset: Int) async -> AgentTapPoll? {
             reads.append((claude, sessionId, offset))
             return reply
         }
+        nonisolated func identify(_ claude: ClaudeProcess) -> ClaudeProcess? {
+            kernelStart.map {
+                ClaudeProcess(pid: claude.pid, configDirectory: claude.configDirectory, throughTmux: claude.throughTmux, started: $0)
+            }
+        }
     }
+
+    /// `claude` as a local search hands it over: tied to its start on this Mac.
+    private let identified = ClaudeProcess(pid: 4242, configDirectory: "/c", started: "1766530450.123456")
 
     private let toolLine = #"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/w/a.swift"}}]}}"#
         + "\n"
@@ -104,12 +117,33 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
         XCTAssertFalse(result.searched)
     }
 
-    func testTheProcessASearchFoundComesBackForTheNextPoll() async {
-        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 pane - /c", toolLine).utf8))])
+    /// A local search's process is tied to its start on this Mac, so reading it in place later can tell it
+    /// from a later process given the same pid.
+    func testTheProcessALocalSearchFoundComesBackTiedToItsStart() async {
+        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 pane Wed_Dec_23_20:54:10_2026 /c",
+                                                     toolLine).utf8))])
         let poll = PollAgentActivityUseCase(runner: runner, files: FakeFiles(nil))
         let result = await poll(target: .local, pane: paneA, current: .none)
-        XCTAssertEqual(result.claude, claude)
+        XCTAssertEqual(result.claude, identified)
         XCTAssertTrue(result.searched)
+    }
+
+    /// Gone already when the search came back: nothing to read in place; the next poll searches.
+    func testALocalSearchedProcessThatIsAlreadyGoneIsNotKept() async {
+        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 pane - /c", toolLine).utf8))])
+        let poll = PollAgentActivityUseCase(runner: runner, files: FakeFiles(nil, kernelStart: nil))
+        let result = await poll(target: .local, pane: paneA, current: .none)
+        XCTAssertNil(result.claude)
+        XCTAssertEqual(result.activity.label, "Edit a.swift", "what the search saw still shows")
+    }
+
+    /// A remote pid means nothing on this Mac: an SSH pane keeps the start its host told.
+    func testAnSSHSearchKeepsTheStartItsHostTold() async {
+        let runner = FakeRunner([.success(Data(block(session: "s1", claude: "4242 pane Wed_Dec_23_20:54:10_2026 /c",
+                                                     toolLine).utf8))])
+        let poll = PollAgentActivityUseCase(runner: runner, files: FakeFiles(nil))
+        let result = await poll(target: .ssh(controlPath: "/tmp/s/x"), pane: paneA, current: .none)
+        XCTAssertEqual(result.claude?.started, "Wed_Dec_23_20:54:10_2026")
     }
 
     // MARK: Several panes
@@ -123,7 +157,7 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
             .init(id: paneB, current: .none, claude: nil),
         ])
         XCTAssertEqual(results.map(\.outcome), [.noSession, .grew])
-        XCTAssertEqual(results.map(\.claude), [nil, claude])
+        XCTAssertEqual(results.map(\.claude), [nil, identified])
         XCTAssertEqual(results[1].activity.label, "Edit a.swift")
         let sent = await runner.invocations
         XCTAssertEqual(sent.count, 1)

@@ -77,9 +77,17 @@ public struct PollAgentActivityUseCase: Sendable {
             // and the process is still the one found before (how it was found included).
             let searched = pane.claude == nil || report.claude?.pid != pane.claude?.pid
                 || report.claude?.started != pane.claude?.started
-            return fold(report.poll, into: pane.current, claude: searched ? report.claude : pane.claude,
-                        searched: searched)
+            return fold(report.poll, into: pane.current,
+                        claude: searched ? identified(report.claude, target: target) : pane.claude, searched: searched)
         }
+    }
+
+    /// A process a local search found, tied to this run of its pid (`AgentTapFiles.identify`): reading it
+    /// in place later must not mistake a later process given the same pid for it. Nil when it is gone
+    /// already. An SSH pane's keeps the start its host told: a remote pid means nothing on this Mac.
+    private func identified(_ claude: ClaudeProcess?, target: AgentTapTarget) -> ClaudeProcess? {
+        guard let claude, target == .local, let files else { return claude }
+        return files.identify(claude)
     }
 
     private func fold(_ poll: AgentTapPoll, into current: AgentActivity, claude: ClaudeProcess?,

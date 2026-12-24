@@ -3,12 +3,15 @@ import Domain
 @testable import Infrastructure
 
 /// Reading a local Claude Code session in place (#156) against a scratch config folder. The "running
-/// Claude" is this test process itself (its pid is alive); a finished `/usr/bin/true` stands in for one
-/// that exited.
+/// Claude" is this test process itself (its pid is alive), as a search hands it over: tied to its start
+/// by `identify`. A `/bin/sleep` that is stopped stands in for one that exited.
 final class LocalAgentTapFilesTests: XCTestCase {
     private var config: URL!
     private let files = LocalAgentTapFiles()
-    private var me: ClaudeProcess { ClaudeProcess(pid: getpid(), configDirectory: config.path) }
+    private var me: ClaudeProcess {
+        let found = ClaudeProcess(pid: getpid(), configDirectory: config.path)
+        return files.identify(found) ?? found
+    }
 
     override func setUpWithError() throws {
         config = FileManager.default.temporaryDirectory.appendingPathComponent("AgentTapFiles-\(UUID().uuidString)")
@@ -94,29 +97,70 @@ final class LocalAgentTapFilesTests: XCTestCase {
         XCTAssertNil(poll)
     }
 
+    /// A process that exited is a miss, even though its session file is still there.
     func testAProcessThatExitedIsAMiss() async throws {
+        let sleeper = Process()
+        sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        sleeper.arguments = ["30"]
+        sleeper.terminationHandler = { _ in }
+        try sleeper.run()
+        defer { if sleeper.isRunning { sleeper.terminate() } }
+        let found = try XCTUnwrap(files.identify(ClaudeProcess(pid: sleeper.processIdentifier, configDirectory: config.path)))
+        sleeper.terminate()
+        let reaped = Date() + 3
+        while sleeper.isRunning, Date() < reaped { try await Task.sleep(for: .milliseconds(20)) }
+        try register(found.pid, session: "s1")
+        try writeTranscript("s1", line)
+        let poll = await files.read(found, sessionId: "s1", offset: 0)
+        XCTAssertNil(poll)
+    }
+
+    func testAProcessThatExitedIsNotIdentified() async throws {
         let done = Process()
         done.executableURL = URL(fileURLWithPath: "/usr/bin/true")
         done.terminationHandler = { _ in }
         try done.run()
         let reaped = Date() + 3
         while done.isRunning, Date() < reaped { try await Task.sleep(for: .milliseconds(20)) }
-        try register(done.processIdentifier, session: "s1")
+        XCTAssertNil(files.identify(ClaudeProcess(pid: done.processIdentifier, configDirectory: config.path)))
+    }
+
+    /// The pid a search found, given out again to a later Claude that registered under it: the later one
+    /// started at another time, so its fresh session file is not this pane's — a miss, and a search.
+    func testAProcessThatStartedAtAnotherTimeIsAMissEvenWithAFreshSessionFile() async throws {
+        try register(getpid(), session: "s1")
         try writeTranscript("s1", line)
-        let poll = await files.read(ClaudeProcess(pid: done.processIdentifier, configDirectory: config.path),
-                                    sessionId: "s1", offset: 0)
+        let earlier = ClaudeProcess(pid: getpid(), configDirectory: config.path, started: "1000000.000000")
+        let poll = await files.read(earlier, sessionId: "s1", offset: 0)
         XCTAssertNil(poll)
     }
 
-    /// A session file last written before the process started is another process's, left behind when
-    /// it exited and its pid was given out again: a miss, so the pane is searched.
-    func testASessionFileOlderThanTheProcessIsAMiss() async throws {
+    /// A process not tied to its start (not identified) can't be told from a later one with its pid.
+    func testAProcessWithoutAStartIsAMiss() async throws {
+        try register(getpid(), session: "s1")
+        try writeTranscript("s1", line)
+        let poll = await files.read(ClaudeProcess(pid: getpid(), configDirectory: config.path), sessionId: "s1", offset: 0)
+        XCTAssertNil(poll)
+    }
+
+    /// File times are not compared: a clock step, or a session file restored with an old time, must not
+    /// turn a live Claude into a search every poll.
+    func testASessionFileWithAnOldTimeIsStillRead() async throws {
         try register(getpid(), session: "s1")
         try writeTranscript("s1", line)
         let file = config.appendingPathComponent("sessions/\(getpid()).json").path
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: file)
         let poll = await files.read(me, sessionId: "s1", offset: 0)
-        XCTAssertNil(poll)
+        XCTAssertEqual(poll?.sessionId, "s1")
+    }
+
+    func testIdentifyingKeepsWhereAndHowTheProcessWasFound() throws {
+        let found = ClaudeProcess(pid: getpid(), configDirectory: "/c", throughTmux: true, started: "Wed_Dec_23_20:54:10_2026")
+        let identified = try XCTUnwrap(files.identify(found))
+        XCTAssertEqual(identified.pid, found.pid)
+        XCTAssertEqual(identified.configDirectory, "/c")
+        XCTAssertTrue(identified.throughTmux)
+        XCTAssertEqual(files.identify(found), identified, "the same process is identified the same way every time")
     }
 
     /// A FIFO where the session file should be never blocks the reads: opening one for reading waits for

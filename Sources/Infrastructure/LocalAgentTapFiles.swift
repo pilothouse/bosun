@@ -10,8 +10,11 @@ import Foundation
 /// a stat and one seek, no process launched. What it reads is exactly what the poll script would print
 /// (`AgentTap.chunkStart`), so a pane can switch between the two any time.
 ///
-/// The process must have started before its session file was last written: Claude Code writes the file
-/// itself, so a file older than the process was left by an earlier one whose pid it was given.
+/// A known process is the one a search found only while the kernel gives its pid the start `identify`
+/// recorded: a pid given out again belongs to a later process, which started at another time, and its
+/// session file is not this pane's. The kernel keeps a process's start as set when it was forked, so the
+/// two reads agree to the microsecond. File times are not compared: a clock step, or a session file
+/// restored with an old time, would turn a live Claude into a search every poll.
 ///
 /// Reads run on a serial queue of their own, never on the shared pools (#146), and only ever touch
 /// regular files: everything is opened non-blocking and checked with `fstat` before a byte is read, so
@@ -25,11 +28,14 @@ public final class LocalAgentTapFiles: AgentTapFiles, @unchecked Sendable {
     private var transcripts: [String: String] = [:]
     /// Past this many sessions the paths are looked up afresh; a pane keeps one session at a time.
     private static let rememberedSessions = 64
-    /// How far a session file's time may trail its process's start: the two come from one clock, but a
-    /// clock step between them shouldn't make a live Claude look like a stale one.
-    private static let clockSlack: Double = 1
 
     public init() {}
+
+    public func identify(_ claude: ClaudeProcess) -> ClaudeProcess? {
+        guard claude.pid > 1, let started = Self.startTime(of: claude.pid) else { return nil }
+        return ClaudeProcess(pid: claude.pid, configDirectory: claude.configDirectory,
+                             throughTmux: claude.throughTmux, started: started)
+    }
 
     public func read(_ claude: ClaudeProcess, sessionId: String?, offset: Int) async -> AgentTapPoll? {
         await withCheckedContinuation { continuation in
@@ -38,9 +44,8 @@ public final class LocalAgentTapFiles: AgentTapFiles, @unchecked Sendable {
     }
 
     private func readNow(_ claude: ClaudeProcess, sessionId: String?, offset: Int) -> AgentTapPoll? {
-        guard claude.pid > 1, let started = Self.startTime(of: claude.pid),
+        guard claude.pid > 1, let started = claude.started, started == Self.startTime(of: claude.pid),
               let sessionFile = RegularFile(path: "\(claude.configDirectory)/sessions/\(claude.pid).json"),
-              sessionFile.modified >= started - Self.clockSlack,
               let contents = sessionFile.read(from: 0, count: AgentTap.sessionFileCap),
               let session = AgentTap.sessionId(inSessionFile: contents) else { return nil }
         guard let path = transcript(in: claude.configDirectory, session: session),
@@ -75,27 +80,27 @@ public final class LocalAgentTapFiles: AgentTapFiles, @unchecked Sendable {
         return newest?.path
     }
 
-    /// When `pid` started (seconds since 1970), from the kernel; nil when no such process runs.
-    private static func startTime(of pid: Int32) -> Double? {
+    /// When `pid` started, from the kernel, as "<seconds since 1970>.<microseconds>"; nil when no such
+    /// process runs.
+    private static func startTime(of pid: Int32) -> String? {
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
         var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-        guard sysctl(&name, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        guard sysctl(&name, 4, &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else { return nil }
         let start = info.kp_proc.p_un.__p_starttime
-        return Double(start.tv_sec) + Double(start.tv_usec) / 1e6
+        return String(format: "%ld.%06d", start.tv_sec, start.tv_usec)
     }
 
-    fileprivate static func seconds(_ time: timespec) -> Double {
+    private static func seconds(_ time: timespec) -> Double {
         Double(time.tv_sec) + Double(time.tv_nsec) / 1e9
     }
 }
 
 /// A regular file opened for reading — non-blocking and close-on-exec (a terminal shell started meanwhile
-/// must not inherit it) — with its size and time from `fstat` on the open descriptor. Nil for anything
+/// must not inherit it) — with its size from `fstat` on the open descriptor. Nil for anything
 /// else: missing, a FIFO, a device, a directory.
 private struct RegularFile {
     let size: Int
-    let modified: Double
     private let handle: FileHandle
 
     init?(path: String) {
@@ -106,7 +111,6 @@ private struct RegularFile {
         guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
         self.handle = handle
         size = Int(info.st_size)
-        modified = LocalAgentTapFiles.seconds(info.st_mtimespec)
     }
 
     /// Up to `count` bytes from `offset`; nil when the read fails.
