@@ -51,9 +51,11 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
     private let toolLine = #"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/w/a.swift"}}]}}"#
         + "\n"
 
-    private func block(session: String?, claude: String? = nil, start: Int = 0, _ body: String? = nil) -> String {
-        guard let session else { return "BOSUN-TAP 1\nsession -\nBOSUN-TAP END\n" }
-        var text = "BOSUN-TAP 1\nsession {\"sessionId\":\"\(session)\"}\n"
+    /// One pane's block; its header names `pane` when given (a poll of several panes needs that).
+    private func block(pane: UUID? = nil, session: String?, claude: String? = nil, start: Int = 0, _ body: String? = nil) -> String {
+        let header = "BOSUN-TAP 1" + (pane.map { " " + $0.uuidString } ?? "") + "\n"
+        guard let session else { return header + "session -\nBOSUN-TAP END\n" }
+        var text = header + "session {\"sessionId\":\"\(session)\"}\n"
         if let claude { text += "claude \(claude)\n" }
         if let body { text += "chunk \(start) \(start + body.utf8.count)\n\(body)\n" }
         return text + "BOSUN-TAP END\n"
@@ -161,7 +163,7 @@ final class PollAgentActivityKnownProcessTests: XCTestCase {
     // MARK: Several panes
 
     func testSeveralPanesShareOneRunAndAnswerInOrder() async {
-        let output = block(session: nil) + block(session: "s1", claude: "4242 pane - /c", toolLine)
+        let output = block(pane: paneA, session: nil) + block(pane: paneB, session: "s1", claude: "4242 pane - /c", toolLine)
         let runner = FakeRunner([.success(Data(output.utf8))])
         let poll = PollAgentActivityUseCase(runner: runner, files: FakeFiles(nil))
         let results = await poll(target: .local, panes: [

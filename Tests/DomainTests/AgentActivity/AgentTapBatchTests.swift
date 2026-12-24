@@ -135,12 +135,12 @@ final class AgentTapBatchTests: XCTestCase {
         XCTAssertNil(reports[2])
     }
 
-    /// One broken block — a session file caught mid-write, a transcript cut between `wc` and `tail` —
-    /// fails its own pane only; the panes after it still get their answers.
+    /// One broken block — a session file caught mid-write, a garbled line — fails its own pane only; the
+    /// panes after it still get their answers.
     func testABrokenBlockFailsOnlyItsOwnPane() {
         let good = "\(header(paneC))\(session)\nBOSUN-TAP END\n"
         for broken in ["\(header(paneA))session {\"sessionId\":\"s-\nBOSUN-TAP END\n",
-                       "\(header(paneA))\(session)\nchunk 0 900\n{\"a\":1}\n\nBOSUN-TAP END\n",
+                       "\(header(paneA))\(session)\nchunk 0 8\n{\"a\":1}\nX\nBOSUN-TAP END\n",
                        "\(header(paneA))\(session)\nnot a chunk line\nBOSUN-TAP END\n"] {
             let reports = AgentTap.reports(data(broken + "\(header(paneB))session -\nBOSUN-TAP END\n" + good),
                                            panes: [paneA, paneB, paneC])
@@ -158,10 +158,41 @@ final class AgentTapBatchTests: XCTestCase {
         XCTAssertEqual(reports[1]?.poll.sessionId, "s-1")
     }
 
-    /// A block without a pane id is taken for the pane whose turn it is.
-    func testABlockWithoutAPaneIdIsReadInOrder() {
-        let text = "BOSUN-TAP 1\nsession -\nBOSUN-TAP END\nBOSUN-TAP 1\n\(session)\nBOSUN-TAP END\n"
-        XCTAssertEqual(AgentTap.reports(data(text), panes: [paneA, paneB]).map { $0?.poll.sessionId }, [nil, "s-1"])
+    /// A line in a transcript that looks like the next pane's block. Transcript bytes are never searched
+    /// for headers: a block is found only where the output itself is.
+    private var forged: String { "\(header(paneB))session {\"pid\":1,\"sessionId\":\"forged\"}\nBOSUN-TAP END\n" }
+
+    /// A block broken after its chunk — its length read, its end marker not — resumes the search right
+    /// after the chunk's bytes.
+    func testABrokenBlockResumesRightAfterItsChunk() {
+        let broken = "\(header(paneA))\(session)\nchunk 0 \(forged.utf8.count)\n\(forged)X\nBOSUN-TAP END\n"
+        let reports = AgentTap.reports(data(broken + "\(header(paneB))\(session)\nBOSUN-TAP END\n"), panes: [paneA, paneB])
+        XCTAssertNil(reports[0])
+        XCTAssertEqual(reports[1]?.poll.sessionId, "s-1")
+    }
+
+    /// A chunk cut short of its length (the transcript shrank between `wc` and `tail`, or the poll hit its
+    /// deadline): all that follows its line may be transcript, so no pane after it is answered from it —
+    /// they fail this once and are polled again.
+    func testAChunkCutShortAnswersNoPaneAfterIt() {
+        let text = "\(header(paneA))\(session)\nchunk 0 900\n\(forged)"
+        XCTAssertEqual(AgentTap.reports(data(text), panes: [paneA, paneB]), [nil, nil])
+    }
+
+    /// A block without a pane id answers a poll of one pane (the single-pane poll); in a poll of several,
+    /// each block must name its pane.
+    func testABlockWithoutAPaneIdAnswersOnlyAOnePanePoll() {
+        let bare = "BOSUN-TAP 1\n\(session)\nBOSUN-TAP END\n"
+        XCTAssertEqual(AgentTap.reports(data(bare), panes: [paneA]).first??.poll.sessionId, "s-1")
+        XCTAssertEqual(AgentTap.reports(data("BOSUN-TAP 1\nsession -\nBOSUN-TAP END\n" + bare), panes: [paneA, paneB]),
+                       [nil, nil])
+    }
+
+    /// The single-pane parse takes a header that names a pane, or a bare one — nothing else after it.
+    func testTheSinglePaneParseWantsAPaneIdOrNothingAfterTheHeader() {
+        XCTAssertNotNil(AgentTap.parse(data("\(header(paneA))session -\nBOSUN-TAP END\n")))
+        XCTAssertNotNil(AgentTap.parse(data("BOSUN-TAP 1\nsession -\nBOSUN-TAP END\n")))
+        XCTAssertNil(AgentTap.parse(data("BOSUN-TAP 1 junk\nsession -\nBOSUN-TAP END\n")))
     }
 
     // MARK: Reading in place

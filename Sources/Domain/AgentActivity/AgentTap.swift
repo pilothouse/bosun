@@ -261,34 +261,40 @@ public enum AgentTap {
     /// failed poll), so a half-read never counts as "no session".
     public static func parse(_ output: Data) -> AgentTapPoll? {
         var rest = output[...]
-        guard let header = readLine(&rest), header == blockHeader || header.hasPrefix(blockHeader + " ") else { return nil }
+        guard let header = readLine(&rest), isHeader(header, bareAllowed: true) else { return nil }
         return body(&rest)?.poll
     }
 
     /// Parse the output of a poll of several panes: one report per pane, in order (#156). Each pane's block
-    /// is found by its header, which names the pane (`BOSUN-TAP 1 <pane id>`; a header without an id is
-    /// taken for the pane whose turn it is). A block that is malformed, cut off or missing is nil for its
-    /// own pane only: a session file caught mid-write never blanks the other panes of the run.
+    /// is found by its header, which names the pane (`BOSUN-TAP 1 <pane id>`); a header without an id
+    /// answers only a poll of one pane. A block that is malformed, cut off or missing is nil for its own
+    /// pane only: a session file caught mid-write never blanks the other panes of the run. Transcript bytes
+    /// are never searched for a header (`body`), so a transcript line can't answer for another pane.
     public static func reports(_ output: Data, panes: [UUID]) -> [AgentTapReport?] {
         var rest = output[...]
         return panes.map { pane in
-            guard let afterHeader = block(of: pane, in: rest) else { return nil }
-            var block = afterHeader
-            let report = body(&block)
-            // A broken block may have read into the next one: the next search starts right after its header.
-            rest = report == nil ? afterHeader : block
-            return report
+            guard let afterHeader = block(of: pane, in: rest, bareAllowed: panes.count == 1) else { return nil }
+            rest = afterHeader
+            return body(&rest)
         }
     }
 
     private static let blockHeader = "BOSUN-TAP 1"
 
-    /// The bytes after the first header of `pane`'s block in `data`, or nil when there is none.
-    private static func block(of pane: UUID, in data: Data.SubSequence) -> Data.SubSequence? {
+    /// A block header: `BOSUN-TAP 1 <pane id>`, or a bare `BOSUN-TAP 1` where `bareAllowed`.
+    private static func isHeader(_ line: String, bareAllowed: Bool) -> Bool {
+        if line == blockHeader { return bareAllowed }
+        guard line.hasPrefix(blockHeader + " ") else { return false }
+        return UUID(uuidString: String(line.dropFirst(blockHeader.count + 1))) != nil
+    }
+
+    /// The bytes after the first header of `pane`'s block in `data` (or of a bare header, where
+    /// `bareAllowed`), or nil when there is none.
+    private static func block(of pane: UUID, in data: Data.SubSequence, bareAllowed: Bool) -> Data.SubSequence? {
         let named = blockHeader + " " + paneTagValue(pane)
         var rest = data
         while let line = readLine(&rest) {
-            if line == named || line == blockHeader { return rest }
+            if line == named || bareAllowed && line == blockHeader { return rest }
         }
         return nil
     }
@@ -296,29 +302,40 @@ public enum AgentTap {
     /// One pane's block after its header: `session <session file as one line>` (or `session -`),
     /// optionally `claude <pid> <pane|tmux|known> <started|-> <config dir>`, optionally `chunk <start> <end>` + exactly
     /// `end - start` transcript bytes + a newline, then `BOSUN-TAP END`.
+    ///
+    /// A whole block leaves `rest` after it. A broken one leaves it where the next header may follow: right
+    /// after its chunk when the chunk's length was read — those bytes are transcript, skipped whole, and a
+    /// chunk cut short leaves nothing — else where the block began.
     private static func body(_ rest: inout Data.SubSequence) -> AgentTapReport? {
-        guard let sessionLine = readLine(&rest), sessionLine.hasPrefix("session ") else { return nil }
+        var data = rest
+        guard let sessionLine = readLine(&data), sessionLine.hasPrefix("session ") else { return nil }
         let sessionJSON = String(sessionLine.dropFirst("session ".count))
         guard sessionJSON != "-" else {
-            return readLine(&rest) == "BOSUN-TAP END"
-                ? AgentTapReport(poll: AgentTapPoll(sessionId: nil, chunk: nil), claude: nil) : nil
+            guard readLine(&data) == "BOSUN-TAP END" else { return nil }
+            rest = data
+            return AgentTapReport(poll: AgentTapPoll(sessionId: nil, chunk: nil), claude: nil)
         }
-        guard let sessionId = sessionId(inSessionFile: Data(sessionJSON.utf8)), var next = readLine(&rest) else {
+        guard let sessionId = sessionId(inSessionFile: Data(sessionJSON.utf8)), var next = readLine(&data) else {
             return nil
         }
         var claude: ClaudeProcess?
         if next.hasPrefix("claude ") {
             claude = claudeProcess(next)
-            guard let line = readLine(&rest) else { return nil }
+            guard let line = readLine(&data) else { return nil }
             next = line
         }
-        if next == "BOSUN-TAP END" { return AgentTapReport(poll: AgentTapPoll(sessionId: sessionId, chunk: nil), claude: claude) }
+        if next == "BOSUN-TAP END" {
+            rest = data
+            return AgentTapReport(poll: AgentTapPoll(sessionId: sessionId, chunk: nil), claude: claude)
+        }
         let fields = next.split(separator: " ")
         guard fields.count == 3, fields[0] == "chunk", let start = Int(fields[1]), let end = Int(fields[2]),
-              start >= 0, end >= start, rest.count >= end - start else { return nil }
-        let bytes = Data(rest.prefix(end - start))
-        rest = rest.dropFirst(end - start)
-        guard readLine(&rest) == "", readLine(&rest) == "BOSUN-TAP END" else { return nil }
+              start >= 0, end >= start else { return nil }
+        let bytes = Data(data.prefix(end - start))
+        data = data.dropFirst(end - start)
+        rest = data
+        guard bytes.count == end - start, readLine(&data) == "", readLine(&data) == "BOSUN-TAP END" else { return nil }
+        rest = data
         return AgentTapReport(poll: AgentTapPoll(sessionId: sessionId, chunk: .init(start: start, end: end, bytes: bytes)),
                               claude: claude)
     }
