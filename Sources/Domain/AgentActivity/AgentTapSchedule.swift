@@ -89,7 +89,8 @@ public struct AgentTapPaneState: Equatable, Sendable {
     }
 
     /// The Claude process the next poll checks first, or nil when the pane must be searched from
-    /// scratch: none was found, or the last search is `rescanInterval` (`tmuxRescanInterval`) old.
+    /// scratch: none was found, it has no start to check, or the last search is `rescanInterval`
+    /// (`tmuxRescanInterval`) old.
     public func knownClaude(at now: Date) -> ClaudeProcess? {
         guard let claude, let trustEnds else { return nil }
         return now < trustEnds ? claude : nil
@@ -106,9 +107,11 @@ public struct AgentTapPaneState: Equatable, Sendable {
         return polledAt < trustEnds && now >= trustEnds
     }
 
-    /// When the found process stops being trusted (`rescanInterval`, `tmuxRescanInterval`).
+    /// When the found process stops being trusted (`rescanInterval`, `tmuxRescanInterval`). One without a
+    /// start (a host that can't tell it) is never trusted: it can't be told from a later one with its pid,
+    /// so the pane keeps the cadence of a search rather than a failed check before every poll.
     private var trustEnds: Date? {
-        guard let claude, let searchedAt else { return nil }
+        guard let claude, claude.started != nil, let searchedAt else { return nil }
         return searchedAt + (claude.throughTmux ? AgentTapSchedule.tmuxRescanInterval : AgentTapSchedule.rescanInterval)
     }
 

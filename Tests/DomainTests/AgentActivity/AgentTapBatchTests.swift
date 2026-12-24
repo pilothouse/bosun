@@ -39,14 +39,15 @@ final class AgentTapBatchTests: XCTestCase {
         }
     }
 
-    /// A start time that could break the remote command line never rides in it; the pid alone does.
-    func testAStartTimeOutsideItsAlphabetIsLeftOut() {
-        for started in ["", "a b", "x;rm", String(repeating: "9", count: 65)] {
+    /// A process is named only with its start: without one (or with one that could break the remote
+    /// command line) the script couldn't tell it from a later one with its pid, so it isn't named at all.
+    func testAProcessWithoutAUsableStartIsNotNamed() {
+        for started in [nil, "", "-", "a b", "x;rm", String(repeating: "9", count: 65)] {
             let run = AgentTap.invocation(target: .local, queries: [
                 AgentTapQuery(pane: paneA, sessionId: nil, offset: -1,
                               claude: ClaudeProcess(pid: 4242, configDirectory: "/c", started: started)),
             ])
-            XCTAssertEqual(run.arguments, ["-s", "--", "pid=4242", paneA.uuidString, "-", "-1"], started)
+            XCTAssertEqual(run.arguments, ["-s", "--", paneA.uuidString, "-", "-1"], started ?? "nil")
         }
     }
 

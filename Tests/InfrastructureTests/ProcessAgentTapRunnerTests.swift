@@ -283,21 +283,22 @@ final class ProcessAgentTapRunnerTests: XCTestCase {
     }
 
     private func output(_ queries: [AgentTapQuery], pollerConfigDir: String? = nil) async throws -> Data {
-        let base = AgentTap.invocation(target: .local, queries: queries)
+        try await output(arguments: AgentTap.invocation(target: .local, queries: queries).arguments,
+                         pollerConfigDir: pollerConfigDir)
+    }
+
+    /// The local poll script run with `arguments` exactly (`-s -- …`).
+    private func output(arguments: [String], pollerConfigDir: String? = nil) async throws -> Data {
+        let base = AgentTap.invocation(target: .local, queries: [])
         let path = root.appendingPathComponent("bin").path + ":" + (ProcessInfo.processInfo.environment["PATH"] ?? "")
-        let run = AgentTapInvocation(executable: base.executable, arguments: base.arguments,
+        let run = AgentTapInvocation(executable: base.executable, arguments: arguments,
                                      environment: ["CLAUDE_CONFIG_DIR": pollerConfigDir ?? config.path,
                                                    "HOME": root.path, "TMUX_TMPDIR": root.path, "PATH": path],
                                      stdin: base.stdin)
         return try await ProcessAgentTapRunner().run(run)
     }
 
-    /// A query naming the process `pid` (without a start time: the hint of a host that can't tell one).
-    private func query(_ pane: UUID, pid: Int32? = nil, session: String? = nil, offset: Int = -1) -> AgentTapQuery {
-        query(pane, claude: pid.map { ClaudeProcess(pid: $0, configDirectory: config.path) }, session: session, offset: offset)
-    }
-
-    private func query(_ pane: UUID, claude: ClaudeProcess?, session: String? = nil, offset: Int = -1) -> AgentTapQuery {
+    private func query(_ pane: UUID, claude: ClaudeProcess? = nil, session: String? = nil, offset: Int = -1) -> AgentTapQuery {
         AgentTapQuery(pane: pane, sessionId: session, offset: offset, claude: claude)
     }
 
@@ -339,12 +340,15 @@ final class ProcessAgentTapRunnerTests: XCTestCase {
     }
 
     /// A hint without a start can't tell the process from a later one given its pid: the pane is searched.
-    /// Here the process carries no tag, so only an accepted hint could find it.
-    func testAKnownProcessWithoutAStartIsSearchedFor() async throws {
+    /// (The app never sends one; the script refuses it all the same.) Here the process carries no tag, so
+    /// only an accepted hint could find it.
+    func testAHintWithoutAStartIsSearchedFor() async throws {
         let untagged = try startStandIn().processIdentifier
         try register(untagged, session: "sess-known")
-        let result = try await reports([query(pane, pid: untagged)])
-        XCTAssertEqual(result.first??.poll, AgentTapPoll(sessionId: nil, chunk: nil))
+        for hint in ["pid=\(untagged)", "pid=\(untagged)@", "pid=\(untagged)@-"] {
+            let output = try await output(arguments: ["-s", "--", hint, pane.uuidString, "-", "-1"])
+            XCTAssertEqual(AgentTap.reports(output, panes: [pane]).first??.poll, AgentTapPoll(sessionId: nil, chunk: nil), hint)
+        }
     }
 
     /// A pid that now belongs to another process — reused, with the old Claude's session file left behind —

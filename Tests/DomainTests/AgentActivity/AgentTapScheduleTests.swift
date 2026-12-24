@@ -5,7 +5,7 @@ import XCTest
 /// frontmost or a tile is off the page, and when a known Claude process is searched for again.
 final class AgentTapScheduleTests: XCTestCase {
     private let t0 = Date(timeIntervalSinceReferenceDate: 1_000_000)
-    private let claude = ClaudeProcess(pid: 4242, configDirectory: "/c")
+    private let claude = ClaudeProcess(pid: 4242, configDirectory: "/c", started: "8812345")
 
     // MARK: Whether anything polls
 
@@ -65,11 +65,25 @@ final class AgentTapScheduleTests: XCTestCase {
     /// A process found through tmux is trusted for less: the client may show another pane any time.
     func testAProcessFoundThroughTmuxIsSearchedForAgainSooner() {
         var state = AgentTapPaneState()
-        let viaTmux = ClaudeProcess(pid: 4242, configDirectory: "/c", throughTmux: true)
+        let viaTmux = ClaudeProcess(pid: 4242, configDirectory: "/c", throughTmux: true, started: "8812345")
         state.record(.grew, claude: viaTmux, searched: true, at: t0)
         XCTAssertEqual(state.knownClaude(at: t0 + AgentTapSchedule.tmuxRescanInterval - 1), viaTmux)
         XCTAssertNil(state.knownClaude(at: t0 + AgentTapSchedule.tmuxRescanInterval))
         XCTAssertLessThan(AgentTapSchedule.tmuxRescanInterval, AgentTapSchedule.rescanInterval)
+    }
+
+    /// A process whose start its host can't tell can't be told from a later one with its pid, so it is
+    /// never checked first: the pane is searched at its normal cadence, not at once every poll.
+    func testAProcessWithoutAStartIsNeverCheckedFirst() {
+        for found in [ClaudeProcess(pid: 4242, configDirectory: "/c"),
+                      ClaudeProcess(pid: 4242, configDirectory: "/c", throughTmux: true)] {
+            var state = AgentTapPaneState()
+            state.record(.grew, claude: found, searched: true, at: t0)
+            XCTAssertNil(state.knownClaude(at: t0 + 1))
+            let due = AgentTapSchedule.delay(after: .grew, tileShown: true, appActive: true)
+            XCTAssertFalse(state.wantsSearch(at: t0 + due - 0.5, tileShown: true, appActive: true))
+            XCTAssertTrue(state.wantsSearch(at: t0 + due, tileShown: true, appActive: true))
+        }
     }
 
     /// Checking the known process isn't a search: it doesn't put off the next one.
@@ -118,7 +132,7 @@ final class AgentTapScheduleTests: XCTestCase {
     /// joins the next search run instead of starting one of its own.
     func testAPaneWhoseKnownProcessIsGoneWantsASearchAtOnce() {
         var state = AgentTapPaneState()
-        state.record(.grew, claude: ClaudeProcess(pid: 4242, configDirectory: "/c"), searched: true, at: t0)
+        state.record(.grew, claude: claude, searched: true, at: t0)
         state.forgetClaude()
         XCTAssertNil(state.knownClaude(at: t0 + 1))
         XCTAssertTrue(state.wantsSearch(at: t0 + 1, tileShown: true, appActive: true))
@@ -128,7 +142,7 @@ final class AgentTapScheduleTests: XCTestCase {
     /// whatever the polls in between found (the monitor's 1 s tick aside) — a quiet poll's 5 s cadence
     /// doesn't hold the search back.
     func testATmuxWindowSwitchShowsWithinSixSeconds() {
-        let viaTmux = ClaudeProcess(pid: 4242, configDirectory: "/c", throughTmux: true)
+        let viaTmux = ClaudeProcess(pid: 4242, configDirectory: "/c", throughTmux: true, started: "8812345")
         let found: [[AgentTapSchedule.Outcome]] = [[.grew], [.idle], [.grew, .idle]]
         for outcomes in found {
             var state = AgentTapPaneState()
@@ -148,7 +162,7 @@ final class AgentTapScheduleTests: XCTestCase {
     /// A failed poll keeps its slow retry when the process's trust runs out meanwhile.
     func testAFailedPollIsNotRetriedEarlyWhenTheTrustRunsOut() {
         var state = AgentTapPaneState()
-        let viaTmux = ClaudeProcess(pid: 4242, configDirectory: "/c", throughTmux: true)
+        let viaTmux = ClaudeProcess(pid: 4242, configDirectory: "/c", throughTmux: true, started: "8812345")
         state.record(.grew, claude: viaTmux, searched: true, at: t0)
         state.record(.failed, claude: nil, searched: false, at: t0 + 2)
         XCTAssertFalse(state.wantsSearch(at: t0 + AgentTapSchedule.tmuxRescanInterval + 1, tileShown: true, appActive: true))

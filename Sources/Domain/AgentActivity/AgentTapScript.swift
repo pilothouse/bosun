@@ -1,5 +1,5 @@
 extension AgentTap {
-    /// The poll script (see `AgentTap`). Arguments, per pane: `[pid=<pid>[@<started>]] <pane id> <known
+    /// The poll script (see `AgentTap`). Arguments, per pane: `[pid=<pid>@<started>] <pane id> <known
     /// session id or -> <offset or -1>`; `pid=` names the Claude Code process the last poll found there and
     /// when it started (#156). Output, per pane in argument order: `BOSUN-TAP 1 <pane id>`, `session <session
     /// file as one line>` (or `session -`), then `claude <pid> <pane|tmux|known> <started|-> <config dir>`,

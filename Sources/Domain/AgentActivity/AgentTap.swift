@@ -183,12 +183,13 @@ public enum AgentTap {
         }
     }
 
-    /// One pane's script arguments: `[pid=<pid>[@<started>]] <pane id> <session id or -> <offset or -1>`.
-    /// Every value is digits, the UUID alphabet or `safeStarted`'s, so it passes a remote shell as is.
+    /// One pane's script arguments: `[pid=<pid>@<started>] <pane id> <session id or -> <offset or -1>`.
+    /// Every value is digits, the UUID alphabet or `safeStarted`'s, so it passes a remote shell as is. A
+    /// process without a usable start is not named: the script couldn't tell it from a later one.
     static func arguments(_ query: AgentTapQuery) -> [String] {
         var hint: [String] = []
-        if let claude = query.claude, claude.pid > 1 {
-            hint = ["pid=\(claude.pid)" + (safeStarted(claude.started).map { "@" + $0 } ?? "")]
+        if let claude = query.claude, claude.pid > 1, let started = safeStarted(claude.started), started != "-" {
+            hint = ["pid=\(claude.pid)@\(started)"]
         }
         return hint + [paneTagValue(query.pane), safeSessionId(query.sessionId) ?? "-", String(max(query.offset, -1))]
     }
