@@ -268,8 +268,10 @@ public enum AgentTap {
     /// Parse the output of a poll of several panes: one report per pane, in order (#156). Each pane's block
     /// is found by its header, which names the pane (`BOSUN-TAP 1 <pane id>`); a header without an id
     /// answers only a poll of one pane. A block that is malformed, cut off or missing is nil for its own
-    /// pane only: a session file caught mid-write never blanks the other panes of the run. Transcript bytes
-    /// are never searched for a header (`body`), so a transcript line can't answer for another pane.
+    /// pane only: a session file caught mid-write never blanks the other panes of the run. A whole block's
+    /// transcript is skipped by its length, never searched for a header; after a broken block the search
+    /// resumes right after that block's header, so it does read through what the block printed (Claude
+    /// Code transcripts are JSON lines, none of which is a header).
     public static func reports(_ output: Data, panes: [UUID]) -> [AgentTapReport?] {
         var rest = output[...]
         return panes.map { pane in
@@ -303,9 +305,9 @@ public enum AgentTap {
     /// optionally `claude <pid> <pane|tmux|known> <started|-> <config dir>`, optionally `chunk <start> <end>` + exactly
     /// `end - start` transcript bytes + a newline, then `BOSUN-TAP END`.
     ///
-    /// A whole block leaves `rest` after it. A broken one leaves it where the next header may follow: right
-    /// after its chunk when the chunk's length was read — those bytes are transcript, skipped whole, and a
-    /// chunk cut short leaves nothing — else where the block began.
+    /// A whole block — its chunk ends exactly where `BOSUN-TAP END` follows — leaves `rest` after it. A
+    /// broken one leaves `rest` where the block began: a chunk's length can be wrong (the transcript shrank
+    /// between `wc` and `tail`), and skipping by it would run into the next panes' blocks.
     private static func body(_ rest: inout Data.SubSequence) -> AgentTapReport? {
         var data = rest
         guard let sessionLine = readLine(&data), sessionLine.hasPrefix("session ") else { return nil }
@@ -333,7 +335,6 @@ public enum AgentTap {
               start >= 0, end >= start else { return nil }
         let bytes = Data(data.prefix(end - start))
         data = data.dropFirst(end - start)
-        rest = data
         guard bytes.count == end - start, readLine(&data) == "", readLine(&data) == "BOSUN-TAP END" else { return nil }
         rest = data
         return AgentTapReport(poll: AgentTapPoll(sessionId: sessionId, chunk: .init(start: start, end: end, bytes: bytes)),

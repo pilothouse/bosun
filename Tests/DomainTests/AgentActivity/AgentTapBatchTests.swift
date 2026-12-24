@@ -158,25 +158,33 @@ final class AgentTapBatchTests: XCTestCase {
         XCTAssertEqual(reports[1]?.poll.sessionId, "s-1")
     }
 
-    /// A line in a transcript that looks like the next pane's block. Transcript bytes are never searched
-    /// for headers: a block is found only where the output itself is.
-    private var forged: String { "\(header(paneB))session {\"pid\":1,\"sessionId\":\"forged\"}\nBOSUN-TAP END\n" }
+    /// A whole block's transcript is skipped by its length: a line in it that looks like the next pane's
+    /// block never answers for that pane.
+    func testAHeaderInsideAWholeChunkIsSkipped() {
+        let forged = "\(header(paneB))session {\"pid\":1,\"sessionId\":\"forged\"}\nBOSUN-TAP END\n"
+        let whole = "\(header(paneA))\(session)\nchunk 0 \(forged.utf8.count)\n\(forged)\nBOSUN-TAP END\n"
+        let reports = AgentTap.reports(data(whole + "\(header(paneB))\(session)\nBOSUN-TAP END\n"), panes: [paneA, paneB])
+        XCTAssertEqual(reports[0]?.poll.chunk?.bytes, data(forged))
+        XCTAssertEqual(reports[1]?.poll.sessionId, "s-1")
+    }
 
-    /// A block broken after its chunk — its length read, its end marker not — resumes the search right
-    /// after the chunk's bytes.
-    func testABrokenBlockResumesRightAfterItsChunk() {
-        let broken = "\(header(paneA))\(session)\nchunk 0 \(forged.utf8.count)\n\(forged)X\nBOSUN-TAP END\n"
-        let reports = AgentTap.reports(data(broken + "\(header(paneB))\(session)\nBOSUN-TAP END\n"), panes: [paneA, paneB])
+    /// A chunk that declares more bytes than it prints (the transcript shrank between `wc` and `tail`, or a
+    /// corrupt length) fails only its own pane: skipping by that length would run into the panes after it.
+    func testAChunkLongerThanItsBytesFailsOnlyItsOwnPane() {
+        let short = "\(header(paneA))\(session)\nchunk 0 900\n{\"a\":1}\n\nBOSUN-TAP END\n"
+        let reports = AgentTap.reports(data(short + "\(header(paneB))\(session)\nBOSUN-TAP END\n"), panes: [paneA, paneB])
         XCTAssertNil(reports[0])
         XCTAssertEqual(reports[1]?.poll.sessionId, "s-1")
     }
 
-    /// A chunk cut short of its length (the transcript shrank between `wc` and `tail`, or the poll hit its
-    /// deadline): all that follows its line may be transcript, so no pane after it is answered from it —
-    /// they fail this once and are polled again.
-    func testAChunkCutShortAnswersNoPaneAfterIt() {
-        let text = "\(header(paneA))\(session)\nchunk 0 900\n\(forged)"
-        XCTAssertEqual(AgentTap.reports(data(text), panes: [paneA, paneB]), [nil, nil])
+    /// The same with the declared length landing past the next pane's header.
+    func testAChunkLengthReachingIntoTheNextBlockFailsOnlyItsOwnPane() {
+        let next = "\(header(paneB))\(session)\nBOSUN-TAP END\n"
+        let printed = "{\"a\":1}\n\nBOSUN-TAP END\n"
+        let short = "\(header(paneA))\(session)\nchunk 0 \(printed.utf8.count + header(paneB).utf8.count + 5)\n\(printed)"
+        let reports = AgentTap.reports(data(short + next), panes: [paneA, paneB])
+        XCTAssertNil(reports[0])
+        XCTAssertEqual(reports[1]?.poll.sessionId, "s-1")
     }
 
     /// A block without a pane id answers a poll of one pane (the single-pane poll); in a poll of several,
