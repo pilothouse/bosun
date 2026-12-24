@@ -116,7 +116,7 @@ final class AgentActivityMonitor {
                     searchDue = searchDue || state.wantsSearch(at: now, tileShown: shown, appActive: appActive)
                 }
             case let .ssh(controlPath):
-                guard due else { continue }
+                guard due || state.wantsSearch(at: now, tileShown: shown, appActive: appActive) else { continue }
                 guard FileManager.default.fileExists(atPath: controlPath) else {
                     panes[pane.id, default: state].recordNotConnected(at: now)
                     continue

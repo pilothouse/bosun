@@ -20,8 +20,9 @@ public enum AgentTapSchedule {
     public static let rescanInterval: TimeInterval = 30
 
     /// The same for a process found through tmux (#144): the tile follows what the tab's tmux client
-    /// shows, which changes with every window switch.
-    public static let tmuxRescanInterval: TimeInterval = 10
+    /// shows, which changes with every window switch: the pane is searched as soon as this runs out
+    /// (`AgentTapPaneState.wantsSearch`), so a switch shows within about 6 s.
+    public static let tmuxRescanInterval: TimeInterval = 5
 
     /// How much early a local pane's search may run to share another pane's: searches line up, and one
     /// `ps` serves them all.
@@ -90,14 +91,25 @@ public struct AgentTapPaneState: Equatable, Sendable {
     /// The Claude process the next poll checks first, or nil when the pane must be searched from
     /// scratch: none was found, or the last search is `rescanInterval` (`tmuxRescanInterval`) old.
     public func knownClaude(at now: Date) -> ClaudeProcess? {
-        guard let claude, let searchedAt else { return nil }
-        let trusted = claude.throughTmux ? AgentTapSchedule.tmuxRescanInterval : AgentTapSchedule.rescanInterval
-        return now < searchedAt + trusted ? claude : nil
+        guard let claude, let trustEnds else { return nil }
+        return now < trustEnds ? claude : nil
     }
 
-    /// Whether a poll at `now` is due and would search the pane from scratch.
+    /// Whether the pane wants a search from scratch at `now`: it is due and has no process to check —
+    /// or its last poll went well through a process whose trust has run out since, which is searched at
+    /// once rather than a whole cadence later (a tmux window switch shows within about 6 s). A failed
+    /// poll keeps its slow retry.
     public func wantsSearch(at now: Date, tileShown: Bool, appActive: Bool) -> Bool {
-        isDue(at: now, tileShown: tileShown, appActive: appActive) && knownClaude(at: now) == nil
+        guard knownClaude(at: now) == nil else { return false }
+        if isDue(at: now, tileShown: tileShown, appActive: appActive) { return true }
+        guard let trustEnds, let polledAt, outcome == .grew || outcome == .idle else { return false }
+        return polledAt < trustEnds && now >= trustEnds
+    }
+
+    /// When the found process stops being trusted (`rescanInterval`, `tmuxRescanInterval`).
+    private var trustEnds: Date? {
+        guard let claude, let searchedAt else { return nil }
+        return searchedAt + (claude.throughTmux ? AgentTapSchedule.tmuxRescanInterval : AgentTapSchedule.rescanInterval)
     }
 
     /// Record a poll that finished at `now`: its outcome, the process it found, and whether it searched

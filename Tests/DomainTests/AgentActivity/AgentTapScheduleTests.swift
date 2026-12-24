@@ -124,6 +124,37 @@ final class AgentTapScheduleTests: XCTestCase {
         XCTAssertTrue(state.wantsSearch(at: t0 + 1, tileShown: true, appActive: true))
     }
 
+    /// A tmux window switch shows at the first search after the trust ends: within 6 s of the last search
+    /// whatever the polls in between found (the monitor's 1 s tick aside) — a quiet poll's 5 s cadence
+    /// doesn't hold the search back.
+    func testATmuxWindowSwitchShowsWithinSixSeconds() {
+        let viaTmux = ClaudeProcess(pid: 4242, configDirectory: "/c", throughTmux: true)
+        let found: [[AgentTapSchedule.Outcome]] = [[.grew], [.idle], [.grew, .idle]]
+        for outcomes in found {
+            var state = AgentTapPaneState()
+            state.record(outcomes[0], claude: viaTmux, searched: true, at: t0)
+            var now = t0, polls = 0
+            while !state.wantsSearch(at: now, tileShown: true, appActive: true), now < t0 + 60 {
+                now += 1
+                if state.isDue(at: now, tileShown: true, appActive: true), state.knownClaude(at: now) != nil {
+                    polls += 1
+                    state.record(outcomes[min(polls, outcomes.count - 1)], claude: viaTmux, searched: false, at: now)
+                }
+            }
+            XCTAssertLessThanOrEqual(now.timeIntervalSince(t0), 6, "\(outcomes)")
+        }
+    }
+
+    /// A failed poll keeps its slow retry when the process's trust runs out meanwhile.
+    func testAFailedPollIsNotRetriedEarlyWhenTheTrustRunsOut() {
+        var state = AgentTapPaneState()
+        let viaTmux = ClaudeProcess(pid: 4242, configDirectory: "/c", throughTmux: true)
+        state.record(.grew, claude: viaTmux, searched: true, at: t0)
+        state.record(.failed, claude: nil, searched: false, at: t0 + 2)
+        XCTAssertFalse(state.wantsSearch(at: t0 + AgentTapSchedule.tmuxRescanInterval + 1, tileShown: true, appActive: true))
+        XCTAssertTrue(state.wantsSearch(at: t0 + 2 + AgentTapSchedule.delay(after: .failed), tileShown: true, appActive: true))
+    }
+
     // MARK: Search runs
 
     /// A run's work grows with its panes, and a run past its deadline fails them all: runs stay small.
