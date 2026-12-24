@@ -36,11 +36,16 @@ public actor DiskImageCache {
 
     /// Cached bytes for `url`, or `nil` on a miss / unreadable file. On a hit, bumps the file's
     /// modification date to now so the LRU trim keeps hot avatars: `atime` is unreliable under
-    /// `relatime`/`noatime`, so the modification date is our LRU signal and we advance it on read.
+    /// `relatime`/`noatime`, so the modification date is our LRU signal and we advance it on read —
+    /// but only once it is a day old (`AvatarCacheEviction.shouldRefreshAccess`), not on every hit.
     public func data(for url: URL) -> Data? {
         let file = fileURL(for: url)
         guard let data = try? Data(contentsOf: file) else { return nil }
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+        let now = Date()
+        let lastAccess = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        if AvatarCacheEviction.shouldRefreshAccess(lastAccess: lastAccess ?? .distantPast, now: now) {
+            try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: file.path)
+        }
         return data
     }
 

@@ -142,8 +142,12 @@ final class Store {
     var currentUser: Domain.GitHubUser? { didSet { if oldValue != currentUser { notify() } } }
     /// The Owners sidebar's items as `OwnersController` last loaded them (every owner, unfiltered, with
     /// when and whether the last refresh failed). Session-only: never persisted, never touches `prs` /
-    /// `issues` or the classic selection; cleared on sign-out.
-    var ownersSnapshot: OwnersSnapshot = .empty { didSet { if oldValue != ownersSnapshot { notify() } } }
+    /// `issues` or the classic selection; cleared on sign-out. A refresh that found nothing new
+    /// (`showsSameList`) is stored without a `notify()`, so it relays nothing out (#160); the sidebar's
+    /// minute clock moves its "Updated" age on.
+    var ownersSnapshot: OwnersSnapshot = .empty {
+        didSet { if !oldValue.showsSameList(as: ownersSnapshot) { notify() } }
+    }
     /// Blocker edits on their way to GitHub, laid over the last load until it answers (then dropped:
     /// the loader's list holds the result, or nothing changed). The panel's message line after an edit.
     /// Both session-only, set by `OwnersController`.

@@ -17,7 +17,9 @@ struct OwnersEditNote: Equatable {
 /// Control, with the sidebar shown (`missionTracker == .list`); the classic layout and a hidden
 /// sidebar never search GitHub. On becoming active it loads (when due), then ticks every minute while
 /// active; `LoadOwnersUseCase` decides whether a tick actually fetches (every five minutes, and never
-/// below the rate-limit floor). The titlebar ⟳ forces a refresh. `signedOut()` forgets everything.
+/// below the rate-limit floor). A tick that finds nobody looking (`RefreshGate` closed) stops the
+/// ticking until the gate opens again, which catches up at once (#160). The titlebar ⟳ forces a
+/// refresh. `signedOut()` forgets everything.
 ///
 /// It also makes the blocker edits (`editBlocker`): checked first against the items as shown, then laid
 /// over them as pending while GitHub writes, then replaced by the loader's list, which holds the result
@@ -28,21 +30,28 @@ struct OwnersEditNote: Equatable {
 @MainActor
 final class OwnersController {
     /// How often to ask the use case whether a refresh is due while the sidebar shows.
-    private static let tick: TimeInterval = 60
+    private static let tickInterval: TimeInterval = 60
+    /// How late a tick may fire so the system can batch the wake-up (the sidebar's minute clock is
+    /// another); a refresh a few seconds late is the same refresh.
+    private static let tickTolerance: TimeInterval = 10
 
     private let load: LoadOwnersUseCase
     private let blockers: EditBlockersUseCase?
     private let store: Store
+    private let gate: RefreshGate
     private var timer: Timer?
     private var wasActive = false
+    /// A tick that found the gate closed and stopped the ticking: the gate opening restarts it.
+    private var hold = HeldRefresh()
     /// Bumped by `signedOut()`, so an answer that arrives after sign-out can't refill the sidebar.
     private var generation = 0
     private var notes = 0
 
-    init(load: LoadOwnersUseCase, blockers: EditBlockersUseCase?, store: Store) {
+    init(load: LoadOwnersUseCase, blockers: EditBlockersUseCase?, store: Store, gate: RefreshGate) {
         self.load = load
         self.blockers = blockers
         self.store = store
+        self.gate = gate
     }
 
     /// Whether the panel offers blocker edits (a write path exists in this app mode).
@@ -57,11 +66,40 @@ final class OwnersController {
         let active = isActive
         defer { wasActive = active }
         guard active != wasActive else { return }
+        stopTicking()
+        guard active else { return }
+        startTicking()
+        refresh(force: false)
+    }
+
+    /// The gate is open: if it held a refresh back, tick again and catch up on it.
+    func gateOpened() {
+        guard hold.gateOpened(), isActive else { return }
+        startTicking()
+        refresh(force: false)
+    }
+
+    private func startTicking() {
+        hold.drop()
+        let timer = Timer.scheduledTimer(withTimeInterval: Self.tickInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        timer.tolerance = Self.tickTolerance
+        self.timer = timer
+    }
+
+    private func stopTicking() {
         timer?.invalidate()
         timer = nil
-        guard active else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: Self.tick, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh(force: false) }
+        hold.drop()
+    }
+
+    /// Nobody to show a refresh to: stop ticking until the gate opens (`gateOpened`).
+    private func tick() {
+        guard hold.comeDue(gateOpen: gate.isOpen) else {
+            timer?.invalidate()
+            timer = nil
+            return
         }
         refresh(force: false)
     }
@@ -168,8 +206,7 @@ final class OwnersController {
     /// Sign-out: stop, forget the items and the use case's cache of the previous account.
     func signedOut() {
         generation += 1
-        timer?.invalidate()
-        timer = nil
+        stopTicking()
         wasActive = false
         store.ownersSnapshot = .empty
         store.ownersPendingEdits = []

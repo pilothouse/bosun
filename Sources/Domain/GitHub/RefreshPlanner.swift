@@ -21,9 +21,10 @@ public enum RefreshPlanner {
         case currentItems
     }
 
-    /// How often the App-layer timer ticks and asks for the next unit. Deliberately shorter than any
+    /// The shortest gap between two ticks of the App-layer timer. Deliberately shorter than any
     /// staleness interval so both units can be served within one window — they stagger across ticks
-    /// (one per tick) rather than all firing at once.
+    /// (one per tick) rather than all firing at once. The timer otherwise sleeps until
+    /// `nextFireDate`.
     public static let tickCadence: TimeInterval = 60
 
     /// Pause auto-refresh once fewer than this many calls remain in the budget, so an interactive
@@ -37,6 +38,17 @@ public enum RefreshPlanner {
         switch unit {
         case .orgList, .currentItems: return .graphql
         }
+    }
+
+    /// When the timer should tick next (#160): the moment the first applicable unit goes stale, but no
+    /// sooner than `tickCadence` from `now` — so a unit a tick couldn't refresh (budget paused, a
+    /// manual refresh running) is retried a cadence later, not in a loop. At the default 15-minute
+    /// interval that is two ticks per window, not fifteen. `nil` when nothing is applicable.
+    public static func nextFireDate(now: Date, interval: TimeInterval, lastRefreshed: [Unit: Date],
+                                    applicable: [Unit]) -> Date? {
+        let dueDates = applicable.map { (lastRefreshed[$0] ?? .distantPast).addingTimeInterval(interval) }
+        guard let earliest = dueDates.min() else { return nil }
+        return Swift.max(earliest, now.addingTimeInterval(tickCadence))
     }
 
     /// The unit to refresh at `now`, or `nil` when nothing is due or the budget is too low.

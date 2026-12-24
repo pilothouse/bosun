@@ -220,6 +220,97 @@ final class UbiquitousConnectionStoreTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(pushed.updatedAt), before, "the color edit is newer than the create")
     }
 
+    // MARK: Reconciling when nothing changed (#160)
+
+    /// The file's inode: an atomic write replaces the file, so a new inode means it was rewritten.
+    private func inode(_ url: URL) throws -> Int {
+        try XCTUnwrap(FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? Int)
+    }
+
+    /// A peer re-publishing the same snapshot comes back as an external change. Reconciling it must
+    /// cost nothing: no rewrite of either local file, no push, no rail reload.
+    func testReconcilingAnUnchangedRemoteWritesPushesAndReloadsNothing() async throws {
+        let store = makeStore(enabled: true)
+        try await store.save(ssh("db"))   // local and iCloud now hold the same snapshot
+        let reloads = Counter()
+        await store.start(onRemoteChange: { reloads.bump() }, onStatus: { _ in })
+        let connectionsFile = try inode(connURL)
+        let sidecarFile = try inode(metaURL)
+        fake.resetCounts()
+
+        for _ in 0..<3 { await store.syncNow() }
+
+        XCTAssertEqual(fake.setCount, 0, "nothing new to publish")
+        XCTAssertEqual(fake.synchronizeCount, 0, "nothing new to publish")
+        XCTAssertEqual(reloads.value, 0, "nothing new to show")
+        XCTAssertEqual(try inode(connURL), connectionsFile, "connections.json is not rewritten")
+        XCTAssertEqual(try inode(metaURL), sidecarFile, "the sync sidecar is not rewritten")
+    }
+
+    /// The remote already holds everything (another device added a connection): merge it in and
+    /// reload the rail, but don't publish the same snapshot straight back.
+    func testARemoteThatAlreadyHoldsTheMergeIsNotPushedBack() async throws {
+        let store = makeStore(enabled: true)
+        let reloads = Counter()
+        await store.start(onRemoteChange: { reloads.bump() }, onStatus: { _ in })
+        let remote = Connection(id: UUID(), name: "from-the-other-mac", kind: .ssh(host: "h", port: 22, user: nil),
+                                updatedAt: Date(timeIntervalSince1970: 1_000))
+        fake.set(try JSONEncoder().encode(ConnectionSyncSnapshot(
+            connections: [remote], connectionsOrderUpdatedAt: Date(timeIntervalSince1970: 1_000))), forKey: key)
+        fake.resetCounts()
+
+        await store.syncNow()
+
+        let reader = JSONFileConnectionStore(url: connURL)
+        let localIDs = try await reader.all().map(\.id)
+        XCTAssertEqual(localIDs, [remote.id], "the remote connection lands locally")
+        XCTAssertEqual(reloads.value, 1, "the rail reloads to show it")
+        XCTAssertEqual(fake.setCount, 0, "iCloud already holds this exact snapshot")
+    }
+
+    /// Convergence: this device holds a newer edit than iCloud (a peer published an older copy over
+    /// it). Nothing changes locally, but the newer edit must still be pushed.
+    func testANewerLocalEditIsPushedOverAnOlderRemote() async throws {
+        let store = makeStore(enabled: true)
+        let conn = ssh("renamed-here")
+        try await store.save(conn)
+        let reloads = Counter()
+        await store.start(onRemoteChange: { reloads.bump() }, onStatus: { _ in })
+        var older = conn
+        older.name = "old-name"
+        older.updatedAt = Date(timeIntervalSince1970: 1_000)
+        fake.set(try JSONEncoder().encode(ConnectionSyncSnapshot(connections: [older])), forKey: key)
+        let connectionsFile = try inode(connURL)
+        fake.resetCounts()
+
+        await store.syncNow()
+
+        XCTAssertEqual(fake.synchronizeCount, 1, "the newer local edit is published")
+        XCTAssertEqual(try pushedSnapshot()?.connections.map(\.name), ["renamed-here"])
+        XCTAssertEqual(reloads.value, 0, "nothing changed locally")
+        XCTAssertEqual(try inode(connURL), connectionsFile, "connections.json is not rewritten")
+    }
+
+    /// A reconcile reads iCloud, then awaits the local files; a peer's write can land in that gap.
+    /// Committing the merge of the value read first would overwrite the peer's write: the reconcile
+    /// must merge again instead.
+    func testAPeerWriteThatLandsDuringAReconcileIsMergedNotOverwritten() async throws {
+        let store = makeStore(enabled: true)
+        let mine = ssh("mine")
+        try await store.save(mine)
+        let peerA = ssh("peer-a")
+        let peerB = ssh("peer-b")
+        let stamp = Date()
+        fake.set(try JSONEncoder().encode(ConnectionSyncSnapshot(connections: [peerA])), forKey: key)
+        fake.replaceAfterNextRead(with: try JSONEncoder().encode(ConnectionSyncSnapshot(
+            connections: [peerA, peerB], connectionsOrderUpdatedAt: stamp)), forKey: key)
+
+        await store.syncNow()
+
+        let published = Set(try pushedSnapshot()?.connections.map(\.id) ?? [])
+        XCTAssertEqual(published, [mine.id, peerA.id, peerB.id])
+    }
+
     func testTurningSyncOffReportsOffAndLeavesTheCloudAlone() async throws {
         let store = makeStore(enabled: true)
         let status = StatusRecorder()
@@ -245,17 +336,36 @@ final class UbiquitousConnectionStoreTests: XCTestCase {
 private final class FakeKeyValueStore: UbiquitousKeyValueStore, @unchecked Sendable {
     private let lock = NSLock()
     private var storage: [String: Data] = [:]
+    private var landing: [String: Data] = [:]
     private var handler: (@Sendable () -> Void)?
     private var syncResult = true
+    private var sets = 0
+    private var synchronizes = 0
 
     var synchronizeResult: Bool {
         get { lock.withLock { syncResult } }
         set { lock.withLock { syncResult = newValue } }
     }
 
-    func data(forKey key: String) -> Data? { lock.withLock { storage[key] } }
-    func set(_ data: Data?, forKey key: String) { lock.withLock { storage[key] = data } }
-    func synchronize() -> Bool { lock.withLock { syncResult } }
+    /// How many writes and pushes reached the store since the last `resetCounts()`.
+    var setCount: Int { lock.withLock { sets } }
+    var synchronizeCount: Int { lock.withLock { synchronizes } }
+    func resetCounts() { lock.withLock { sets = 0; synchronizes = 0 } }
+
+    /// A peer's write landing right after the next read of `key`: that read still sees the old value.
+    func replaceAfterNextRead(with data: Data, forKey key: String) {
+        lock.withLock { landing[key] = data }
+    }
+
+    func data(forKey key: String) -> Data? {
+        lock.withLock {
+            let value = storage[key]
+            if let next = landing.removeValue(forKey: key) { storage[key] = next }
+            return value
+        }
+    }
+    func set(_ data: Data?, forKey key: String) { lock.withLock { storage[key] = data; sets += 1 } }
+    func synchronize() -> Bool { lock.withLock { synchronizes += 1; return syncResult } }
     func observeExternalChanges(_ handler: @escaping @Sendable () -> Void) {
         lock.withLock { self.handler = handler }
     }
@@ -269,6 +379,14 @@ private final class StatusRecorder: @unchecked Sendable {
     var all: [SyncStatus] { lock.withLock { stored } }
     var last: SyncStatus? { lock.withLock { stored.last } }
     func record(_ status: SyncStatus) { lock.withLock { stored.append(status) } }
+}
+
+/// How many times the remote-change callback fired. Lock-guarded like `Flag`.
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = 0
+    var value: Int { lock.withLock { stored } }
+    func bump() { lock.withLock { stored += 1 } }
 }
 
 /// A lock-guarded flag the `@Sendable` remote-change callback can set without tripping Sendable

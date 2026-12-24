@@ -36,6 +36,16 @@ public struct OwnersSnapshot: Sendable, Equatable {
     public static let empty = OwnersSnapshot(items: [], fetchedAt: nil, truncated: [], totals: [:],
                                              cost: 0, failure: nil)
 
+    /// Whether this snapshot shows the same as `other`: the same items, truncation, totals, failure and
+    /// viewer, and both loaded (or neither). What every refresh moves — when it fetched, what it cost,
+    /// the version — doesn't count, so a refresh that found nothing new shows the same list and the App
+    /// layer stores it without relaying the window out (#160).
+    public func showsSameList(as other: OwnersSnapshot) -> Bool {
+        items == other.items && truncated == other.truncated && totals == other.totals
+            && failure == other.failure && viewer == other.viewer
+            && (fetchedAt == nil) == (other.fetchedAt == nil)
+    }
+
     func failing(_ error: GitHubAPIError) -> OwnersSnapshot {
         OwnersSnapshot(items: items, fetchedAt: fetchedAt, truncated: truncated, totals: totals,
                        cost: cost, failure: error, version: version, viewer: viewer)

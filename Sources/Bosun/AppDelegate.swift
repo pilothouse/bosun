@@ -17,6 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var agentActivity: AgentActivityMonitor?
     /// Loads the Mission Control Owners sidebar while it shows. Nil in perf mode.
     private var ownersController: OwnersController?
+    /// Holds timed refreshes (the scheduler, the Owners tick) while nobody's looking (#160).
+    private var refreshGate: RefreshGate?
     private var store: Store?
     /// Watches the dispatch pool from its own thread; a stall shows the notice and saves a report.
     private var dispatchHealth: DispatchHealthMonitor?
@@ -78,8 +80,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.branchLinker = branchLinker
         let agentActivity = CompositionRoot.makePollAgentActivity().map { AgentActivityMonitor(poll: $0, store: store) }
         self.agentActivity = agentActivity
+        let refreshGate = RefreshGate()
+        self.refreshGate = refreshGate
         let owners = githubServices.owners.map {
-            OwnersController(load: $0, blockers: githubServices.blockers, store: store)
+            OwnersController(load: $0, blockers: githubServices.blockers, store: store, gate: refreshGate)
         }
         self.ownersController = owners
         auth.onSignedIn = { [weak data] in data?.load() }
@@ -94,13 +98,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // change. `store.observe` fires on `notify()` — which covers both the auth-state change (sign
         // in/out) and the pref toggle/interval `changed()` — and `sync()` is idempotent, so these
         // frequent notifications cost a no-op comparison unless the run/stop decision actually flips.
-        let scheduler = GitHubRefreshScheduler(store: store, data: data, api: githubServices.api)
+        let scheduler = GitHubRefreshScheduler(store: store, data: data, api: githubServices.api, gate: refreshGate)
         self.refreshScheduler = scheduler
         store.observe { [weak scheduler] in scheduler?.sync() }
         let root = BosunView(store: store, ghostty: ghostty, connections: services,
                                  auth: auth, data: data, branchLinker: branchLinker, owners: owners,
                                  agentActivity: agentActivity)
         self.root = root
+        refreshGate.watch(root.windowPresence)
+        refreshGate.onOpen { [weak scheduler, weak owners] in
+            scheduler?.gateOpened()
+            owners?.gateOpened()
+        }
         // Same idempotent pattern as the scheduler: re-checks every pane once when linking turns on
         // (signed in and in Mission Control). Registered after BosunView so the dock is attached.
         store.observe { [weak branchLinker] in branchLinker?.sync() }
