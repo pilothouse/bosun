@@ -196,7 +196,8 @@ func setSpinners(in root: NSView, running: Bool) {
 /// takes clicks; put it above the view it outlines, at the same frame.
 final class DashedOutlineView: NSView {
     private let outline = CAShapeLayer()
-    private let cornerRadius: CGFloat
+    /// Settable so an outline can follow the UI zoom without being recreated.
+    var cornerRadius: CGFloat { didSet { if oldValue != cornerRadius { updatePath() } } }
 
     init(color: NSColor, lineWidth: CGFloat = 1, cornerRadius: CGFloat, dash: [CGFloat] = [4, 3]) {
         self.cornerRadius = cornerRadius
@@ -212,8 +213,23 @@ final class DashedOutlineView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    /// Restyle the line in place — e.g. an empty grid slot turning into a drop target.
+    func setStroke(_ color: NSColor, lineWidth: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)   // a standalone layer would animate the change
+        defer { CATransaction.commit() }
+        outline.strokeColor = color.cgColor
+        guard outline.lineWidth != lineWidth else { return }
+        outline.lineWidth = lineWidth
+        updatePath()
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
+        updatePath()
+    }
+
+    private func updatePath() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)   // a standalone layer would animate the change
         defer { CATransaction.commit() }

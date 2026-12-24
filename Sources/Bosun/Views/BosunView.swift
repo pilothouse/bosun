@@ -33,9 +33,14 @@ class DragHandle: FlippedView {
         while let ev = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp],
                                         until: .distantFuture, inMode: .eventTracking, dequeue: true) {
             if ev.type == .leftMouseUp { break }
-            let p = ev.locationInWindow
-            onDrag?(axis == .vertical ? p.y - start.y : p.x - start.x)
-            window.contentView?.layoutSubtreeIfNeeded()
+            // A frame's relayout can throw away whole view trees (the detail pane re-lays its document
+            // mid-drag); drain them each frame, or every one stays alive until the mouse comes up and
+            // each later layout gets slower (#159).
+            autoreleasepool {
+                let p = ev.locationInWindow
+                onDrag?(axis == .vertical ? p.y - start.y : p.x - start.x)
+                window.contentView?.layoutSubtreeIfNeeded()
+            }
         }
         onEnd?()
     }
@@ -80,6 +85,7 @@ final class CenterColumnView: FlippedView {
             // mid-drag (#65).
             self.dragSign = CGFloat(SplitLayout.dragGrowsTerminal(axis: self.store.splitAxis,
                                                                   terminalLeading: self.store.terminalLeading))
+            self.detail.setSplitDragging(true)
         }
         handle.onDrag = { [weak self] delta in
             guard let self else { return }
@@ -99,8 +105,12 @@ final class CenterColumnView: FlippedView {
             }
             self.needsLayout = true
         }
-        // Persist the final size once the drag ends, not on every frame.
-        handle.onEnd = { [weak self] in self?.store.persist() }
+        // Persist the final size once the drag ends, not on every frame; the detail pane lays its
+        // content out at the final width (it re-lays it at most 10×/s during the drag, #159).
+        handle.onEnd = { [weak self] in
+            self?.store.persist()
+            self?.detail.setSplitDragging(false)
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
 

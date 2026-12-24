@@ -15,6 +15,21 @@ final class DetailView: FlippedView {
     private var blocksCache: [String: [MarkdownBlock]] = [:]
     private var blocksUsed: [String: [MarkdownBlock]] = [:]
     private var mdThemeKey = ""
+    /// The laid-out Markdown views the previous rebuild used, reused by the next one when the text,
+    /// width, font and theme all match (#159): a rebuild for anything else — the detail landing, a
+    /// refresh, a picker or form opening — no longer re-lays every comment's text. Kept like
+    /// `blocksCache`: only what the last rebuild showed. A list per key, since two comments can say
+    /// the same thing and a view can only sit in one place.
+    private var markdownViewCache: [MarkdownViewKey: [NSView]] = [:]
+    private var markdownViewsUsed: [MarkdownViewKey: [NSView]] = [:]
+    private struct MarkdownViewKey: Hashable {
+        let text: String
+        let fontName: String
+        let fontSize: CGFloat
+        let width: CGFloat
+        let scale: CGFloat
+        let themeKey: String
+    }
     /// The item id the scroll offset belongs to. `rebuild()` replaces the document view (which would
     /// reset scrolling to the top); we restore the prior offset while this stays the same item — so a
     /// detail hydrating or the pane resizing doesn't yank the user back up — and let a switch to a
@@ -24,6 +39,24 @@ final class DetailView: FlippedView {
     /// Briefly true after the user copies the item's URL, so the id row flashes "Copied ✓" in place
     /// of the copy glyph. Lives on the view (not the rebuilt subviews) so it survives `rebuild()`.
     private var justCopiedURL = false
+    /// The id row's copy-link button in the current document, restyled in place for the "Copied ✓"
+    /// flash rather than rebuilding the pane twice (#159).
+    private weak var copyLinkButton: ClickRow?
+
+    /// While the pane's width is being dragged — a window live resize, or the detail↔terminal divider
+    /// in a side-by-side split — it re-lays its content at the `ResizePacing` pace (ten times a second,
+    /// slower for a long thread), and once more when the drag ends (#159). Re-laying every comment's
+    /// Markdown on every frame made the drag stutter. Re-made at the start of each drag.
+    private var resizePacer = RepaintPacer(interval: ResizePacing.minimumInterval)
+    /// How long the last rebuild took — what `ResizePacing` paces the next drag by.
+    private var lastRebuildDuration: TimeInterval = 0
+    /// Counts width drags, so a pacing timer armed during one drag can't fire into the next drag's
+    /// fresh pacer (it would disarm that pacer's own timer and force an early rebuild).
+    private var resizeGeneration = 0
+    /// The detail↔terminal divider is being dragged (set by `CenterColumnView`).
+    private var splitDragging = false
+    /// A rebuild was put off by the pacer; the end of the drag owes one.
+    private var rebuildDeferred = false
 
     /// Called when the user submits a comment. The view hands over the text and a completion the
     /// controller runs on the main actor: `(true, nil)` clears the composer; `(false, message)`
@@ -242,7 +275,53 @@ final class DetailView: FlippedView {
                             viewer: store.viewer, checksCollapsed: store.prChecksCollapsed,
                             filesCollapsed: store.prFilesCollapsed, commentsCollapsed: store.prCommentsCollapsed)
         guard gate.shouldRebuild(for: inputs) else { return }
+        if inLiveResize || splitDragging, !rebuildNowWhileResizing() { return }
         rebuild()
+    }
+
+    /// Whether a rebuild owed mid-drag runs now. When the pacer says not yet, the pane keeps its
+    /// current document (only the scroll view follows the new size), the gate keeps owing the rebuild,
+    /// and a timer — or the end of the drag — comes back for it.
+    private func rebuildNowWhileResizing() -> Bool {
+        switch resizePacer.changed(at: ProcessInfo.processInfo.systemUptime, seen: true) {
+        case .now:
+            return true
+        case .after(let delay):
+            let generation = resizeGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, generation == self.resizeGeneration,
+                      self.resizePacer.timerFired(seen: true) else { return }
+                self.setNeedsRebuild()
+            }
+        case .wait:
+            break
+        }
+        gate.invalidate()
+        rebuildDeferred = true
+        return false
+    }
+
+    /// The detail↔terminal divider drag started or ended (`CenterColumnView`'s handle).
+    func setSplitDragging(_ dragging: Bool) {
+        splitDragging = dragging
+        if dragging { paceResize() }
+        if !dragging, rebuildDeferred { setNeedsRebuild() }
+    }
+
+    override func viewWillStartLiveResize() {
+        super.viewWillStartLiveResize()
+        paceResize()
+    }
+
+    /// A width drag starts: pace its re-layouts by what the current content costs to lay out.
+    private func paceResize() {
+        resizeGeneration += 1
+        resizePacer = RepaintPacer(interval: ResizePacing.interval(lastLayoutDuration: lastRebuildDuration))
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        if rebuildDeferred { setNeedsRebuild() }
     }
 
     /// Renders `text` as themed Markdown into a vertical stack of block views sized to fit `width`,
@@ -250,6 +329,18 @@ final class DetailView: FlippedView {
     /// become selectable, link-aware text views; top-level fenced code blocks become padded, copyable
     /// boxes (`codeBlockView`). Most bodies are a single text block, so the common case is one view.
     private func markdownView(_ text: String, baseFont: NSFont, width: CGFloat) -> NSView {
+        let key = MarkdownViewKey(text: text, fontName: baseFont.fontName, fontSize: baseFont.pointSize,
+                                  width: width, scale: uiScale, themeKey: store.theme.key)
+        if let reused = markdownViewCache[key]?.popLast() {
+            markdownViewsUsed[key, default: []].append(reused)
+            return reused
+        }
+        let built = layOutMarkdown(text, baseFont: baseFont, width: width)
+        markdownViewsUsed[key, default: []].append(built)
+        return built
+    }
+
+    private func layOutMarkdown(_ text: String, baseFont: NSFont, width: CGFloat) -> NSView {
         let container = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: 10))
         let blocks = cachedBlocks(text, baseFont: baseFont)
         var y: CGFloat = 0
@@ -374,7 +465,16 @@ final class DetailView: FlippedView {
     }
 
     private func rebuild() {
-        defer { blocksCache = blocksUsed; blocksUsed = [:] }   // keep only this rebuild's renders
+        let started = ProcessInfo.processInfo.systemUptime
+        defer {
+            blocksCache = blocksUsed; blocksUsed = [:]   // keep only this rebuild's renders
+            markdownViewCache = markdownViewsUsed; markdownViewsUsed = [:]
+            rebuildDeferred = false
+            let now = ProcessInfo.processInfo.systemUptime
+            lastRebuildDuration = now - started
+            resizePacer.repainted(at: now)
+            Log.ui.debug("detail rebuild: \(Int(((now - started) * 1000).rounded()), privacy: .public) ms")
+        }
         let t = store.theme
         layer?.backgroundColor = t.win.cgColor
         let avail = bounds.width
@@ -391,6 +491,7 @@ final class DetailView: FlippedView {
         // so read the selection off `currentEditor()` rather than `selectedRanges` (NSTextView-only).
         let dupHadFocus = duplicateSearchField != nil && window?.firstResponder === duplicateSearchField?.currentEditor()
         let dupSelection: NSRange? = duplicateSearchField?.currentEditor()?.selectedRange
+        copyLinkButton = nil     // set below when the item has a URL
         mergeMenuOverlay = nil   // rebuilt below if the method picker is open; added last so it floats
         editMenuOverlay = nil    // same for the label/assignee picker
         editMenuButton = nil
@@ -513,18 +614,10 @@ final class DetailView: FlippedView {
             copy.hoverColor = t.hover
             copy.cursor = .pointingHand
             copy.onClick = { [weak self] in self?.copyItemURL(it.url) }
-            let cx = headerRX + z(4)
-            if justCopiedURL {
-                let done = label("Copied ✓", mono(11), t.accent)
-                let w = fitW(done)
-                copy.frame = NSRect(x: cx, y: y, width: w + z(8), height: z(20))
-                done.frame = NSRect(x: z(4), y: z(3), width: w, height: z(14)); copy.addSubview(done)
-            } else {
-                copy.frame = NSRect(x: cx, y: y, width: z(20), height: z(20))
-                let glyph = label("⧉", mono(13), t.txt4, align: .center)
-                glyph.frame = NSRect(x: 0, y: z(2), width: z(20), height: z(16)); copy.addSubview(glyph)
-            }
+            copy.frame.origin = NSPoint(x: headerRX + z(4), y: y)
+            styleCopyLink(copy, copied: justCopiedURL, t: t)
             doc.addSubview(copy)
+            copyLinkButton = copy
         }
         // Top-right slot: while hydrating, a spinner + "Loading details…" (the lead item renders
         // instantly; this signals the body/tasks/comments/checks are still loading and vanishes in
@@ -1409,6 +1502,8 @@ final class DetailView: FlippedView {
         menu.frame = NSRect(x: x, y: y, width: width, height: menuH)
         menu.layer?.shadowColor = NSColor.black.cgColor
         menu.layer?.shadowOpacity = 0.45; menu.layer?.shadowRadius = z(10); menu.layer?.shadowOffset = .zero
+        menu.layer?.shadowPath = CGPath(roundedRect: menu.bounds, cornerWidth: z(10), cornerHeight: z(10),
+                                        transform: nil)   // no offscreen pass to find the shape (#159)
 
         let scroll = NSScrollView(frame: NSRect(x: 0, y: z(5), width: width, height: menuH - z(10)))
         scroll.drawsBackground = false
@@ -1686,6 +1781,8 @@ final class DetailView: FlippedView {
         menu.layer?.shadowOpacity = 0.45
         menu.layer?.shadowRadius = z(10)
         menu.layer?.shadowOffset = .zero
+        menu.layer?.shadowPath = CGPath(roundedRect: menu.bounds, cornerWidth: z(10), cornerHeight: z(10),
+                                        transform: nil)   // no offscreen pass to find the shape (#159)
         var my = z(5)
         for m in PRMergeMethod.allCases {
             let on = m == mergeMethod
@@ -1901,11 +1998,27 @@ final class DetailView: FlippedView {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(url, forType: .string)
         justCopiedURL = true
-        setNeedsRebuild()
+        if let copy = copyLinkButton { styleCopyLink(copy, copied: true, t: store.theme) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             guard let self, self.justCopiedURL else { return }
             self.justCopiedURL = false
-            self.setNeedsRebuild()
+            if let copy = self.copyLinkButton { self.styleCopyLink(copy, copied: false, t: self.store.theme) }
+        }
+    }
+
+    /// The copy-link button's face: the ⧉ glyph, or "Copied ✓" for a moment after a copy. Sized to its
+    /// face from its current origin; nothing else in the id row sits to its right.
+    private func styleCopyLink(_ copy: ClickRow, copied: Bool, t: Theme) {
+        copy.subviews.forEach { $0.removeFromSuperview() }
+        if copied {
+            let done = label("Copied ✓", mono(11), t.accent)
+            let w = fitW(done)
+            copy.setFrameSize(NSSize(width: w + z(8), height: z(20)))
+            done.frame = NSRect(x: z(4), y: z(3), width: w, height: z(14)); copy.addSubview(done)
+        } else {
+            copy.setFrameSize(NSSize(width: z(20), height: z(20)))
+            let glyph = label("⧉", mono(13), t.txt4, align: .center)
+            glyph.frame = NSRect(x: 0, y: z(2), width: z(20), height: z(16)); copy.addSubview(glyph)
         }
     }
 }

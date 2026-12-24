@@ -23,12 +23,12 @@ final class TitlebarView: FlippedView {
 
     /// Everything `rebuild()` draws from. The bar rebuilds only when one of these changed (#124): it
     /// is relaid out on every store change and every window layout pass, and almost none of them
-    /// touch it. Hover state lives in the `ClickRow`s themselves.
+    /// touch it. Hover state lives in the `ClickRow`s themselves. The console title stays out (#159):
+    /// an agent's spinner changes it ten times a second, and `updateTitle()` sets it in place.
     private struct Inputs: Equatable {
         let themeKey: String
         let scale: CGFloat
         let size: NSSize
-        let title: String
         let railCollapsed: Bool
         let panelCollapsed: Bool
         /// In Mission Control the right icon toggles the Owners sidebar instead of the repo panel.
@@ -38,16 +38,37 @@ final class TitlebarView: FlippedView {
         let terminalLeading: Bool
     }
     private var gate = RebuildGate<Inputs>()
+    /// The console-title label of the current build, updated in place by `updateTitle()`.
+    private weak var nameLabel: NSTextField?
+    /// The bar's SF Symbols, looked up once each rather than on every rebuild (#159).
+    private var symbolImages: [String: NSImage] = [:]
 
     override func layout() {
         super.layout()
-        let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, size: bounds.size, title: consoleTitle,
+        let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, size: bounds.size,
                             railCollapsed: store.railCollapsed, panelCollapsed: rightPanelCollapsed,
                             missionControl: store.workspaceLayout == .missionControl,
                             refreshing: store.isRefreshing, splitAxis: store.splitAxis,
                             terminalLeading: store.terminalLeading)
-        guard gate.shouldRebuild(for: inputs) else { return }
-        rebuild()
+        if gate.shouldRebuild(for: inputs) {
+            rebuild()
+        } else {
+            updateTitle()
+        }
+    }
+
+    /// Show the current console title in the existing label, sized to fit, when it changed.
+    private func updateTitle() {
+        guard let nameLabel, nameLabel.stringValue != consoleTitle else { return }
+        nameLabel.stringValue = consoleTitle
+        nameLabel.setFrameSize(NSSize(width: fitW(nameLabel), height: nameLabel.frame.height))
+    }
+
+    private func symbol(_ name: String) -> NSImage? {
+        if let image = symbolImages[name] { return image }
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+        symbolImages[name] = image
+        return image
     }
 
     /// The panel the right icon shows or hides: the Owners sidebar in Mission Control (hidden unless
@@ -88,7 +109,7 @@ final class TitlebarView: FlippedView {
         let iv = NSImageView(frame: row.bounds.insetBy(dx: frame.width/2 - z(9), dy: frame.height/2 - z(9)))
         iv.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
         iv.imageScaling = .scaleProportionallyUpOrDown
-        iv.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        iv.image = self.symbol(symbol)
         iv.contentTintColor = tint
         iv.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: point, weight: .regular)
         row.addSubview(iv)
@@ -96,6 +117,7 @@ final class TitlebarView: FlippedView {
     }
 
     private func rebuild() {
+        Log.ui.debug("title bar rebuild")
         subviews.forEach { $0.removeFromSuperview() }
         let t = store.theme
         let h = bounds.height
@@ -131,6 +153,7 @@ final class TitlebarView: FlippedView {
         let name = label(consoleTitle, sys(12.5, .semibold), t.txt)
         name.frame = NSRect(x: x, y: textY, width: fitW(name), height: z(16))
         addSubview(name)
+        nameLabel = name
 
         // Right group, anchored to the right edge so it tracks window resizes. One icon-stride (40pt)
         // apart, left→right: refresh-all, split-orientation, swap-sides, organizations-panel toggle.

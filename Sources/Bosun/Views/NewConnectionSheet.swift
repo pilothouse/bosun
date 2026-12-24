@@ -83,8 +83,28 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
         if let f = customCommandView { customCommand = f.string }
     }
 
+    /// Everything the card draws from the store. The sheet is relaid out on every store change while
+    /// it's open (`BosunView.onChange`), and rebuilds only when one of these changed or its own state
+    /// did (#159) — a rebuild recreates the fields under the user's typing.
+    private struct Inputs: Equatable {
+        let themeKey: String
+        let scale: CGFloat
+        let size: NSSize
+        let folders: [Domain.Folder]
+    }
+    private var gate = RebuildGate<Inputs>()
+
+    /// For a change to the sheet's own state, which `Inputs` doesn't carry.
+    private func setNeedsRebuild() {
+        gate.invalidate()
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
+        let inputs = Inputs(themeKey: store.themeKey, scale: uiScale, size: bounds.size, folders: store.domainFolders)
+        guard gate.shouldRebuild(for: inputs) else { return }
+        syncFromFields()   // the fields are about to be recreated: keep what's typed in them
         subviews.forEach { $0.removeFromSuperview() }
         let t = store.theme
         layer?.backgroundColor = NSColor.blackA(0.45).cgColor
@@ -105,6 +125,10 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
         card.frame = NSRect(x: (bounds.width - cardW) / 2,
                             y: max(z(56), (bounds.height - cardH) / 2),
                             width: cardW, height: cardH)
+        // The shadow's shape is the card's rounded rect: without a path Core Animation renders the
+        // card offscreen every frame to find it (#159).
+        card.layer?.shadowPath = CGPath(roundedRect: card.bounds, cornerWidth: z(12), cornerHeight: z(12),
+                                        transform: nil)
         addSubview(card)
         buildCard(card, t: t, w: cardW, h: cardH)
         focusIfNeeded()
@@ -454,7 +478,7 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
     @objc private func selectFolder(_ sender: NSMenuItem) {
         let raw = sender.representedObject as? String
         folderId = (raw?.isEmpty == false) ? raw.flatMap { UUID(uuidString: $0) } : nil
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     private func message(for error: ConnectionValidationError) -> String {
@@ -482,7 +506,7 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
                 errors = found
                 // The rebuild drops keyboard focus; put it back where the missing address goes.
                 focusTailscale = found.contains(.emptyTailscaleHost) || found.contains(.invalidTailscaleHost)
-                needsLayout = true
+                setNeedsRebuild()
             }
         }
     }
@@ -509,7 +533,7 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
         syncFromFields()
         kind = k
         errors = []
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     private func toggleTailscale() {
@@ -517,19 +541,19 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
         tailscaleOn.toggle()
         focusTailscale = tailscaleOn
         errors.removeAll { $0 == .emptyTailscaleHost || $0 == .invalidTailscaleHost }
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     private func toggleFavorite() {
         syncFromFields()
         isFavorite.toggle()
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     private func selectColor(_ choice: ConnectionColor?) {
         syncFromFields()
         color = choice
-        needsLayout = true
+        setNeedsRebuild()
     }
 
     private func chooseFolder() {
@@ -541,7 +565,7 @@ final class NewConnectionSheet: FlippedView, NSTextViewDelegate {
         panel.prompt = "Choose"
         if panel.runModal() == .OK, let url = panel.url {
             path = url.path
-            needsLayout = true
+            setNeedsRebuild()
         }
     }
 

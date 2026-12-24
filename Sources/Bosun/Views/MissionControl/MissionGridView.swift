@@ -18,6 +18,9 @@ final class MissionGridView: FlippedView {
 final class MissionEmptySlotView: FlippedView {
     var onClick: (() -> Void)?
     private let text = label("+  New session", mono(10.5, .semibold), .gray, align: .center)
+    /// The outline is a shape layer and the hover/drop fill the layer's background (#159): drawing
+    /// them in `draw(_:)` gave every slot a tile-sized bitmap, redrawn on every resize.
+    private let outline = DashedOutlineView(color: .gray, lineWidth: 1, cornerRadius: z(8), dash: [5, 4])
     private var themeKey = ""
     private var hovering = false
     private var tracking: NSTrackingArea?
@@ -25,7 +28,9 @@ final class MissionEmptySlotView: FlippedView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
+        addSubview(outline)
         addSubview(text)
+        restyle()
     }
     required init?(coder: NSCoder) { fatalError() }
     convenience init() { self.init(frame: .zero) }
@@ -37,30 +42,29 @@ final class MissionEmptySlotView: FlippedView {
     var showsLabel = true { didSet { text.isHidden = !showsLabel } }
 
     /// Outlines the slot as the place a dragged tile would land (#111).
-    var isDropTarget = false { didSet { if oldValue != isDropTarget { needsDisplay = true } } }
+    var isDropTarget = false { didSet { if oldValue != isDropTarget { restyle() } } }
 
     func apply(theme t: Theme) {
         guard t.key != themeKey else { return }
         themeKey = t.key
         theme = t
         text.textColor = t.txt4
-        needsDisplay = true
+        restyle()
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: z(8), yRadius: z(8))
-        if hovering || isDropTarget {
-            (isDropTarget ? theme.accentbg : theme.hover).setFill()
-            path.fill()
-        }
-        (isDropTarget ? theme.accent : theme.line2).setStroke()
-        path.lineWidth = isDropTarget ? 2 : 1
-        path.setLineDash([5, 4], count: 2, phase: 0)
-        path.stroke()
+    /// The fill (hover or drop target) and the outline's line for the current state and theme.
+    private func restyle() {
+        let fill: NSColor? = isDropTarget ? theme.accentbg : (hovering ? theme.hover : nil)
+        layer?.backgroundColor = fill?.cgColor
+        outline.setStroke(isDropTarget ? theme.accent : theme.line2, lineWidth: isDropTarget ? 2 : 1)
     }
 
     override func layout() {
         super.layout()
+        layer?.cornerRadius = z(8)
+        // Half a point in, so a 1-point line runs where the drawn outline did (on a rect inset by 1).
+        outline.cornerRadius = z(8) + 0.5
+        outline.frame = bounds.insetBy(dx: 0.5, dy: 0.5)
         text.font = mono(10.5, .semibold)
         text.sizeToFit()
         text.frame = NSRect(x: 0, y: (bounds.height - text.frame.height) / 2, width: bounds.width, height: text.frame.height)
@@ -74,8 +78,8 @@ final class MissionEmptySlotView: FlippedView {
         addTrackingArea(area)
         tracking = area
     }
-    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
+    override func mouseEntered(with event: NSEvent) { hovering = true; restyle() }
+    override func mouseExited(with event: NSEvent) { hovering = false; restyle() }
     override func mouseDown(with event: NSEvent) { onClick?() }
 }
 
