@@ -134,7 +134,7 @@ it's measured.
 **How it was measured.** `scripts/perf-sim.sh` loads a *release* build with heavy synthetic data
 across the three dimensions that actually cost memory — open consoles, saved connections/folders,
 and cached GitHub orgs/repos/issues/PRs — and reads the real `Physical footprint (peak)` from
-`vmmap`. The numbers below are from that script on **macOS 26.5 (Apple Silicon, arm64)**, stable to
+`vmmap`. The numbers below are from that script on **macOS 27 (Apple Silicon, arm64)**, stable to
 ~2% across runs. Avatars are disabled in the simulation, so these figures exclude the bounded,
 ≤200-image avatar cache (`AvatarLoader`) — they're the data-and-surface floor. Reproduce any row:
 
@@ -144,38 +144,52 @@ bash scripts/perf-sim.sh baseline t1 t2 t3        # tiers
 bash scripts/perf-sim.sh connections-only github-only consoles-only   # isolation runs
 ```
 
+**Read this first: the GPU pool.** On macOS 27, Metal keeps a purgeable pool of about 225 MB
+(28 × 8 MB) in *any* app that has drawn with the GPU in the last ~3 seconds, and counts it in that
+app's footprint. It isn't Bosun's memory and Bosun can't shrink it: it appears with the first frame
+and is released a few seconds after the app stops drawing. Every figure in the table includes it,
+because the app is in front while it's measured. Send Bosun to the background and it goes away: one
+console drops from 289 MB to 60 MB.
+
 **What it costs.** `footprint` is Bosun's own process (Activity Monitor's "Memory"); each console
-also forks a `login`+`zsh` shell, which are separate PIDs, reported separately.
+also forks a `login`+`zsh` shell, which are separate PIDs, reported separately. In the classic
+layout a restored local console starts the first time you show its tab (Mission Control starts
+every console, since each one is a tile on screen), so "at launch" is what you pay after a restart;
+"every console started" is the same tier once each console is running.
 
-| Scenario | consoles | connections | GitHub (orgs×repos / cached items) | Bosun footprint (peak) | console shells |
+| Scenario | consoles | connections | GitHub (orgs×repos / cached items) | at launch: footprint (peak) / shells | every console started: footprint (peak) / shells |
 |---|---:|---:|---|---:|---:|
-| **Baseline** | 1 | 0 | — | **148 MB** (150) | 1 → 15 MB |
-| **Realistic** | 6 | 150 / 15 folders | 15×25 / ~5k | **333 MB** (339) | 6 → 90 MB |
-| **Heavy** | 12 | 400 / 30 folders | 30×40 / ~18k | **538 MB** (580) | 12 → 181 MB |
-| **Extreme** | 24 | 1000 / 50 folders | 50×40 / ~45k | **933 MB** (1.1 GB) | 24 → 363 MB |
+| **Baseline** | 1 | 0 | — | **283 MB** (283) / 16 MB | — |
+| **Realistic** | 6 | 150 / 15 folders | 15×25 / ~5k | **295 MB** (310) / 16 MB | 348 MB (387) / 99 MB |
+| **Heavy** | 12 | 400 / 30 folders | 30×40 / ~18k | **315 MB** (322) / 16 MB | 430 MB (488) / 199 MB |
+| **Extreme** | 24 | 1000 / 50 folders | 50×40 / ~45k | **355 MB** (363) / 16 MB | 603 MB (710) / 398 MB |
 
-Isolating one dimension at a time (Δ vs. the 148 MB baseline) shows where the memory goes:
+Isolating one dimension at a time (Δ vs. the 283 MB baseline) shows where the memory goes:
 
-- **Each open console ≈ 28 MB** of Bosun's own memory (24 consoles, no data → ~780 MB), plus a
-  ~15 MB `login`+`zsh` process. That's the honest price of a *real* GPU-drawn terminal with its own
-  scrollback — and it's linear, predictable, and freed on close (`ghostty_surface_free`). Inactive
-  tabs stay live, so this is a true peak, not a lazy undercount.
-- **1000 connections in 50 folders ≈ +110 MB** — but the connection *data* is well under a
-  megabyte (value-type rows); the cost is AppKit rendering a thousand rail rows. A thousand saved
-  connections is far past any real use.
-- **An extreme GitHub cache ≈ +122 MB** — a 2000-repo tree plus a 45,000-item cache mirror held
+- **Each started console ≈ 11 MB** of Bosun's own memory while its tab is off screen (24 started
+  consoles, no data → ~536 MB), plus a ~16 MB `login`+`zsh` process. That's the price of a *real*
+  GPU-drawn terminal with its own scrollback — linear, predictable, and freed on close
+  (`ghostty_surface_free`). A console that isn't on screen doesn't draw, and a restored local
+  console has no terminal and no shell until you open its tab (23 of them add ~3 MB).
+- **1000 connections in 50 folders ≈ +4 MB** — the connection data is value-type rows, and the
+  rail keeps views only for the rows near what's visible, reusing them as you scroll.
+- **An extreme GitHub cache ≈ +64 MB** — a 2000-repo tree plus a 45,000-item cache mirror held
   fully resident. Normal use caches items only for the repos you actually open, so this is an upper
   bound, not a typical load.
+- **In the background** Bosun stops drawing, so the GPU pool goes: one console 60 MB, twelve
+  restored consoles 61 MB, twelve started consoles 178 MB.
 
-**The takeaway.** Realistic use — a few real terminals and ordinary amounts of data — lives in the
-low-to-mid hundreds of megabytes. The dominant cost is *open consoles*, because they're genuine
-GPU terminals rather than web views; everything else is secondary, and the curve is linear and
-freed on demand. Even pushed to a deliberately absurd configuration (24 terminals, a thousand
-connections, forty-five thousand cached items) it tops out near a gigabyte.
+**The takeaway.** Realistic use — a few real terminals and ordinary amounts of data — lives around
+300–400 MB with the system's GPU pool included, and a fraction of that once Bosun is in the
+background. The dominant cost
+is *started consoles*, because they're genuine GPU terminals rather than web views; everything else
+is secondary, and the curve is linear and freed on demand. Even pushed to a deliberately absurd
+configuration (24 terminals, a thousand connections, forty-five thousand cached items) it stays
+near 600 MB (710 MB peak) with the pool included.
 
 For comparison — these are well-known industry ballparks, *not* benchmarks run here — Electron-based
 developer tools commonly idle in the 300 MB–1 GB range, and a single web-terminal tab is often
-100 MB+ on its own. A native AppKit app whose marginal cost is ~28 MB for a *real* terminal is lean
+100 MB+ on its own. A native AppKit app whose marginal cost is ~11 MB for a *real* terminal is lean
 by that standard. The reasons are structural, not luck: native AppKit instead of a bundled browser
 engine, value-type models (`Connection`, `GitHubItem`, `Preferences` are all `struct`s — no
 per-object class overhead, copied not retained), one shared `GhosttyApp` across every surface, and
